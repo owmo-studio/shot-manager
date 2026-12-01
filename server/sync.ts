@@ -13,11 +13,11 @@ import { checkExportDirectories, exportMetadataFilename, exportFileIdentity, exp
 import type { ExportDirectories } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { rsyncFile } from './rsync';
-import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageRecovery';
+import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
 
 interface FileCopy { from: string; to: string; sourceIdentity: string; targetIdentity: string | null; bytes: number; transferred?: boolean }
-interface Capture { id: string; filename: string; files: FileCopy[]; metadataIdentity: string; plan?: ExportClipPlan; issue?: string }
+interface Capture { exportPlan?: ExportClipPlan; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
 interface Review { view: SyncReview; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
@@ -94,25 +94,27 @@ export class LibrarySync {
             const captures: Capture[] = [];
             for (const id of ids) {
                 const shot = collection.shots.find(shot => shot.id === id);
-                const capture: Capture = { id, filename: shot?.filename ?? id, files: [], metadataIdentity: '' };
+                const capture: Capture = { id, filename: shot?.filename ?? id, files: [] };
                 try {
-                    if (!shot) throw new Error('Clip is no longer in the Library.');
-                    if (!shot.editable) throw new Error('Clip is already queued.');
+                    if (!shot) throw new Error('Shot is no longer in the Library.');
+                    if (!shot.editable) throw new Error('Shot is already queued.');
                     if (shot.ingestState === 'changes-pending') throw new Error('Commit or Revert changes before Export.');
                     const source = parseLibraryAssetName(shot.relativePath);
                     if (!source || source.id !== id || source.role !== 'source') throw new Error('Source unavailable.');
                     const current = await readLibraryMetadata(library, id);
                     if (!shot.organization || JSON.stringify(ingestAttributes(current.metadata)) !== JSON.stringify(ingestAttributes(shot.organization))) throw new Error('Library metadata changed. Refresh and review Export again.');
-                    capture.metadataIdentity = current.identity;
+                    capture.extension = source.extension;
                     const plan = this.formatter.clip(current.metadata, source.extension);
                     capture.plan = plan;
                     for (const [name, output] of [[shot.relativePath, plan.source], [libraryAssetName(id, 'proxy', 'mov'), plan.proxy]]) {
                         const from = join(library.path, name), to = exportPath(destination.path, output);
                         const sourceIdentity = await libraryFileIdentity(from);
-                        if (!sourceIdentity) throw new Error(name.endsWith('.proxy.mov') ? 'Proxy unavailable.' : 'Source unavailable.');
+                        if (!sourceIdentity && name === shot.relativePath) throw new Error('Source unavailable.');
+                        if (!sourceIdentity) capture.waiting = true;
+                        else if (name !== shot.relativePath && !Number(sourceIdentity.split(':')[2])) throw new Error('Library proxy is empty.');
                         const targetIdentity = await exportFileIdentity(to);
-                        this.protectOriginal(to, targetIdentity, sourceIdentity);
-                        capture.files.push({ from, to, sourceIdentity, targetIdentity, bytes: Number(sourceIdentity.split(':')[2]) });
+                        this.protectOriginal(to, targetIdentity, sourceIdentity ?? '');
+                        capture.files.push({ from, to, sourceIdentity: sourceIdentity ?? '', targetIdentity, bytes: sourceIdentity ? Number(sourceIdentity.split(':')[2]) : 0 });
                     }
                     const [sourceFile, proxyFile] = capture.files;
                     await this.checkExportOwner(id, sourceFile, proxyFile);
@@ -123,59 +125,149 @@ export class LibrarySync {
             if (generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
             const view: SyncReview = { token: randomUUID(), destinationPath: destination.path, format: this.formatter.id, clips: captures.map(c => ({
                 id: c.id, filename: c.filename, bytes: c.files.reduce((sum, file) => sum + file.bytes, 0),
-                mode: c.files.some(file => file.targetIdentity) ? 'replace' : 'new', issue: c.issue, outputFilename: c.plan?.source,
+                mode: c.files.some(file => file.targetIdentity) ? 'replace' : 'new', issue: c.issue, waiting: c.waiting, outputFilename: c.plan?.source,
             })) };
             this.reviews.set(view.token, { view, library, destination, captures, directories, generation, created: Date.now() });
             return structuredClone(view);
         } finally { this.busy = false; }
     }
-    private async validate(capture: Capture, library: LibraryLocation) {
-        if (await libraryFileIdentity(join(library.path, libraryAssetName(capture.id, 'metadata', 'json'))) !== capture.metadataIdentity) throw new Error('Library metadata changed. Review Export again.');
+    private async validate(capture: Capture) {
         if (!capture.plan) throw new Error('Review Export again.');
         for (const file of capture.files) {
-            if (await libraryFileIdentity(file.from) !== file.sourceIdentity) throw new Error('Library media changed or is unavailable. Review Export again.');
+            if (file.sourceIdentity && await libraryFileIdentity(file.from) !== file.sourceIdentity) throw new Error('Library media changed or is unavailable. Review Export again.');
             const target = await exportFileIdentity(file.to);
             this.protectOriginal(file.to, target, file.sourceIdentity);
             if (target !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
         }
     }
+    // Share one bounded poll across all waiting clips. Validate the mounted
+    // Library once per batch, including after a disconnect or configuration change.
+    private waiting = new Set<{
+        location: LibraryLocation; check: () => Promise<void>; fail: (error: unknown) => void;
+    }>();
+    private poll?: ReturnType<typeof setTimeout>;
+    private polling = false;
+    private pollWaiting() {
+        if (this.poll || this.polling || !this.waiting.size) return;
+        this.poll = setTimeout(async () => {
+            this.poll = undefined; this.polling = true;
+            try {
+                const remaining = [...this.waiting];
+                const location = await this.libraryLocation();
+                await Promise.all(Array.from({ length: Math.min(4, remaining.length) }, async () => {
+                    for (let job = remaining.pop(); job; job = remaining.pop()) {
+                        if (!this.waiting.has(job) || !sameLocation(job.location, location)) continue;
+                        try { await job.check(); } catch (error) {
+                            if (isTransientStorageFailure(error)) continue;
+                            // A temporary outage leaves a submitted export waiting.
+                            try { await this.catalogue.processing.validate(location); } catch { continue; }
+                            job.fail(error);
+                        }
+                    }
+                }));
+            } catch { /* The configured Library is offline. */ }
+            finally { this.polling = false; this.pollWaiting(); }
+        }, 2000);
+        this.poll.unref();
+    }
+
+    private async waitForProxy(capture: Capture, library: LibraryLocation) {
+        const token = randomUUID();
+        const store = this.catalogue.processing;
+        await store.change(library, capture.id, 'request', token);
+        let ready = false, renewed = Date.now();
+        let failure: unknown;
+        let renewal: Promise<boolean> | undefined;
+        const wake = () => {
+            this.waiting.delete(job);
+            ready = true; this.queue.backgroundChanged();
+        };
+        const job = {
+            location: library,
+            check: async () => {
+                const proxy = capture.files[1];
+                const identity = await libraryFileIdentity(proxy.from);
+                if (!this.waiting.has(job)) return;
+                if (identity) {
+                    if (!Number(identity.split(':')[2])) throw new Error('Library proxy is empty.');
+                    proxy.sourceIdentity = identity;
+                    proxy.bytes = Number(identity.split(':')[2]);
+                    wake();
+                } else if (Date.now() - renewed > 20000) {
+                    renewed = Date.now();
+                    // Priority is a hint. A failed renewal cannot invalidate an
+                    // accepted Export; keep checking for the actual proxy.
+                    renewal = store.change(library, capture.id, 'request', token).catch(() => false);
+                    await renewal;
+                }
+            },
+            fail: (error: unknown) => { failure = error; wake(); },
+        };
+        this.waiting.add(job); this.pollWaiting();
+        return {
+            ready: () => ready,
+            validate: () => { if (failure) throw failure; },
+            finished: async () => {
+                this.waiting.delete(job);
+                if (!this.waiting.size) { clearTimeout(this.poll); this.poll = undefined; }
+                await renewal?.catch(() => undefined);
+                // A disconnected exporter's priority also expires by itself.
+                await store.change(library, capture.id, 'withdraw', token).catch(() => undefined);
+            },
+        };
+    }
     async submit(token: string, ids: string[]) {
         if (this.busy) throw new Error('Wait for the current Export review.');
         this.busy = true;
+        const waits = new Map<string, Awaited<ReturnType<LibrarySync['waitForProxy']>>>();
         try {
             this.expire();
             const review = this.reviews.get(token);
             if (!review || review.generation !== this.queue.workRevision) throw new Error('Review Export again.');
             const captures = ids.map(id => review.captures.find(c => c.id === id));
-            if (!ids.length || new Set(ids).size !== ids.length || captures.some(c => !c || c.issue)) throw new Error('Exclude unavailable clips before Export.');
+            if (!ids.length || new Set(ids).size !== ids.length || captures.some(c => !c || c.issue)) throw new Error('Exclude unavailable shots before Export.');
             await this.locations(review.library, review.destination);
             const directories = { ...review.directories };
             await checkExportDirectories(review.destination.path, directories);
             const collection = await this.catalogue.snapshot();
             for (const capture of captures as Capture[]) {
                 const shot = collection.shots.find(s => s.id === capture.id);
-                if (!shot?.editable || shot.ingestState === 'changes-pending') throw new Error('Clips changed. Commit or Revert, then review Export again.');
-                await this.validate(capture, review.library);
+                if (!shot?.editable || shot.ingestState === 'changes-pending') throw new Error('Shots changed. Commit or Revert, then review Export again.');
+                await this.validate(capture);
             }
             // Re-read drafts after filesystem awaits. A save racing the subsequent
             // synchronous lock is rejected by the organization's own lock guard.
             const latest = await this.catalogue.snapshot();
-            if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Clips changed. Commit or Revert, then review Export again.');
+            if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Commit or Revert, then review Export again.');
             if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
             const storageWait = await this.configuredStorageWait();
             const guard = async (signal?: AbortSignal) => {
                 await this.locations(review.library, review.destination, signal, storageWait);
                 await checkExportDirectories(review.destination.path, directories);
             };
+            for (const capture of captures as Capture[]) {
+                if (capture.waiting) waits.set(capture.id, await this.waitForProxy(capture, review.library));
+            }
+            if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
+            const afterWait = await this.catalogue.snapshot();
+            if (captures.some(c => { const shot = afterWait.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Review Export again.');
             const result = this.queue.enqueueLibrary((captures as Capture[]).map(capture => ({ id: capture.id, filename: capture.filename, kind: 'sync',
+                ready: waits.get(capture.id)?.ready, finished: waits.get(capture.id)?.finished,
                 execute: async (signal, progress) => {
                     await this.locations(review.library, review.destination, signal, storageWait);
                     await checkExportDirectories(review.destination.path, directories, true, () => this.locations(review.library, review.destination, signal, storageWait));
-                    await this.validate(capture, review.library);
+                    waits.get(capture.id)?.validate();
+                    await this.validate(capture);
                     // Read the latest document when this serial Export job starts,
                     // including rows written by earlier submissions to this folder.
                     const document = await readExportDocument(review.destination.path, exportMetadataFilename);
-                    const plan = capture.plan!;
+                    if (!capture.exportPlan) {
+                        const { metadata } = await readLibraryMetadata(review.library, capture.id);
+                        capture.exportPlan = this.formatter.clip(metadata, capture.extension!);
+                    }
+                    const plan = capture.exportPlan;
+                    if (plan.source !== capture.plan!.source || plan.proxy !== capture.plan!.proxy)
+                        throw new Error('Export filenames changed. Review Export again.');
                     const mediaFields = await this.formatter.mediaFields?.(capture.files[0].from, signal);
                     const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content);
                     const total = capture.files.reduce((sum, file) => sum + file.bytes, 0) || 1;
@@ -193,12 +285,16 @@ export class LibrarySync {
                         completed += file.bytes;
                     }
                     // Publish the row only after this clip's media has succeeded.
-                    if (await libraryFileIdentity(join(review.library.path, libraryAssetName(capture.id, 'metadata', 'json'))) !== capture.metadataIdentity) throw new Error('Library metadata changed during Export. Review Export again.');
                     await publishExportFile(review.destination.path, exportMetadataFilename,
                         content, document.identity, signal, guard);
                 }
             })), token);
-            this.reviews.delete(token); return result;
+            this.reviews.delete(token);
+            if (waits.size) void this.catalogue.refresh(true).catch(() => undefined);
+            return result;
+        } catch (error) {
+            await Promise.all([...waits.values()].map(wait => wait.finished()));
+            throw error;
         } finally { this.busy = false; }
     }
 }

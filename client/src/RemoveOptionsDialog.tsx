@@ -15,14 +15,14 @@ export function RemoveOptionsDialog({ plan, busy, onCancel, onConfirm }: {
         onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) onCancel(); }}
         className="m-auto w-[640px] max-w-[calc(100vw-48px)] rounded-2xl border border-white/10 bg-[#1b2029] p-6 text-zinc-200 shadow-2xl backdrop:bg-black/60">
         <h2 id="remove-options-title" className="text-lg font-medium">Remove Saved Values?</h2>
-        <p className="mt-3 text-sm text-zinc-400">Remove these values from saved options and {plan.clips.length.toLocaleString()} clip {plan.clips.length === 1 ? 'draft' : 'drafts'}.</p>
+        <p className="mt-3 text-sm text-zinc-400">Remove these values from saved options and {plan.clips.length.toLocaleString()} shot {plan.clips.length === 1 ? 'draft' : 'drafts'}.</p>
         <div className="mt-4 max-h-[45vh] overflow-auto rounded-lg border border-white/10">
-            <table aria-label="Clips affected by removal" className="w-full table-fixed text-left text-xs">
-                <thead className="sticky top-0 bg-[#1b2029] text-zinc-400"><tr><th className="w-1/2 p-3 font-medium">Clip</th><th className="w-1/2 p-3 font-medium">Metadata to Remove</th></tr></thead>
+            <table aria-label="Shots affected by removal" className="w-full table-fixed text-left text-xs">
+                <thead className="sticky top-0 bg-[#1b2029] text-zinc-400"><tr><th className="w-1/2 p-3 font-medium">Shot</th><th className="w-1/2 p-3 font-medium">Metadata to Remove</th></tr></thead>
                 <tbody>{plan.clips.map(clip => <tr key={clip.key} className="border-t border-white/5 align-top">
                     <td title={clip.path} className="break-all p-3 text-zinc-300"><span className="flex items-start gap-2">
                         <span title={clip.status === 'active' ? 'Active: loaded in the workspace' : 'Saved: local record from a previous session'}
-                            aria-label={clip.status === 'active' ? 'Active clip' : 'Saved clip'} className="mt-0.5 shrink-0 text-zinc-500">
+                            aria-label={clip.status === 'active' ? 'Active shot' : 'Saved shot'} className="mt-0.5 shrink-0 text-zinc-500">
                             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-3.5" aria-hidden="true">
                                 {clip.status === 'active' ? <><rect x="2" y="3" width="16" height="11" rx="2" /><path d="M6 17h8M10 14v3" /></> : <><path d="M4 2h8l4 4v12H4zM12 2v5h4M7 11h6M7 14h6" /></>}
                             </svg>

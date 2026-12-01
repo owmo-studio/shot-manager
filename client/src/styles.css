@@ -75,6 +75,10 @@ body {
   background: #facc15;
 }
 
+.shot-work-progress:indeterminate::-webkit-progress-bar {
+  background: repeating-linear-gradient(120deg, #facc15 0 5px, #524621 5px 10px);
+}
+
 .shot-work-progress[data-work-type="export"]::-webkit-progress-value {
   background: #34d399;
 }
@@ -211,7 +215,7 @@ textarea,
   aspect-ratio: auto;
 }
 
-[data-inspector-preview] > [aria-label="No clip selected"],
+[data-inspector-preview] > [aria-label="No shot selected"],
 [data-inspector-preview] > [role="status"] {
   height: 100%;
   aspect-ratio: auto;

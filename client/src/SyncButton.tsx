@@ -40,7 +40,7 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
         } catch (reason) { setError(errorMessage(reason, 'Could not queue Export.')); }
         finally { setBusy(false); }
     }
-    const display = review?.clips ?? selection?.map(s => ({ id: s.id, filename: s.filename, issue: undefined, bytes: 0, mode: 'new' as const })) ?? [];
+    const display = review?.clips ?? selection?.map(s => ({ id: s.id, filename: s.filename, issue: undefined, waiting: false, bytes: 0, mode: 'new' as const })) ?? [];
     return <>
         <button aria-label="Export" title="Export" className={inspectorButton} disabled={!shots.length || busy || !!selection} onClick={() => { setReview(null); setExcluded([]); void choose([...shots]); }}>
             <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5" /></svg>
@@ -50,15 +50,18 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
                 <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review ? 'Change Destination' : 'Choose Destination'}</button>
                 {review && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review.destinationPath}</p>}
             </div>
-            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'clip' : 'clips'} · {sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0))}</p>}
-            <div aria-label="Export clips" className="mt-4 max-h-[40vh] overflow-auto rounded-lg border border-white/10">
-                {display.map(clip => { const removed = excluded.includes(clip.id); return <div key={clip.id} data-sync-included={!removed} className="flex items-start gap-3 border-b border-white/8 p-3 last:border-0">
+            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0))}</p>}
+            <div aria-label="Export shots" className="mt-4 max-h-[40vh] overflow-auto rounded-lg border border-white/10">
+                {display.map(clip => { const removed = excluded.includes(clip.id); return <div key={clip.id} data-sync-included={!removed} className={`flex items-start gap-3 border-b border-white/8 p-3 last:border-0 ${clip.waiting ? "bg-yellow-400/10" : ""}`}>
                     <div className={`min-w-0 flex-1 ${removed ? 'opacity-40' : ''}`}>
                         <div className="flex min-h-7 items-center gap-3">
                             <span className={`min-w-16 shrink-0 rounded px-2 py-0.5 text-center text-xs ${review ? 'bg-blue-400/10 text-blue-300' : 'bg-white/5 text-zinc-500'}`}>
                                 {review ? clip.mode === 'replace' ? 'Update' : 'New' : 'Pending'}
                             </span>
-                            <p className="min-w-0 break-all text-sm" title={'outputFilename' in clip ? clip.outputFilename : undefined}>{clip.filename}</p>
+                            {clip.waiting && <span role="img" aria-label="Waiting for proxy" title="Waiting for proxy"
+                                className="size-3 shrink-0 rounded-full border border-yellow-400" />}
+                            <p className="min-w-0 truncate text-sm" title={'outputFilename' in clip && clip.outputFilename && clip.outputFilename !== clip.filename
+                                ? `${clip.filename}\nExport as ${clip.outputFilename}` : clip.filename}>{clip.filename}</p>
                         </div>
                         {clip.issue && <p className="mt-1 text-xs text-amber-300">{clip.issue}</p>}
                     </div>
@@ -68,7 +71,7 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
                 </div>; })}
             </div>
             {included.some(c => c.mode === 'replace') && <p className="mt-3 text-xs text-zinc-500">Existing files marked Update will be replaced.</p>}
-            {blocked && <p className="mt-3 text-xs text-zinc-400">Exclude clips that need attention, or cancel to resolve them.</p>}
+            {blocked && <p className="mt-3 text-xs text-zinc-400">Exclude shots that need attention, or cancel to resolve them.</p>}
             {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
             <div className="mt-5 flex justify-end gap-3">
                 <button autoFocus className={secondaryButton} disabled={busy} onClick={() => setSelection(null)}>Cancel</button>

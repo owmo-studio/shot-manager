@@ -69,6 +69,21 @@ async function until(test, label) {
             // A changed file must not keep its old fingerprint merely because size/mtime match.
             const selected = files.scanner.snapshot().shots.find(shot => shot.filePath === selectedFile);
             const fileIdentity = files.scanner.clips.get(selected.id).result.fileIdentity;
+            // Finder can update permissions or extended attributes after a drop.
+            // The same original remains previewable, but earlier Commit reviews expire.
+            await fs.chmod(selectedFile, 0o400);
+            const preview = await files.scanner.openVideo(selected.id);
+            await preview.file.close();
+            assert.equal((await files.scanner.details(selected.id)).errors.length, 0);
+            assert.equal(files.scanner.snapshot().shots.find(shot => shot.id === selected.id).available, true);
+            await assert.rejects(files.scanner.validateIngest(selected.id, selectedFile, fileIdentity), /changed since review/);
+            const reviewed = files.scanner.clips.get(selected.id).result.fileIdentity;
+            files.scanner.lockIngest([selected.id]);
+            await fs.chmod(selectedFile, 0o600);
+            await assert.rejects(files.scanner.validateIngest(selected.id, selectedFile, reviewed), /no longer accessible|changed since review/);
+            files.scanner.unlockIngest([selected.id]);
+            await files.scanner.checkDirectories();
+            assert.equal(files.scanner.snapshot().shots.find(shot => shot.id === selected.id).available, true);
             const beforeChange = await fs.stat(selectedFile);
             await sleep(20);
             const changedBytes = Buffer.from(bytes); changedBytes[changedBytes.length - 1] ^= 1;
@@ -103,6 +118,7 @@ async function until(test, label) {
         scanner.cancelScan(a.id);
         assert.equal(scanner.snapshot().scans.length, 0);
         assert.equal(scanner.snapshot().shots.length, 1, 'Discarding discovery preserves workspace membership');
+        await fs.chmod(video, 0o400); // ctime changes while the first thumbnail is pending.
         releaseThumbnail();
         await until(() => scanner.snapshot().shots[0].thumbnailStatus === 'ready', 'clip-owned thumbnail completes after discovery is discarded');
         const opened = await scanner.openVideo(id); await opened.file.close();

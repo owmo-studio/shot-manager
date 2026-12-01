@@ -23,7 +23,7 @@ if (!process.versions.electron) {
     const closeButton = mode.includes('close-button');
     const failureMode = mode.includes('failed-save');
     const discardMode = process.env.SHOT_MANAGER_QUIT_TEST_MODE === 'discard-failed-save';
-    let allowWrites = !failureMode, prompts = 0, backendExited = false;
+    let allowWrites = !failureMode, prompts = 0, windowAliveAtBackendExit = false;
     const profile = join(root, 'profile'); fs.mkdirSync(profile);
     app.setPath('userData', profile);
     let window, backend, backendURL, token, accepted = 0, textRequests = 0, requested = false, observedQuit = false;
@@ -87,8 +87,9 @@ if (!process.versions.electron) {
             };
             backend.on('message', message => { if (message?.type === 'ready') backendURL = message.url; });
             backend.on('exit', () => {
-                backendExited = true;
-                assert.ok(!window.isDestroyed(), 'The backend exits before the window is destroyed');
+                // Forced test cleanup can also emit exit. Check the ordering
+                // in the guarded normal-quit assertions, outside this event.
+                windowAliveAtBackendExit = !!window && !window.isDestroyed();
             });
             return backend;
         } },
@@ -107,7 +108,8 @@ if (!process.versions.electron) {
     app.on('before-quit', () => { observedQuit = true; });
     app.on('will-quit', () => {
         try {
-            assert.ok(requested && observedQuit && shutdownRequested && backendExited);
+            assert.ok(requested && observedQuit && shutdownRequested);
+            assert.ok(windowAliveAtBackendExit, 'The backend exits before the window is destroyed');
             if (mode === 'slow-refresh') assert.ok(refreshSignal.aborted, 'Quit cancels the outstanding Library refresh');
             assert.ok(window.isDestroyed(), 'Window closes after backend exit');
             assert.equal(lateFetches,0,'No renderer fetch reaches a closing backend');
@@ -131,7 +133,7 @@ if (!process.versions.electron) {
             const ipcError = await window.webContents.executeJavaScript(`window.desktop.getShotDetails('0'.repeat(64)).then(()=>null,error=>({message:error.message,code:error.code,status:error.status,outcome:error.outcome}))`);
             assert.equal(ipcError.status,404,'HTTP status survives the real preload boundary');
             assert.equal(ipcError.outcome,'failed');
-            assert.ok(ipcError.code && ipcError.message.includes('Clip is no longer available'));
+            assert.ok(ipcError.code && ipcError.message.includes('Shot is no longer available'));
 
             const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
             const source = join(root, 'dummy-source'); fs.mkdirSync(source); fs.writeFileSync(join(source, 'clip.mp4'), 'synthetic test video');

@@ -60,12 +60,12 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
     const chips = [...counts].map(([tag, count]) => {
         const partial = count !== shots.length;
         return <span key={tag} data-tag={tag} data-field={field} data-shared={!partial} data-tag-selected={selectedTag === tag && focused && !disabled}
-            title={partial ? `${count} of ${shots.length} selected clips` : 'Shared by all selected clips'}
+            title={partial ? `${count} of ${shots.length} selected shots` : 'Shared by all selected shots'}
             className={`inline-flex max-w-full items-center gap-1 text-zinc-300 ${single ? 'text-xs' : `rounded-md border px-2 py-1 text-[11px] ${partial ? 'border-dashed border-white/25' : 'border-white/15 bg-white/8'} ${selectedTag === tag && focused && !disabled ? 'ring-1 ring-blue-300 bg-blue-400/15 text-blue-100' : ''}`}`}>
             <span className={single ? 'min-w-0 truncate' : 'min-w-0 break-all'} title={tag}>{tag}</span>
             {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}/{shots.length}</span>}
             {!single && <button type="button" disabled={disabled} aria-label={`Remove tag ${tag}`}
-                title="Remove from selected clips" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
+                title="Remove from selected shots" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
                 className="ml-0.5 grid size-4 shrink-0 place-items-center rounded text-sm opacity-60 hover:bg-white/10 hover:opacity-100 disabled:opacity-30">×</button>}
         </span>;
     });
@@ -119,7 +119,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
             {counts.size > 0 && <button type="button" disabled={disabled}
                 aria-label={`Clear ${labels[field]}`}
                 onClick={() => { for (const tag of counts.keys()) submit({ field, operation: 'remove', value: tag }); }}
-                title={`Clear ${labels[field]} from selected clips`} className="mr-2 grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-white/10 hover:text-zinc-200">×</button>}
+                title={`Clear ${labels[field]} from selected shots`} className="mr-2 grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-white/10 hover:text-zinc-200">×</button>}
         </div> : <div onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('button')) { setSelectedTag(null); setFocused(true); input.current?.focus(); } }}
             className="tag-control mt-1.5 flex max-h-16 min-h-10 cursor-text flex-wrap items-center gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-black/10 p-2 focus-within:border-blue-400/50">
             {chips}{editor}
@@ -269,7 +269,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
             </div>
             <TagFieldInput field="tags" shots={shots} vocabulary={vocabulary.tags} disabled={disabled} submit={action => void submit(action)} />
         </fieldset>
-        {!!shots.length && disabled && !shots.some(shot => !shot.editable) && <p className="text-[11px] text-zinc-500">Saved attributes unavailable. Add the clips again to retry.</p>}
+        {!!shots.length && disabled && !shots.some(shot => !shot.editable) && <p className="text-[11px] text-zinc-500">Saved attributes unavailable. Add the shots again to retry.</p>}
         {failure && <div role="alert" className="text-xs text-red-300">
             {failure}<button type="button" aria-label="Retry organization save" onClick={async () => {
                 try {

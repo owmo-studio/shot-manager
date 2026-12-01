@@ -41,7 +41,7 @@ async function until(test, label) {
         let view=await catalogue.refresh();
         assert.equal(view.error,undefined); assert.equal(view.shots.length,2);
         assert.ok(view.shots.every(shot=>!shot.ingestState&&shot.editable),'Library cards have neutral base state');
-        assert.ok(view.shots.every(shot=>shot.mediaReadiness.state==='committed'),'Complete verified Library assets are committed despite neutral cards');
+        assert.ok(view.shots.every(shot=>shot.mediaReadiness.state==='filled'),'Complete verified Library assets are committed despite neutral cards');
         assert.equal(scanner.snapshot().shots.length,0,'Cataloguing never discovers media into Import or queues proxies');
         assert.equal(view.shots[0].organization.notes,'Remote note');
         assert.equal(view.shots[0].libraryBaseline.notes,'Remote note','Library cards expose the published attribute baseline');
@@ -53,7 +53,7 @@ async function until(test, label) {
         const originalURL='data:image/jpeg;base64,'+originalThumb.toString('base64');
         await catalogue.setThumbnail(id,thumbURL);
         assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).ingestState,'changes-pending');
-        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'ready','A local thumbnail change needs Commit even when the Library proxy exists');
+        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'filled','A local thumbnail change needs Commit even when the Library proxy exists');
         assert.equal(await catalogue.thumbnail(id),thumbURL,'Library previews its local thumbnail draft');
         assert.deepEqual(await fs.readFile(join(library,`${id}.thumb.jpg`)),originalThumb,'Thumb does not write remotely before Commit');
         await catalogue.refresh();assert.equal(await catalogue.thumbnail(id),thumbURL,'Refresh preserves the thumbnail draft');
@@ -86,7 +86,7 @@ async function until(test, label) {
         const metadataBeforeThumb=await fs.readFile(join(library,`${id}.metadata.json`));
         let thumbnailTransfers=0;
         catalogue.transfer=async(...args)=>{
-            assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'ready','Commit locks do not overwrite pending readiness');
+            assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'filled','Commit locks do not overwrite pending readiness');
             thumbnailTransfers++;assert.ok(args[1].endsWith('.thumb.jpg'),'Library never transfers the source or proxy');
             assert.deepEqual(await fs.readFile(join(library,`${id}.metadata.json`)),metadataBeforeThumb,'JSON stays unpublished until the thumbnail transfer succeeds');
             return transfer(...args);
@@ -96,7 +96,7 @@ async function until(test, label) {
         assert.equal(thumbnailTransfers,1);assert.deepEqual((await queue.status()).errors,[]);
         assert.deepEqual(await fs.readFile(join(library,`${id}.thumb.jpg`)),thumb);
         assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).ingestState,undefined);
-        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'committed','Thumbnail publication restores committed readiness');
+        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).mediaReadiness.state,'filled','Thumbnail publication restores committed readiness');
         view=await catalogue.refresh();
         assert.ok(view.shots.find(shot=>shot.id===id).libraryCommitRevision > 0,'Successful Commit remains observable after Refresh');
         assert.equal(view.shots.find(shot=>shot.id===second).libraryCommitRevision,undefined,'Other Library rows do not receive a Commit revision');
@@ -119,7 +119,7 @@ async function until(test, label) {
         assert.equal(view.shots.find(shot=>shot.id===id).ingestState,undefined);
         await catalogue.update([id],{field:'notes',operation:'set',value:'Committed edit'});
         for(const [field,value] of [['group','TH01-T02'],['camera','B'],['rating','preferred']]) await catalogue.update([id],{field,operation:'set',value});
-        let review=await catalogue.preview([id,second]);assert.equal(review.clips.length,1,'Only changed Library clips are eligible');
+        let review=await catalogue.preview([id,second]);assert.equal(review.clips.length,1,'Only changed Library shots are eligible');
         assert.equal(review.clips[0].files.length,1,'Metadata Commit has no media transfers');
         await catalogue.submit(review.token,[id]);
         await until(async()=>!(await queue.status()).active,'metadata Commit');
@@ -199,7 +199,7 @@ async function until(test, label) {
         scanner=new ShotScanner(join(cache,"thumbnails"),undefined,draftFile);queue=new IngestQueue(scanner,async()=>library,inspect);
         catalogue=new LibraryCatalogue(scanner,async()=>library,inspect,queue,catalogFile,join(cache,'library','thumbnails'));
         view=await catalogue.snapshot();assert.equal(view.shots.find(shot=>shot.id===id).organization.notes,'Newer edit');
-        assert.ok(view.shots.every(shot=>shot.mediaReadiness.state==='unchecked'),'Cached rows start unchecked after restart');
+        assert.ok(view.shots.every(shot=>shot.mediaReadiness.state==='none'),'Cached rows start unchecked after restart');
         assert.equal(await catalogue.thumbnail(id),thumbURL,'Thumbnail drafts survive restart');
         assert.equal(view.shots.find(shot=>shot.id===id).ingestState,'changes-pending');
         // Keeping only the catalogue still permits offline editing after pending drafts are cleared.

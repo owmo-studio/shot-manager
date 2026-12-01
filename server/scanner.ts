@@ -3,7 +3,7 @@ import type { FileHandle } from "node:fs/promises";
 import { open, realpath, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { DiscoveryRequest } from "../shared/shots";
-import type { IngestionReceipt, IngestState, ProxyState } from "../shared/ingestion";
+import type { IngestionReceipt, IngestState } from "../shared/ingestion";
 import { ingestionSignature } from './processingState';
 export { ingestionSignature } from './processingState';
 import type { ClipAttributes, OrganizationAction, TagVocabulary } from "../shared/organization";
@@ -12,11 +12,10 @@ import type { ShotChange, ShotCollection, ShotDetails, DiscoveryScan, VideoShot,
 import type { WorkspaceRestore } from "../shared/shots";
 import type { DiscoveredShot } from "./discovery";
 import { discoverShots } from "./discovery";
-import { VideoFingerprintStore, videoFileVersion } from "./fingerprints";
+import { VideoFingerprintStore, mediaFileIdentity, videoFileVersion } from "./fingerprints";
 import type { LibraryPresence } from "./library";
 import { OrganizationStore } from "./organization";
 import { ThumbnailQueue } from "./thumbnails";
-import { mediaReadiness } from '../shared/mediaReadiness';
 import { publishedClipState, receiptMatchesLibrary } from '../shared/clipState';
 
 interface ScanJob {
@@ -58,34 +57,13 @@ export class ShotScanner {
     private ingestLocks = new Map<string, "queued" | "processing">();
     private ingestLibrary: string | null = null;
     private libraryPresence: LibraryPresence | null = null;
-    private libraryPresenceError?: string;
-    requireProxy = false;
     workPaused = false;
-    private proxies = new Map<
-        string,
-        { proxyState: ProxyState; proxyPercent?: number; proxyError?: string; proxyLocation?: "cache" | "library" }
-    >();
     private transferProgress = new Map<string, number>();
     private workKinds = new Map<string, 'commit' | 'metadata' | 'sync' | 'proxy'>();
     private prepared = new Set<string>();
 
     libraryProxy(id: string) {
         return this.libraryPresence ? this.libraryPresence.proxies.has(id) : null;
-    }
-    proxyReady(id: string) {
-        return this.proxies.get(id)?.proxyState === "ready";
-    }
-    setProxy(
-        id: string,
-        proxyState: ProxyState,
-        proxyPercent?: number,
-        proxyError?: string,
-        proxyLocation?: "cache" | "library",
-    ) {
-        const next = { proxyState, proxyPercent, proxyError, proxyLocation };
-        if (JSON.stringify(this.proxies.get(id)) === JSON.stringify(next)) return;
-        this.proxies.set(id, next);
-        this.publishProgress();
     }
     setTransferProgress(id: string, percent: number) {
         this.transferProgress.set(id, percent);
@@ -106,11 +84,6 @@ export class ShotScanner {
         for (const clip of this.clips.values()) this.queueThumbnail(clip);
         this.publish();
     }
-    async proxyInput(id: string) {
-        const { path, result } = await this.videoPath(id);
-        return { path, fileIdentity: result.fileIdentity, shot: structuredClone(result.shot) };
-    }
-
     assertNoIngestion() {
         if (this.ingestLocks.size)
             throw Object.assign(new Error("Cannot remove while queued; you must stop tasks."), {
@@ -123,13 +96,11 @@ export class ShotScanner {
         this.assertNoIngestion();
         this.ingestLibrary = path;
         this.libraryPresence = null;
-        this.libraryPresenceError = undefined;
         this.publish();
     }
 
-    setLibraryPresence(path: string, presence: LibraryPresence | null, error?: string) {
+    setLibraryPresence(path: string, presence: LibraryPresence | null) {
         if (path !== this.ingestLibrary) return;
-        this.libraryPresenceError = error;
         this.libraryPresence = presence
             ? {
                   existing: new Set(presence.existing),
@@ -137,10 +108,6 @@ export class ShotScanner {
                   proxies: new Set(presence.proxies),
               }
             : null;
-        for (const [id, proxy] of this.proxies)
-            if (proxy.proxyLocation === "library" && !presence?.proxies.has(id)) {
-                this.proxies.set(id, { proxyState: presence ? "missing" : "unverified" });
-            }
         this.publish();
     }
 
@@ -150,7 +117,7 @@ export class ShotScanner {
         for (const id of ids) {
             const { result } = this.findShot(id);
             if (this.ingestLocks.has(id) || this.ejecting.has(id) || !result.shot.available)
-                throw new Error("Clips are unavailable or already queued.");
+                throw new Error("Shots are unavailable or already queued.");
         }
         ids.forEach((id) => this.ingestLocks.set(id, "queued"));
         this.publish();
@@ -161,7 +128,7 @@ export class ShotScanner {
     transferPercent(id: string) { return this.transferProgress.get(id); }
 
     lockLibraryCommit(ids: string[], kind: 'commit' | 'metadata' | 'sync' | 'proxy' = 'commit') {
-        if (this.clearingCache || ids.some(id => this.ingestLocks.has(id) || this.ejecting.has(id) || this.updatingThumbnails.has(id))) throw new Error('Selected clips are locked.');
+        if (this.clearingCache || ids.some(id => this.ingestLocks.has(id) || this.ejecting.has(id) || this.updatingThumbnails.has(id))) throw new Error('Selected shots are locked.');
         ids.forEach(id => { this.ingestLocks.set(id, 'queued'); this.workKinds.set(id, kind); });
         this.publish();
     }
@@ -174,7 +141,7 @@ export class ShotScanner {
 
     async replaceCachedThumbnails<T>(entries: { id: string; metadata: VideoMetadata; bytes: Buffer }[], save: (valid: () => boolean) => Promise<T>, current: () => boolean = () => true) {
         const ids = entries.map(entry => entry.id);
-        if (!this.thumbnailQueue || !this.canEditLibrary(ids)) throw new Error('Selected clips are locked or thumbnail Cache is unavailable.');
+        if (!this.thumbnailQueue || !this.canEditLibrary(ids)) throw new Error('Selected shots are locked or thumbnail Cache is unavailable.');
         const clips = new Map(ids.map(id => [id, this.clips.get(id)]));
         ids.forEach(id => this.updatingThumbnails.add(id));
         const valid = () => !this.closed && !this.clearingCache && current() && ids.every(id => !this.ingestLocks.has(id) && !this.ejecting.has(id) && this.clips.get(id) === clips.get(id));
@@ -239,7 +206,6 @@ export class ShotScanner {
             this.libraryPresence?.existing.delete(id);
             this.libraryPresence?.complete.delete(id);
             this.libraryPresence?.proxies.delete(id);
-            if (this.proxies.get(id)?.proxyLocation === 'library') this.proxies.delete(id);
         }
         this.publish();
     }
@@ -256,7 +222,7 @@ export class ShotScanner {
 
     validateSyncedRetirement(entries: { id: string; signature: string }[]) {
         const current = new Map(this.syncedForReview(entries.map(entry => entry.id)).map(entry => [entry.id, entry.signature]));
-        if (entries.some(entry => current.get(entry.id) !== entry.signature)) throw new Error('Synced clips changed after review. Review Commit again.');
+        if (entries.some(entry => current.get(entry.id) !== entry.signature)) throw new Error('Synced shots changed after review. Review Commit again.');
     }
 
     retireSynced(entries: { id: string; signature: string }[]) {
@@ -302,7 +268,7 @@ export class ShotScanner {
             !shot.fingerprint ||
             shot.organization.skipped
         )
-            throw new Error("Clip is not ready to commit.");
+            throw new Error("Shot is not ready to commit.");
         const image = await this.thumbnail(id);
         if (!image) throw new Error(`Thumbnail is unavailable for ${shot.filename}.`);
         const thumbnail = Buffer.from(image.slice(image.indexOf(",") + 1), "base64");
@@ -324,7 +290,6 @@ export class ShotScanner {
         if (receipt.libraryPath === this.ingestLibrary) {
             this.libraryPresence?.existing.add(id);
             this.libraryPresence?.complete.add(id);
-            if (this.requireProxy) this.libraryPresence?.proxies.add(id);
         }
         result.shot.ingestion = structuredClone(receipt);
         this.publish();
@@ -385,7 +350,6 @@ export class ShotScanner {
             await this.fingerprints.reset();
             await this.organization.reset();
             this.prepared.clear();
-            this.proxies.clear();
         } finally {
             this.clearingCache = false;
             this.publish();
@@ -543,7 +507,7 @@ export class ShotScanner {
             } catch {
                 if (!job.controller.signal.aborted) {
                     job.status.state = "failed";
-                    job.status.error = "Scan interrupted. Some clips may not have been discovered.";
+                    job.status.error = "Scan interrupted. Some shots may not have been discovered.";
                 }
             } finally {
                 if (this.jobs.get(request.id) === job) this.publish();
@@ -598,7 +562,7 @@ export class ShotScanner {
                     !!result.shot.organization,
             );
         if (!valid())
-            throw Object.assign(new Error("Selected clips are locked or their drafts are unavailable."), {
+            throw Object.assign(new Error("Selected shots are locked or their drafts are unavailable."), {
                 statusCode: 409,
             });
         const changed = await this.organization.update(
@@ -626,14 +590,14 @@ export class ShotScanner {
             !!result.shot.fingerprint && !!result.shot.organization && result.shot.thumbnailRevision === revision &&
             JSON.stringify(result.shot.organization) === organization);
         if (!targets.length || !valid() || targets.some(({ result }) => this.updatingThumbnails.has(result.shot.id)))
-            throw new Error('Selected clips are locked or their attributes are unavailable.');
+            throw new Error('Selected shots are locked or their attributes are unavailable.');
         if (!this.thumbnailQueue) throw new Error('Thumbnail cache is unavailable.');
         targets.forEach(({ result }) => this.updatingThumbnails.add(result.shot.id));
         let images: Awaited<ReturnType<ThumbnailQueue['stageRevertImages']>> | undefined;
         let committed = false;
         try {
             const assets = await read();
-            if (!valid()) throw new Error('Selected clips changed. Try Revert again.');
+            if (!valid()) throw new Error('Selected shots changed. Try Revert again.');
             if (assets.length !== targets.length) throw new Error('Library assets are incomplete.');
             images = await this.thumbnailQueue.stageRevertImages(targets.map(({ result }, index) => ({
                 id: result.shot.id, metadata: result.shot.metadata, bytes: assets[index].thumbnail,
@@ -710,8 +674,8 @@ export class ShotScanner {
     isEjecting(id: string) { return this.ejecting.has(id); }
 
     beginEject(ids: string[]) {
-        if (this.closed || this.clearingCache) throw new Error("Wait for Cache work to finish before ejecting clips.");
-        if (ids.some(id => this.ejecting.has(id))) throw new Error("Some clips are already being ejected.");
+        if (this.closed || this.clearingCache) throw new Error("Wait for Cache work to finish before ejecting shots.");
+        if (ids.some(id => this.ejecting.has(id))) throw new Error("Some shots are already being ejected.");
         for (const id of ids) {
             this.ejectedAt.set(id, this.scanToken);
             this.ejecting.add(id);
@@ -726,7 +690,7 @@ export class ShotScanner {
     }
 
     finishEject(ids: string[]) {
-        if (ids.some(id => this.ingestLocks.has(id))) throw new Error("Wait for the clips' Commit work to stop.");
+        if (ids.some(id => this.ingestLocks.has(id))) throw new Error("Wait for the shots' Commit work to stop.");
         for (const id of ids) { this.dropClip(id); this.ejecting.delete(id); }
         const used = new Set([...this.clips.values()].map(clip => dirname(clip.result.original)));
         for (const path of this.directoryStates.keys()) if (!used.has(path)) this.directoryStates.delete(path);
@@ -741,7 +705,7 @@ export class ShotScanner {
 
     private dropClip(id: string) {
         this.clips.get(id)?.controller.abort();
-        this.clips.delete(id); this.prepared.delete(id); this.proxies.delete(id); this.transferProgress.delete(id);
+        this.clips.delete(id); this.prepared.delete(id); this.transferProgress.delete(id);
     }
 
     private ingestState(shot: VideoShot): IngestState | undefined {
@@ -757,7 +721,7 @@ export class ShotScanner {
             presenceKnown: !!this.libraryPresence,
             existing: !!this.libraryPresence?.existing.has(shot.id),
             complete: !!this.libraryPresence?.complete.has(shot.id),
-            proxyRequired: this.requireProxy,
+            proxyRequired: false,
             proxyPresent: !!this.libraryPresence?.proxies.has(shot.id),
             receiptMatches: !!receipt,
             signatureMatches: !!receipt && !!shot.organization && !!shot.thumbnailDigest &&
@@ -775,8 +739,6 @@ export class ShotScanner {
                 editable: !this.ingestLocks.has(clip.result.shot.id) && !this.ejecting.has(clip.result.shot.id) &&
                     (!this.thumbnailQueue || this.prepared.has(clip.result.shot.id) || clip.result.shot.hasThumbnail),
                 ingestState: this.ingestState(clip.result.shot),
-                mediaReadiness: this.readiness(clip.result.shot),
-                ...this.proxies.get(clip.result.shot.id),
                 transferPercent: this.transferProgress.get(clip.result.shot.id),
                 workKind: this.workKinds.get(clip.result.shot.id),
             }))
@@ -793,25 +755,8 @@ export class ShotScanner {
 
     private findShot(id: string) {
         const clip = this.clips.get(id);
-        if (!clip) throw Object.assign(new Error("Clip is no longer available."), { statusCode: 404 });
+        if (!clip) throw Object.assign(new Error("Shot is no longer available."), { statusCode: 404 });
         return { clip, result: clip.result };
-    }
-
-    private readiness(shot: VideoShot) {
-        const proxy = this.proxies.get(shot.id);
-        const proxyReady = !!this.libraryPresence?.proxies.has(shot.id) || proxy?.proxyState === 'ready' && !!proxy.proxyLocation;
-        const committed = this.savedIngestState(shot) === 'synced' && !!this.libraryPresence?.proxies.has(shot.id);
-        return mediaReadiness({
-            checked: !!this.libraryPresence,
-            committed,
-            source: shot.available,
-            thumbnail: shot.hasThumbnail && shot.thumbnailStatus === 'ready',
-            metadata: !!shot.fingerprint && !!shot.organization,
-            proxy: proxyReady,
-            error: this.libraryPresenceError ?? (committed ? undefined : !shot.available ? 'Source unavailable.' :
-                shot.thumbnailStatus === 'failed' ? 'Thumbnail unavailable.' :
-                !proxyReady && proxy?.proxyState === 'failed' ? proxy.proxyError ?? 'Proxy generation failed.' : undefined),
-        });
     }
 
     directoryAvailability() {
@@ -831,7 +776,20 @@ export class ShotScanner {
         try {
             if (await realpath(result.original) !== result.original) return false;
             const info = await stat(result.original);
-            return info.isFile() && videoFileVersion(info) === result.fileIdentity;
+            if (!info.isFile()) return false;
+            const version = videoFileVersion(info);
+            if (version === result.fileIdentity) return true;
+
+            // Finder metadata updates can change ctime on an otherwise unchanged
+            // original. Only an admitted, unlocked clip may adopt the new version.
+            const id = result.shot.id;
+            const canRevalidate = () => this.clips.get(id)?.result === result && !this.ingestLocks.has(id) && !this.ejecting.has(id) && !this.closed;
+            if (!result.fileIdentity.startsWith(mediaFileIdentity(info) + ':') || !canRevalidate()) return false;
+            const fingerprint = await this.fingerprints.identify(result.original, new AbortController().signal);
+            if (fingerprint.value !== id || await realpath(result.original) !== result.original ||
+                videoFileVersion(await stat(result.original)) !== version || !canRevalidate()) return false;
+            result.fileIdentity = version;
+            return true;
         } catch { return false; }
     }
 
@@ -870,7 +828,7 @@ export class ShotScanner {
             this.directoryStates.set(directory, { available, outage: (previous?.outage ?? 0) + (!available && previous?.available !== false ? 1 : 0) });
             for (const clip of clips) {
                 if (!available) changed = this.setAvailable(clip, false, false) || changed;
-                else if (previous?.available === false) changed = this.setAvailable(clip, await this.fileMatches(clip.result), false) || changed;
+                else if (previous?.available === false || !clip.result.shot.available) changed = this.setAvailable(clip, await this.fileMatches(clip.result), false) || changed;
             }
         })).then(() => { if (changed && !this.closed) this.publish(); }).finally(() => { if (this.directoryCheck === checking) this.directoryCheck = undefined; });
         this.directoryCheck = checking;
@@ -971,7 +929,7 @@ export class ShotScanner {
 
     async setThumbnail(id: string, dataUrl: string) {
         if (!dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('Invalid thumbnail.');
-        if (!this.canEditLibrary([id])) throw new Error('Clip is queued for a Library commit or being ejected.');
+        if (!this.canEditLibrary([id])) throw new Error('Shot is queued for a Library commit or being ejected.');
         const asset = await this.videoPath(id);
         const bytes = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
         await this.replaceCachedThumbnails([{ id, metadata: asset.result.shot.metadata, bytes }], async valid => {

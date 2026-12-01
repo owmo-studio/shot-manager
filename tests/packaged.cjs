@@ -53,9 +53,12 @@ if (!process.versions.electron) {
         const js=code=>window.webContents.executeJavaScript(code,true).catch(error=>{console.error('Failed renderer check:',code);throw error;});
         try {
             const plist = join(resources, '..', 'Info.plist');
-            assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', plist], { encoding: 'utf8' }).trim(), 'org.shotmanager.desktop');
+            const manifest = JSON.parse(fs.readFileSync(join(archive, 'package.json'), 'utf8'));
+            const workerTest = manifest.productName === 'Shot Manager Worker Test';
+            const bundleName = workerTest ? manifest.productName : 'Shot Manager';
+            assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', plist], { encoding: 'utf8' }).trim(), workerTest ? 'org.shotmanager.worker-test' : 'org.shotmanager.desktop');
             for (const key of ['CFBundleName', 'CFBundleDisplayName']) {
-                assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, plist], { encoding: 'utf8' }).trim(), 'Shot Manager');
+                assert.equal(execFileSync('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, plist], { encoding: 'utf8' }).trim(), bundleName);
             }
             assert.equal(app.getName(), 'Shot Manager');
             assert.equal(app.getPath('userData'), join(root, 'profile'));
@@ -74,13 +77,13 @@ if (!process.versions.electron) {
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Not Configured'`),'Import must use the unconfigured Library wording');
             await js(`Array.from(document.querySelectorAll('header button')).find(button=>button.textContent==='Library').click()`);
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Not Configured'`),'Library must show its unconfigured placeholder');
-            assert.equal(await js(`!!document.querySelector('section[aria-label="Shot cards"] [aria-label="Add clips"]')`),false,'Library placeholder has no add button');
+            assert.equal(await js(`!!document.querySelector('section[aria-label="Shot cards"] [aria-label="Add shots"]')`),false,'Library placeholder has no add button');
             await js(`(async()=>{const choice=await window.desktop.chooseLibrary();await window.desktop.saveConfigurationLocations({library:choice.token});})()`);
             await until(()=>js(`!!document.querySelector('[data-application-level="ready"]')`),'Ready status missing');
             assert.equal(await js(`document.title==='Shot Manager' && document.querySelector('header h1')?.textContent==='Shot Manager'`), true);
             await js('window.desktop.refreshCatalogue()');
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Empty'`),'Configured empty Library must show its empty placeholder');
-            assert.equal(await js(`!!document.querySelector('section[aria-label="Shot cards"] [aria-label="Add clips"]')`),false,'Empty Library has no add button');
+            assert.equal(await js(`!!document.querySelector('section[aria-label="Shot cards"] [aria-label="Add shots"]')`),false,'Empty Library has no add button');
             await js(`Array.from(document.querySelectorAll('header button')).find(button=>button.textContent==='Import').click()`);
             await js(`document.querySelector('[aria-label="Configuration"]').click()`);
             await until(()=>js(`!!document.querySelector('dialog[open] #configuration-title')`),'Configuration did not open');
@@ -98,10 +101,12 @@ if (!process.versions.electron) {
             assert.equal(await js(`window.getSelection().toString()`),'','Dragging Configuration text must not highlight it');
             await js(`document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true}))`);
             await js('window.desktop.chooseClips()');
-            await until(()=>js(`window.desktop.getShots().then(s=>s.shots.length===1&&s.shots[0].thumbnailStatus==='ready'&&s.shots[0].proxyState==='ready')`),'Finder PATH must support inspection, thumbnails, and proxy encoding');
+            await until(()=>js(`window.desktop.getShots().then(s=>s.shots.length===1&&s.shots[0].thumbnailStatus==='ready')`),'Finder PATH must support inspection and thumbnails');
+            fs.chmodSync(join(root, 'source', 'sample.mp4'), 0o400);
             await until(()=>js(`!!document.querySelector('[data-shot-card] > button')`),'Import card did not render');
             await js(`document.querySelector('[data-shot-card] > button').click()`);
             await until(()=>js(`!!document.querySelector('input[aria-label="Scene"]:not(:disabled)')`),'Editable Scene field missing');
+            await until(()=>js(`document.querySelector('video')?.readyState >= 2`), 'Import preview unavailable after source metadata changed');
             assert.equal(await js(`getComputedStyle(document.querySelector('input[aria-label="Scene"]')).userSelect`),'text','Editable text fields still allow selection');
             assert.equal(fs.existsSync(join(archive,'out/resources/luts')),false,'Development LUT output must never leak into the archive');
             assert.equal(fs.existsSync(join(resources,'luts')),false,'Packages must exclude camera LUTs');
@@ -112,6 +117,11 @@ if (!process.versions.electron) {
             await js(`Array.from(document.querySelectorAll('header button')).find(b => b.textContent === 'Library').click()`);
             await until(() => js(`!!document.querySelector('[data-shot-card] > button')`), 'Library card missing');
             const target = join(root, 'library', id + '.proxy.mov');
+            assert.equal(fs.existsSync(target), false, 'Offline Worker Mode must leave the card free to eject');
+            await js("window.desktop.saveConfigurationLocations({ workerMode: true })");
+            await js("window.desktop.refreshCatalogue()");
+            await until(() => fs.existsSync(target), 'Packaged worker did not generate a Library proxy');
+            await js("window.desktop.saveConfigurationLocations({ workerMode: false })");
             fs.writeFileSync(target, 'old proxy');
             const original = join(root, 'library', id + '.source.mp4'), before = fs.statSync(original);
             const menu = appMenu.getMenuItemById('reencode-proxies');
@@ -128,9 +138,9 @@ if (!process.versions.electron) {
             await js(`(${button('×')}).click()`);
             assert.equal(await js(`(${button('Re-Encode')}).disabled`), true, 'Cannot confirm an empty review');
             assert.equal(await js(`document.querySelector('dialog [data-review-included="false"] button').getAttribute('aria-pressed')`), 'true');
-            assert.equal(await js(`document.querySelector('dialog p').textContent`), '0 clips');
+            assert.equal(await js(`document.querySelector('dialog p').textContent`), '0 shots');
             await js(`(${button('−')}).click()`);
-            assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 clip');
+            assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
             assert.equal(await js(`(${button('Re-Encode')}).disabled`), false);
             await js(`(${button('Re-Encode')}).click()`);
             await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.pendingProxy && s.shots[0]?.editable)'), 'No staged proxy');

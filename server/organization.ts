@@ -81,7 +81,7 @@ export class OrganizationStore {
                     }
                     if (state.version < 5 && data && !Object.hasOwn(data, 'skipped')) data.skipped = false;
                     if (state.version < 6 && data && !Object.hasOwn(data, 'scene')) data.scene = '';
-                    if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid clip reference');
+                    if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid shot reference');
                     if (!data || !(data.identity === null || (typeof data.identity === 'string' && normalizeOption(data.identity) === data.identity)) ||
                         typeof data.skipped !== 'boolean' || typeof data.notes !== 'string' || data.notes.length > 10000 ||
                         typeof data.scene !== 'string' || normalizeScene(data.scene) !== data.scene ||
@@ -121,7 +121,7 @@ export class OrganizationStore {
     }
 
     private async save(next: OrganizationState, validate: () => boolean = () => true) {
-        if (!validate()) throw new Error('Selected clips are now locked.');
+        if (!validate()) throw new Error('Selected shots are now locked.');
         next.vocabulary.tags = [];
         if (this.path) {
             await this.assertWritable?.();
@@ -129,7 +129,7 @@ export class OrganizationStore {
             const temporary = `${this.path}.${randomUUID()}.tmp`;
             try {
                 await writeFile(temporary, JSON.stringify(next) + '\n', { mode: 0o600, flush: true });
-                if (!validate()) throw new Error('Selected clips are now locked.');
+                if (!validate()) throw new Error('Selected shots are now locked.');
                 await this.assertWritable?.();
                 await rename(temporary, this.path);
             } finally { await unlink(temporary).catch(() => undefined); }
@@ -200,9 +200,9 @@ export class OrganizationStore {
                 const existing = next.vocabulary[action.field].find(value => value.toLocaleLowerCase() === action.value.toLocaleLowerCase());
                 if (existing) action = { ...action, value: existing };
             }
-            if (!validate()) throw new Error('Selected clips are now locked.');
+            if (!validate()) throw new Error('Selected shots are now locked.');
             const keys = [...new Set(fingerprints.map(organizationKey))];
-            if (!keys.length) throw new Error('Select a clip first.');
+            if (!keys.length) throw new Error('Select a shot first.');
             for (const key of keys) {
                 const record = next.drafts[key];
                 if (!record) throw new Error('Draft unavailable. Refresh the source to retry.');
@@ -233,7 +233,7 @@ export class OrganizationStore {
     restore(entries: { fingerprint: VideoFingerprint; attributes: ClipAttributes }[], validate: () => boolean) {
         return this.serialize(async () => {
             const next = await this.nextState();
-            if (!validate()) throw new Error('Selected clips changed. Try Revert again.');
+            if (!validate()) throw new Error('Selected shots changed. Try Revert again.');
             const keys: string[] = [];
             for (const entry of entries) {
                 const key = organizationKey(entry.fingerprint);
@@ -370,7 +370,7 @@ export class OrganizationStore {
             removed.project = [...new Set([...(record.data.project ? [record.data.project] : []), ...(record.previousProjects ?? [])])].filter(value => removals.project.includes(value));
             removed.tags = record.data.tags.filter(value => removals.tags.includes(value));
             if (!TAG_FIELDS.some(field => removed[field].length)) continue;
-            clips.push({ key, name: record.clip?.name ?? `Saved clip ${key.slice(-12)}`, path: record.clip?.path, status: active.has(key) ? 'active' : 'saved', removals: removed });
+            clips.push({ key, name: record.clip?.name ?? `Saved shot ${key.slice(-12)}`, path: record.clip?.path, status: active.has(key) ? 'active' : 'saved', removals: removed });
             versions.push([key, record.data, record.previousProjects, record.clip]);
         }
         return { clips, reviewToken: createHash('sha256').update(JSON.stringify([removals, versions, clips.map(clip => clip.status)])).digest('hex') };
@@ -385,7 +385,7 @@ export class OrganizationStore {
             const removals = validateOptionRemovals(value);
             const next = await this.nextState();
             const plan = this.removalPlan(next, removals, active);
-            if (plan.reviewToken !== reviewToken) throw Object.assign(new Error('Affected clips changed. Review the removal again.'), { statusCode: 409 });
+            if (plan.reviewToken !== reviewToken) throw Object.assign(new Error('Affected shots changed. Review the removal again.'), { statusCode: 409 });
             for (const field of TAG_FIELDS) {
                 const deleted = new Set(removals[field]);
                 next.vocabulary[field] = next.vocabulary[field].filter(option => !deleted.has(option));

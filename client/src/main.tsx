@@ -247,7 +247,7 @@ function App() {
     async function addClips(droppedFiles?: File[], droppedFromLibrary = false) {
         if (workspaceMutation.current) return;
         if (!(droppedFromLibrary ? canAcceptDroppedClips : canAddClips)) {
-            setWorkspaceError(workspaceStatus.level === "error" ? `${workspaceStatus.message}. Resolve this issue before adding clips.` : "Please wait for the application status check before adding clips.");
+            setWorkspaceError(workspaceStatus.level === "error" ? `${workspaceStatus.message}. Resolve this issue before adding shots.` : "Please wait for the application status check before adding shots.");
             return;
         }
         workspaceMutation.current = true; setAddingClips(true); setWorkspaceError(null);
@@ -261,7 +261,7 @@ function App() {
                 if (errors.length) setWorkspaceError(`${errors.length} dropped item${errors.length === 1 ? " could" : "s could"} not be added. ${[...new Set(errors)].join(" ")}`);
             } else await window.desktop.chooseClips();
             receiveShots(await window.desktop.getShots());
-        } catch (error) { setWorkspaceError(errorMessage(error, "Could not add clips. Check that the file or folder is connected and readable.")); }
+        } catch (error) { setWorkspaceError(errorMessage(error, "Could not add shots. Check that the file or folder is connected and readable.")); }
         finally { setAddingClips(false); workspaceMutation.current = false; }
     }
 
@@ -271,7 +271,7 @@ function App() {
         const targets = importCollection.shots.filter(shot => selected.has(shot.id));
         if (!targets.length) return;
         if (targets.some(hasPendingCommit)) {
-            setWorkspaceError("Stop queued or active work before ejecting the selected clips.");
+            setWorkspaceError("Stop queued or active work before ejecting the selected shots.");
             return;
         }
         setClipActionError(null);
@@ -300,7 +300,7 @@ function App() {
             else receiveShots(collection);
             setClipAction(null);
         } catch (error) {
-            setClipActionError(errorMessage(error, kind === 'eject' ? "Could not eject the selected clips."
+            setClipActionError(errorMessage(error, kind === 'eject' ? "Could not eject the selected shots."
                 : kind === 'sync' ? "Could not stop the selected exports." : "Could not stop the selected commits."));
         } finally { setClipActionBusy(false); clipActionMutation.current = false; }
     }
@@ -437,7 +437,10 @@ function App() {
                         <div className={`w-full ${libraryCollection.shots.length ? 'self-start' : 'self-stretch flex flex-col'}`} aria-busy={libraryCollection.refreshing}>
                             {libraryCollection.refreshing && <p role="status" className="sr-only">Refreshing Library…</p>}
                             {libraryCollection.libraryPath && libraryCollection.error && <p role="status" className="px-5 pt-4 text-left text-xs text-red-300">{libraryCollection.error}</p>}
-                            {libraryCollection.warnings.length > 0 && <p role="status" title={libraryCollection.warnings.join('\n')} className="px-5 pt-4 text-left text-xs text-amber-300">{libraryCollection.warnings.length} metadata files could not be refreshed.</p>}
+                            {libraryCollection.warnings.length > 0 && <details className="px-5 pt-4 text-left text-xs text-amber-300">
+                                <summary className="cursor-pointer">{libraryCollection.warnings.length} {libraryCollection.warnings.length === 1 ? 'shot needs' : 'shots need'} attention</summary>
+                                <ul className="mt-2 space-y-1">{libraryCollection.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+                            </details>}
                             {libraryCollection.shots.length ? <ShotGrid key="library-grid" collection={visibleCollection} newestFirst={newestFirst}
                                 selectedShotIds={selection.editingIds} onSelect={selectShot} /> : <div className="flex flex-1 items-center justify-center">
                                 <div className="max-w-md p-10">
@@ -447,7 +450,7 @@ function App() {
                         </div>
                     ) : draggingClips ? (
                         <p className="pointer-events-none text-sm text-blue-300">
-                            {canAcceptDroppedClips ? "Drop videos, folders, or a card root to add clips" : "Adding clips is unavailable"}
+                            {canAcceptDroppedClips ? "Drop videos, folders, or a card root to add shots" : "Adding shots is unavailable"}
                         </p>
                     ) : shotCollection.shots.length || shotCollection.scans.some(scan => scan.state === 'queued' || scan.state === 'scanning' || scan.error || scan.warnings.length) ? (
                         <ShotGrid
@@ -461,13 +464,13 @@ function App() {
                             <button
                                 onClick={() => void addClips()}
                                 disabled={!canAddClips}
-                                aria-label="Add clips"
-                                title="Add clips"
+                                aria-label="Add shots"
+                                title="Add shots"
                                 className="mx-auto mb-6 grid size-14 place-items-center rounded-2xl border border-blue-500 bg-blue-500 text-2xl text-white transition enabled:hover:border-blue-400 enabled:hover:bg-blue-400 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40"
                             >
                                 ＋
                             </button>
-                            <h2 className="text-xl font-medium tracking-tight">{workspaceStatus.level === "ready" ? "Add clips to begin" : workspaceStatus.message}</h2>
+                            <h2 className="text-xl font-medium tracking-tight">{workspaceStatus.level === "ready" ? "Add shots to begin" : workspaceStatus.message}</h2>
                         </div>
                     )}
                 </section>

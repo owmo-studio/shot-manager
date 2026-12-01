@@ -138,7 +138,7 @@ async function until(test, message) {
         assert.deepEqual(await fs.readFile(source), original);
         assert.deepEqual(await fs.readdir(join(cache, 'Shot Manager Cache', 'proxies')), []);
         assert.ok(!(await fs.readdir(library)).some(name => name.endsWith('.partial')));
-        // Two selected clips share the normal proxy worker. Pause preserves the batch and Stop releases it.
+        // Two selected shots share the normal proxy worker. Pause preserves the batch and Stop releases it.
         const secondFile = join(root, 'second.mp4');
         await fs.writeFile(secondFile, 'another synthetic original');
         const second = await new VideoFingerprintStore().identify(secondFile, new AbortController().signal);
@@ -181,7 +181,7 @@ async function until(test, message) {
         const pending = reconnected.shots.find(clip => clip.id === id);
         assert.equal(pending.ingestState, 'changes-pending');
         assert.equal(pending.proxyLocation, 'cache');
-        assert.equal(reconnected.shots.find(clip => clip.id === second.value).mediaReadiness.state, 'committed');
+        assert.equal(reconnected.shots.find(clip => clip.id === second.value).mediaReadiness.state, 'filled');
         await assert.rejects(catalogue.submit(beforeDisconnect.token, [id]), /volume changed/);
         // Build a Cache filename exactly as the previous release did, with a
         // different mount generation in both the directory and source identities.
@@ -214,7 +214,7 @@ async function until(test, message) {
         await until(async () => !(await queue.status()).active, 'Recovered proxy Commit did not finish');
         assert.deepEqual(await fs.readFile(target), recoveredBytes);
         assert.deepEqual(await fs.readdir(proxyDirectory), []);
-        assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'committed');
+        assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'filled');
         const subset = await catalogue.previewReencode(ids);
         for (const invalid of [[], [id, id], [id, '0'.repeat(64)]]) {
             await assert.rejects(catalogue.submitReencode(subset.token, invalid), /review/i);

@@ -23,14 +23,14 @@ const pauseTransfer = Symbol('pause transfer queue');
 type Capture = Awaited<ReturnType<ShotScanner['captureIngest']>>;
 interface Entry {
     capture: Capture;
-    names: [string, string, string, ...string[]];
+    names: [string, string, string];
     existing: Record<string, string | null>;
     transferred?: Record<string, string | null>;
 }
 interface LibrarySnapshot extends LibraryListing { location: LibraryLocation }
 interface Retirement { id: string; filename: string; signature: string }
 interface Review { token: string; location: LibraryLocation; entries: Entry[]; retirements: Retirement[]; created: number }
-export interface LibraryTransferJob { id: string; filename: string; kind?: TransferKind; execute: (signal: AbortSignal, progress: (percent: number) => void) => Promise<void> }
+export interface LibraryTransferJob { id: string; filename: string; kind?: TransferKind; ready?: () => boolean; finished?: () => Promise<void>; execute: (signal: AbortSignal, progress: (percent: number) => void) => Promise<void> }
 
 export class IngestQueue {
     get workRevision() { return this.workGeneration; }
@@ -49,7 +49,8 @@ export class IngestQueue {
     private pending: { entry: Entry; location: LibraryLocation; storageWaitSeconds: number }[] = [];
     private libraryPending: LibraryTransferJob[] = [];
     onPublished?: (metadata: LibraryMetadata, location: LibraryLocation, names: string[]) => Promise<void>;
-    private wakeWorker?: () => void;
+    private readonly waiting = new Set<() => void>();
+    private wakeWorkers() { for (const wake of this.waiting) wake(); }
     private tasks = new Map<string, QueueTask>();
     private progressTimer?: ReturnType<typeof setTimeout>;
     private libraryScanVersion = 0;
@@ -71,7 +72,7 @@ export class IngestQueue {
         }
     }
 
-    backgroundChanged() { this.wakeWorker?.(); this.state.work = this.proxies?.status(); this.publish(); }
+    backgroundChanged() { this.wakeWorkers(); this.state.work = this.proxies?.status(); this.publish(); }
     libraryDeleted(path: string, ids: string[]) {
         if (this.libraryRefresh?.path === path) for (const id of ids) {
             this.libraryRefresh.published.delete(id); this.libraryRefresh.deleted.add(id);
@@ -124,7 +125,6 @@ export class IngestQueue {
                 // Keep that acknowledged publication rather than replacing it with stale presence.
                 for (const [id, names] of refresh.published) {
                     listing.existing.add(id); listing.complete.add(id);
-                    if (names[3]) listing.proxies.add(id);
                     listing.assets.set(id, [...new Set([...(listing.assets.get(id) ?? []), ...names])]);
                 }
                 for (const id of refresh.deleted) {
@@ -138,7 +138,7 @@ export class IngestQueue {
                 return { location, ...listing };
             } catch (error) {
                 if (current()) {
-                    this.scanner.setLibraryPresence(path, null, error instanceof Error ? error.message : String(error));
+                    this.scanner.setLibraryPresence(path, null);
                     this.state.libraryScan = { state: 'unavailable', error: error instanceof Error ? error.message : String(error) };
                     this.publish();
                 }
@@ -173,13 +173,13 @@ export class IngestQueue {
             try {
                 if (queue === 'proxy') await this.proxies?.stop(true);
                 for (const kind of kinds) this.activeTransfers.get(kind)?.controller.abort(pauseTransfer);
-                this.wakeWorker?.();
+                this.wakeWorkers();
                 this.publish();
                 await Promise.all(kinds.map(kind => this.runs.get(kind)));
             } finally { this.pausing.delete(queue); }
         } else if (queue === 'proxy') {
             this.proxies?.resume();
-            this.prioritizeCommits();
+
         } else {
             for (const kind of kinds) this.startWorker(kind);
         }
@@ -212,17 +212,10 @@ export class IngestQueue {
     private updateTaskProgress() {
         this.state.metadataActive = this.activeTransfers.has('metadata');
         this.state.metadataPending = this.queuedIds.filter(id => this.scanner.workKind(id) === 'metadata').length;
-        const shots = this.scanner.snapshot().shots;
-        const ready = new Set(shots.filter(shot => shot.proxyState === 'ready').map(shot => `proxy:${shot.id}`));
+        const ready = new Set<string>();
         const pending = new Map<string, QueueTask>();
-        for (const shot of shots) {
-            if (!this.scanner.isEjecting(shot.id) && shot.available && (!shot.organization?.skipped || this.queuedIds.includes(shot.id)) &&
-                (shot.proxyState === 'queued' || shot.proxyState === 'encoding')) {
-                pending.set(`proxy:${shot.id}`, { kind: 'proxy', percent: Math.max(0, Math.min(99, shot.proxyPercent ?? 0)) });
-            }
-        }
-        for (const work of this.proxies?.replacementProgress?.() ?? []) pending.set(work.key, { kind: 'proxy', percent: work.percent });
-        if (this.proxies?.lastCompletedReplacement) ready.add(this.proxies.lastCompletedReplacement);
+        for (const work of this.proxies?.processingProgress?.() ?? []) pending.set(work.key, { kind: 'proxy', percent: work.percent });
+        if (this.proxies?.lastCompletedTask) ready.add(this.proxies.lastCompletedTask);
         for (const id of this.queuedIds) {
             const workKind = this.scanner.workKind(id);
             if (workKind === 'metadata') continue;
@@ -258,7 +251,7 @@ export class IngestQueue {
         const wait = configuredWait ?? await this.configuredStorageWait();
         const location = await withStorageRecovery(async () => {
             const configured = await this.configuredLibrary();
-            if (!configured) throw new Error('Set a Library location in Configuration before committing clips.');
+            if (!configured) throw new Error('Set a Library location in Configuration before committing shots.');
             return this.inspect(configured, this.scanner.mediaDirectories());
         }, wait, signal, this.onStorageRetry);
         if (expected && JSON.stringify(location) !== JSON.stringify(expected)) throw new Error('The Library folder or mounted volume changed. Review the commit plan again.');
@@ -273,8 +266,7 @@ export class IngestQueue {
     private names(capture: Capture): Entry['names'] {
         const extension = extname(capture.shot.filename).toLowerCase();
         if (!/^\.[a-z0-9]+$/.test(extension)) throw new Error('Unsupported source filename extension.');
-        return [libraryAssetName(capture.shot.id, 'source', extension.slice(1)), libraryAssetName(capture.shot.id, 'thumb', 'jpg'), libraryAssetName(capture.shot.id, 'metadata', 'json'),
-            ...(this.proxies ? [libraryAssetName(capture.shot.id, 'proxy', 'mov')] : [])];
+        return [libraryAssetName(capture.shot.id, 'source', extension.slice(1)), libraryAssetName(capture.shot.id, 'thumb', 'jpg'), libraryAssetName(capture.shot.id, 'metadata', 'json')];
     }
 
     private async existing(location: LibraryLocation, id: string, names: Entry['names'], listing?: LibraryListing) {
@@ -284,7 +276,7 @@ export class IngestQueue {
             const asset = parseLibraryAssetName(name);
             return asset && (asset.role === 'source' || asset.role === 'thumb') && !names.includes(name);
         });
-        if (unexpected) throw new Error(`Existing asset ${unexpected} uses a different extension. Resolve it before committing this clip.`);
+        if (unexpected) throw new Error(`Existing asset ${unexpected} uses a different extension. Resolve it before committing this shot.`);
         const entries = await Promise.all(names.map(async name => [name, await libraryFileIdentity(join(location.path, name))] as const));
         return Object.fromEntries(entries);
     }
@@ -301,30 +293,30 @@ export class IngestQueue {
             await this.scanner.reloadOrganizations();
             const retirements = includeSynced ? this.scanner.syncedForReview(ids) : [];
             const syncedIds = new Set(retirements.map(entry => entry.id));
-            await this.proxies?.checkConfiguration(ids);
+
             const entries: Entry[] = [];
             for (const id of [...new Set(ids)]) {
                 if (this.queuedIds.includes(id) || syncedIds.has(id)) continue;
                 const capture = await this.scanner.captureIngest(id);
-                if (library.complete.has(id) && (!this.proxies || library.proxies.has(id)) && capture.shot.ingestion?.libraryPath === location.path && capture.shot.ingestion.signature === capture.signature) continue;
+                if (library.complete.has(id) && capture.shot.ingestion?.libraryPath === location.path && capture.shot.ingestion.signature === capture.signature) continue;
                 const names = this.names(capture);
                 entries.push({ capture, names, existing: await this.existing(location, id, names, library) });
             }
-            if (!entries.length && !retirements.length) throw new Error('No clips need committing.');
+            if (!entries.length && !retirements.length) throw new Error('No shots need committing.');
             await this.location(location);
             if (generation !== this.workGeneration || this.state.stopping) throw new Error('Work was stopped. Refresh or Commit again when ready.');
-            if (!this.state.pausedQueues?.proxy && (this.proxies?.status().paused || this.scanner.workPaused)) this.resume();
+
             await this.scanner.reloadOrganizations();
             if (generation !== this.workGeneration || this.state.stopping) throw new Error('Work was stopped. Commit again when ready.');
             const present = new Set(this.scanner.snapshot().shots.map(shot => shot.id));
-            if (entries.some(entry => !present.has(entry.capture.shot.id) || this.scanner.isEjecting(entry.capture.shot.id) || this.queuedIds.includes(entry.capture.shot.id))) throw new Error('Clips changed while preparing review. Review again.');
+            if (entries.some(entry => !present.has(entry.capture.shot.id) || this.scanner.isEjecting(entry.capture.shot.id) || this.queuedIds.includes(entry.capture.shot.id))) throw new Error('Shots changed while preparing review. Review again.');
             this.scanner.validateSyncedRetirement(retirements);
             this.review = { token: randomUUID(), location, entries, retirements, created: Date.now() };
-            return { token: this.review.token, libraryPath: location.path, proxyPreparation: !!this.proxies, clips: entries.map<IngestReview['clips'][number]>(entry => ({
+            return { token: this.review.token, libraryPath: location.path, proxyPreparation: false, clips: entries.map<IngestReview['clips'][number]>(entry => ({
                 id: entry.capture.shot.id, filename: entry.capture.shot.filename, bytes: entry.capture.shot.bytes + entry.capture.thumbnail.length,
-                mode: entry.names.slice(0, 3).some(name => entry.existing[name]) ? 'replace' : 'new',
-                proxyReady: !!(this.proxies && (entry.existing[entry.names[3]] || this.scanner.proxyReady(entry.capture.shot.id))),
-                files: entry.names.map((name, index) => ({ from: index === 0 ? entry.capture.path : index === 1 ? 'Current thumbnail' : index === 2 ? 'Clip metadata' : entry.existing[name] ? 'Existing Library proxy (retained)' : 'Generated ProRes proxy', to: join(location.path, name) })),
+                mode: entry.names.some(name => entry.existing[name]) ? 'replace' : 'new',
+                proxyReady: false,
+                files: entry.names.map((name, index) => ({ from: index === 0 ? entry.capture.path : index === 1 ? 'Current thumbnail' : 'Shot metadata', to: join(location.path, name) })),
             })).concat(retirements.map(entry => ({ id: entry.id, filename: entry.filename, bytes: 0, mode: 'synced' as const,
                 proxyReady: true, files: [] }))) };
         } finally { this.working = false; }
@@ -382,7 +374,7 @@ export class IngestQueue {
                     const current = await this.scanner.captureIngest(entry.capture.shot.id);
                     signal.throwIfAborted();
                     if (this.cancelledIds.has(entry.capture.shot.id)) continue;
-                    if (current.signature !== entry.capture.signature || current.path !== entry.capture.path || current.fileIdentity !== entry.capture.fileIdentity) throw new Error('Clips changed since review. Review the commit plan again.');
+                    if (current.signature !== entry.capture.signature || current.path !== entry.capture.path || current.fileIdentity !== entry.capture.fileIdentity) throw new Error('Shots changed since review. Review the commit plan again.');
                     await this.checkExisting(review.location, entry, listing);
                 } catch (error) { if (!this.cancelledIds.has(entry.capture.shot.id)) throw error; }
             }
@@ -391,16 +383,14 @@ export class IngestQueue {
             signal.throwIfAborted();
             if (generation !== this.workGeneration) throw new Error('Work was stopped. Review Commit again.');
             this.validateRetirements(retirements, listing);
-            if (!this.state.pausedQueues?.proxy && this.proxies?.status().paused) this.resume();
-            this.prioritizeCommits();
-            this.proxies?.retry(this.commitIds());
+
             this.scanner.retireSynced(retirements);
             this.review = undefined;
             const storageWaitSeconds = await this.configuredStorageWait();
             this.pending.push(...entries.filter(entry => !this.cancelledIds.has(entry.capture.shot.id)).map(entry => ({ entry, location: review.location, storageWaitSeconds })));
             this.state.acceptedReviews = [...(this.state.acceptedReviews ?? []), token].slice(-128);
             this.startWorker('commit');
-            this.wakeWorker?.();
+            this.wakeWorkers();
             locked = []; // Worker owns the locks now.
             return structuredClone(this.state);
         } finally {
@@ -417,7 +407,7 @@ export class IngestQueue {
             }
             preparationFinished?.();
             this.preparing = undefined;
-            this.wakeWorker?.();
+            this.wakeWorkers();
             this.working = false;
         }
     }
@@ -428,21 +418,20 @@ export class IngestQueue {
     }
 
     private validateRetirements(entries: Retirement[], listing: LibraryListing) {
-        if (entries.some(entry => !listing.complete.has(entry.id) || this.proxies && !listing.proxies.has(entry.id))) throw new Error('Synced Library assets changed. Review Commit again.');
+        if (entries.some(entry => !listing.complete.has(entry.id))) throw new Error('Synced Library assets changed. Review Commit again.');
         this.scanner.validateSyncedRetirement(entries);
     }
 
     private async waitForWork(signal: AbortSignal) {
         if (signal.aborted) return;
         await new Promise<void>(resolve => {
-            const wake = () => { signal.removeEventListener('abort', wake); if (this.wakeWorker === wake) this.wakeWorker = undefined; resolve(); };
-            this.wakeWorker = wake;
+            const wake = () => { signal.removeEventListener('abort', wake); this.waiting.delete(wake); resolve(); };
+            this.waiting.add(wake);
             signal.addEventListener('abort', wake, { once: true });
         });
     }
 
-    private commitIds() { return this.queuedIds.filter(id => this.scanner.workKind(id) === undefined); }
-    private prioritizeCommits() { this.proxies?.prioritize(this.commitIds()); }
+
 
     private startWorker(kind: TransferKind) {
         const signal = this.controller?.signal;
@@ -457,12 +446,14 @@ export class IngestQueue {
             while (!signal.aborted && !this.lanePaused(kind)) {
                 this.pending = this.pending.filter(item => !this.cancelledIds.has(item.entry.capture.shot.id));
                 this.libraryPending = this.libraryPending.filter(job => !this.cancelledIds.has(job.id));
-                const jobIndex = this.libraryPending.findIndex(job => (job.kind ?? 'commit') === kind);
+                const jobs = this.libraryPending;
+                const jobIndex = jobs.findIndex(job => (job.kind ?? 'commit') === kind && (!job.ready || job.ready()));
+                if (jobIndex < 0 && kind === 'sync' && jobs.some(job => job.kind === 'sync')) {
+                    await this.waitForWork(signal);
+                    continue;
+                }
                 if (jobIndex < 0 && (kind !== 'commit' || (!this.pending.length && !this.preparing))) break;
-                const available = new Set(this.scanner.snapshot().shots.filter(shot => shot.available).map(shot => shot.id));
-                const index = kind !== 'commit' ? -1 : this.proxies
-                    ? this.pending.findIndex(({ entry }) => this.proxies!.readyFor(entry.capture.shot.id) || !available.has(entry.capture.shot.id))
-                    : this.pending.length ? 0 : -1;
+                const index = kind === 'commit' && this.pending.length ? 0 : -1;
                 if (index < 0 && jobIndex < 0) {
                     this.state.current = undefined; this.state.waiting = this.pending.length; this.publish();
                     await this.waitForWork(signal);
@@ -511,10 +502,11 @@ export class IngestQueue {
                     this.publish();
                 } finally {
                     if (!requeued) {
+                        await libraryJob?.finished?.();
                         this.queuedIds = this.queuedIds.filter(id => id !== shot.id);
                         this.scanner.unlockIngest([shot.id]);
                     }
-                    this.prioritizeCommits();
+
                     this.activeTransfers.delete(kind); finish();
                 }
             }
@@ -525,7 +517,9 @@ export class IngestQueue {
                 this.scanner.unlockIngest(remaining);
                 this.queuedIds = this.queuedIds.filter(id => !remaining.includes(id));
                 if (kind === 'commit') this.pending = [];
+                const dropped = this.libraryPending.filter(job => (job.kind ?? 'commit') === kind);
                 this.libraryPending = this.libraryPending.filter(job => (job.kind ?? 'commit') !== kind);
+                if (dropped.length) await Promise.all(dropped.map(job => job.finished?.()));
             }
             if (kind === 'commit') this.state.waiting = 0;
             if (kind === 'metadata') this.state.metadataRevision = (this.state.metadataRevision ?? 0) + 1;
@@ -539,10 +533,10 @@ export class IngestQueue {
     enqueueLibrary(jobs: LibraryTransferJob[], reviewToken?: string) {
         this.beginOperation();
         try {
-            if (!jobs.length || jobs.some(job => this.queuedIds.includes(job.id))) throw new Error('Selected clips are already queued.');
+            if (!jobs.length || jobs.some(job => this.queuedIds.includes(job.id))) throw new Error('Selected shots are already queued.');
             const ids = jobs.map(job => job.id);
             if (new Set(ids).size !== ids.length) throw new Error('Invalid transfer submission.');
-            if (!this.scanner.canEditLibrary(ids)) throw new Error('Selected clips are locked.');
+            if (!this.scanner.canEditLibrary(ids)) throw new Error('Selected shots are locked.');
             const transferJobs = jobs.filter(job => (job.kind ?? 'commit') !== 'metadata');
             const groups = new Map<TransferKind, LibraryTransferJob[]>();
             for (const job of jobs) {
@@ -565,7 +559,7 @@ export class IngestQueue {
             this.libraryPending.push(...jobs); this.publish();
             if (reviewToken) this.state.acceptedReviews = [...(this.state.acceptedReviews ?? []), reviewToken].slice(-128);
             for (const kind of groups.keys()) this.startWorker(kind);
-            this.wakeWorker?.();
+            this.wakeWorkers();
             return structuredClone(this.state);
         } finally { this.working = false; }
     }
@@ -578,14 +572,15 @@ export class IngestQueue {
         const active = [...this.activeTransfers.values()].filter(transfer => selected.includes(transfer.id));
         selected.forEach(id => this.cancelledIds.add(id));
         this.pending = this.pending.filter(item => !selected.includes(item.entry.capture.shot.id));
+        const withdrawals = this.libraryPending.filter(job => selected.includes(job.id)).map(job => job.finished?.());
         this.libraryPending = this.libraryPending.filter(job => !selected.includes(job.id));
         this.queuedIds = this.queuedIds.filter(id => !selected.includes(id));
         active.forEach(transfer => transfer.controller.abort());
         this.scanner.unlockIngest(selected.filter(id => !active.some(transfer => transfer.id === id)));
-        this.prioritizeCommits();
-        this.wakeWorker?.();
+
+        this.wakeWorkers();
         if (this.review?.entries.some(entry => selected.includes(entry.capture.shot.id))) this.review = undefined;
-        await Promise.all([kind === 'sync' ? undefined : this.preparing, ...active.map(transfer => transfer.done)]);
+        await Promise.all([...withdrawals, kind === 'sync' ? undefined : this.preparing, ...active.map(transfer => transfer.done)]);
         // A publication that beat cancellation has already persisted its successful receipt.
         this.state.active = this.runs.size > 0 || this.queuedIds.length > 0;
         this.publish();
@@ -596,7 +591,7 @@ export class IngestQueue {
         if (this.closing) throw new Error('The app is closing.');
         const unique = [...new Set(ids)];
         if (unique.some(id => this.queuedIds.includes(id) || [...this.activeTransfers.values()].some(transfer => transfer.id === id))) {
-            throw new AppError('Stop queued or active commits before ejecting these clips.', 'CLIP_COMMIT_ACTIVE', 'failed', 409);
+            throw new AppError('Stop queued or active commits before ejecting these shots.', 'CLIP_COMMIT_ACTIVE', 'failed', 409);
         }
         this.scanner.beginEject(unique);
         try {
@@ -624,16 +619,13 @@ export class IngestQueue {
         await this.checkExisting(location, entry);
         const previous = entry.existing[entry.names[2]] ? await readLibraryMetadata(location, shot.id) : null;
         if (previous && previous.identity !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
-        // checkExisting has just validated a reviewed Library proxy. The
-        // shared presence index may be temporarily unverified during Refresh.
-        const proxy = this.proxies && !entry.existing[entry.names[3]] ? await this.proxies.asset(shot.id) : null;
         const staging = await mkdtemp(join(tmpdir(), 'shot-manager-ingest-'));
         const metadataPath = join(location.path, entry.names[2]);
         const temporaryJSON = join(location.path, `${shot.id}.metadata.${randomUUID()}.partial`);
         try {
             const stagedThumb = join(staging, entry.names[1]);
             await writeFile(stagedThumb, thumbnail, { mode: 0o600 });
-            const totalBytes = shot.bytes + thumbnail.length + (proxy?.bytes ?? 0);
+            const totalBytes = shot.bytes + thumbnail.length;
             const update = (bytes: number) => {
                 // Transfer bytes exclude metadata publication and the saved receipt.
                 // Reserve 100% until the entire clip has finished successfully.
@@ -645,12 +637,10 @@ export class IngestQueue {
                 }
             };
             const transfers = [{ from: path, name: entry.names[0], bytes: shot.bytes, force: false },
-                { from: stagedThumb, name: entry.names[1], bytes: thumbnail.length, force: true },
-                ...(proxy ? [{ from: proxy.path, name: entry.names[3], bytes: proxy.bytes, force: false }] : [])];
+                { from: stagedThumb, name: entry.names[1], bytes: thumbnail.length, force: true }];
             let transferred = 0;
             for (const file of transfers) {
                 await validate();
-                if (proxy && file.from === proxy.path && await libraryFileIdentity(proxy.path) !== proxy.identity) throw new Error('Cached proxy changed before transfer.');
                 const target = join(location.path, file.name);
                 const completed = entry.transferred && Object.hasOwn(entry.transferred, file.name);
                 if (await libraryFileIdentity(target) !== (completed ? entry.transferred![file.name] : entry.existing[file.name])) throw new Error('Destination changed after review.');
@@ -686,7 +676,7 @@ export class IngestQueue {
             if (this.libraryRefresh?.path === location.path) {
                 this.libraryRefresh.deleted.delete(shot.id); this.libraryRefresh.published.set(shot.id, entry.names);
             }
-            await this.proxies?.published(shot.id, proxy, location.path);
+
             await this.onPublished?.(metadata, location, entry.names);
         } finally {
             await unlink(temporaryJSON).catch(() => undefined);
@@ -700,9 +690,10 @@ export class IngestQueue {
         await this.preparing;
         await Promise.all(this.runs.values());
         this.scanner.unlockIngest(this.queuedIds);
+        await Promise.all(this.libraryPending.map(job => job.finished?.()));
         this.queuedIds = []; this.pending = []; this.libraryPending = [];
         this.state.active = false;
-        this.proxies?.prioritize([]);
+
     }
 
     async stop() {

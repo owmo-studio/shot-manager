@@ -101,7 +101,7 @@ export async function checkReplacement(directory: string, staged: StagedReplacem
     const identity = await regularIdentity(path);
     if (!identity) throw new Error('The staged proxy is missing.');
     if (staged.name !== replacementName(id, library, source, sourceIdentity, identity, staged.legacyDevice)) {
-        throw new Error('The staged proxy or its Library source changed. Review the clip before re-encoding.');
+        throw new Error('The staged proxy or its Library source changed. Review the shot before re-encoding.');
     }
     return { path, identity, bytes: Number(identity.split(':')[2]) };
 }

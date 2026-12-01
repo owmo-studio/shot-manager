@@ -20,7 +20,7 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
             {options.map(([value]) => <li key={value}>
                 <button type="button" role="checkbox" aria-checked={filters[field].includes(value)}
                     disabled={noChoice && !filters[field].includes(value)}
-                    aria-label={`Filter clips by ${field === 'devices' ? 'device' : field === 'projects' ? 'project' : 'tag'}: ${value}`}
+                    aria-label={`Filter shots by ${field === 'devices' ? 'device' : field === 'projects' ? 'project' : 'tag'}: ${value}`}
                     aria-pressed={filters[field].includes(value)} onClick={() => toggle(field, value)}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs enabled:hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40 disabled:cursor-not-allowed">
                     <span aria-hidden="true" className={`grid size-3.5 shrink-0 place-items-center rounded-sm border ${filters[field].includes(value) ? 'border-zinc-400 bg-white/10 text-white' : 'border-zinc-600'}`}>
@@ -38,7 +38,7 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
     return <section aria-label="Filters" className="space-y-5">
         <div className="space-y-2">
             <h2 className="text-sm font-medium text-zinc-200">Search</h2>
-            <input type="search" aria-label="Search clips" placeholder="Search clips…" className={inputStyle}
+            <input type="search" aria-label="Search shots" placeholder="Search shots…" className={inputStyle}
                 value={filters.search} onChange={event => onChange({ ...filters, search: event.target.value })} />
         </div>
         <div className="flex items-center justify-between gap-2">

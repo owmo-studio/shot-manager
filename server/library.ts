@@ -105,11 +105,11 @@ export async function libraryFileIdentity(path: string): Promise<string | null> 
 
 // Selected Revert assets only; never read source videos or enumerate Library contents.
 export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb', extension: string, limit: number) {
-    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid clip ID.');
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID.');
     const label = role === 'thumb' ? 'thumbnail' : 'metadata';
     const path = join(location.path, libraryAssetName(id, role, extension));
     const identity = await libraryFileIdentity(path);
-    if (!identity) throw new Error(`Library ${label} is missing for clip ${id}.`);
+    if (!identity) throw new Error(`Library ${label} is missing for shot ${id}.`);
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat();
@@ -134,7 +134,7 @@ export async function readLibraryAttributes(location: LibraryLocation, id: strin
     let data: Record<string, unknown>;
     try { data = JSON.parse(bytes.toString('utf8')); }
     catch { throw new Error('Library metadata contains invalid JSON. Local changes have been preserved.'); }
-    if (!data || data.id !== id) throw new Error('Library metadata does not match this clip.');
+    if (!data || data.id !== id) throw new Error('Library metadata does not match this shot.');
     return validateClipAttributes(data);
 }
 
@@ -144,7 +144,7 @@ export async function readLibraryRevertAssets(location: LibraryLocation, id: str
     const attributes = await readLibraryAttributes(location, id);
     const thumbnail = await readLibraryAsset(location, id, 'thumb', 'jpg', 2 * 1024 * 1024);
     if (thumbnail.bytes.length < 4 || thumbnail.bytes[0] !== 0xff || thumbnail.bytes[1] !== 0xd8 ||
-        thumbnail.bytes.at(-2) !== 0xff || thumbnail.bytes.at(-1) !== 0xd9) throw new Error(`Library thumbnail is invalid for clip ${id}.`);
+        thumbnail.bytes.at(-2) !== 0xff || thumbnail.bytes.at(-1) !== 0xd9) throw new Error(`Library thumbnail is invalid for shot ${id}.`);
     if (await libraryFileIdentity(metadataPath) !== metadataIdentity) throw new Error('Library metadata changed while reading. Try Revert again.');
     return { attributes, thumbnail: thumbnail.bytes };
 }

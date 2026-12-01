@@ -83,7 +83,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await assert.rejects(scanner.setThumbnail(a.id, 'data:image/jpeg;base64,/9j/2Q=='), /queued/);
         await assert.rejects(scanner.clearCache(), error => error.statusCode === 409);
         await assert.rejects(scanner.clearLocalData(), error => error.statusCode === 409);
-        await assert.rejects(queue.revert([a.id]), /Selected clips are locked/);
+        await assert.rejects(queue.revert([a.id]), /Selected shots are locked/);
         assert.throws(() => scanner.previewOptions({ identity: [], project: [], tags: [] }), /Wait for scanning/);
         gate = false; release();
         await finish();
@@ -156,7 +156,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
             const batch=await stage(...args);
             return {...batch,commit:async valid=>{let checked=0;return batch.commit(()=>++checked===1&&valid());}};
         };
-        try { await assert.rejects(queue.revert([a.id,b.id]),/Selected clips changed/); }
+        try { await assert.rejects(queue.revert([a.id,b.id]),/Selected shots changed/); }
         finally { scanner.thumbnailQueue.stageRevertImages=stage; }
         assert.equal(await scanner.thumbnail(a.id),localThumbBeforeFailure,'Partially published thumbnail batch rolls back');
         assert.deepEqual(await fs.readFile(organization),draftsBeforeFailure);
@@ -182,11 +182,11 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.deepEqual(scanner.snapshot().shots.find(shot => shot.id === b.id).organization, { ...externalAttributes, skipped: false }, 'Revert restores current Library values, including nonempty attributes');
         assert.ok(restoredExternal.vocabulary.identity.includes('Library Identity') && restoredExternal.vocabulary.project.includes('Library Project'), 'Restored Identity and Project remain available as options');
         await fs.writeFile(bJSONPath, bJSON);
-        await assert.rejects(queue.revert(['../arbitrary']), /no longer available|Invalid clip ID/);
+        await assert.rejects(queue.revert(['../arbitrary']), /no longer available|Invalid shot ID/);
         await assert.rejects(scanner.revertOrganization([a.id], async () => {
             await scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: 'Newer local edit' });
             return [json];
-        }), /Selected clips changed/);
+        }), /Selected shots changed/);
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).organization.notes, 'Newer local edit', 'Revert does not overwrite concurrent local edits');
         await queue.revert([a.id, b.id]);
         assert.ok(scanner.snapshot().shots.filter(shot => [a.id, b.id].includes(shot.id)).every(shot => shot.ingestState === 'synced'), 'Bulk revert restores both clips');
@@ -267,7 +267,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await queue.submit(plan.token, [a.id, c.id]);
         await until(() => entered, 'cancellable transfer');
         await queue.stop(); gate = false;
-        assert.equal(scanner.snapshot().shots.find(shot => shot.id === c.id).editable, true, 'Stopped clip is unlocked');
+        assert.equal(scanner.snapshot().shots.find(shot => shot.id === c.id).editable, true, 'Stopped shot is unlocked');
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'changes-pending');
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === b.id).ingestState, 'synced');
         assert.equal(JSON.parse(await fs.readFile(jsonPath)).notes, 'Later notes', 'Cancelled replacement preserves old JSON');

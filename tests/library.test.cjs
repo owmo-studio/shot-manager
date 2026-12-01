@@ -58,6 +58,6 @@ const { join, resolve } = require('node:path');
         assert.equal(large.complete.size, count);
         assert.equal(large.proxies.size, count);
         for (const number of [1, 10, 100, 1000, count]) assert.equal(large.assets.get(id(number)).length, 4);
-        console.log(`PASS: streamed 100,000 asset entries for 25,000 clips in ${Math.round(performance.now() - start)} ms (in-memory fixture, not an SMB benchmark); strict names, regular-file presence, role conflicts, and unavailable-folder handling.`);
+        console.log(`PASS: streamed 100,000 asset entries for 25,000 shots in ${Math.round(performance.now() - start)} ms (in-memory fixture, not an SMB benchmark); strict names, regular-file presence, role conflicts, and unavailable-folder handling.`);
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

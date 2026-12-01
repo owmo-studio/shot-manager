@@ -37,7 +37,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   const application = new ApplicationMonitor(configuration, () => {
     const available = new Map(workspace.scanner.snapshot().shots.map(shot => [shot.id, shot.available]))
     return workspace.scanner.directoryAvailability().map(directory => ({
-      id: directory.path, path: directory.path, name: `${directory.clipIds.length} clips`,
+      id: directory.path, path: directory.path, name: `${directory.clipIds.length} shots`,
       available: directory.available && directory.clipIds.every(id => available.get(id)),
     }))
   }, () => proxies.status().error)
@@ -57,7 +57,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     return inspectConfigured(path)
   }, ingestion, organizationFile ? join(dirname(organizationFile), 'catalogue.json') : undefined,
   organizationFile ? cacheFiles(dirname(organizationFile)).library.thumbnails : undefined, assertWritable,
-  storageWait, storageRetry, proxies)
+  storageWait, storageRetry, proxies, async () => !!(await configuration()).workerMode)
   let libraryRevision = 0
   const sync = new LibrarySync(catalogue, workspace.scanner, ingestion, async () => {
     const path = (await configuration()).libraryPath
@@ -93,7 +93,13 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
   server.get('/api/library', () => catalogue.snapshot())
   server.post('/api/library/refresh', () => catalogue.refresh())
-  server.addHook('preClose', async () => { catalogue.stopRefreshing() })
+  let poll: ReturnType<typeof setInterval> | undefined
+  const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
+  server.addHook('onReady', async () => {
+    const scan = () => void refresh().catch(error => server.log.warn(error))
+    poll = setInterval(scan, 10_000); poll.unref(); scan()
+  })
+  server.addHook('preClose', async () => { clearInterval(poll); catalogue.stopRefreshing() })
   server.get('/api/library/vocabulary', () => catalogue.vocabulary())
   server.post<{ Body: { shotIds: string[] } }>('/api/library/review', { schema: clipIdsBody }, request => catalogue.preview(request.body.shotIds))
   server.post<{ Body: { token: string; shotIds: string[] } }>('/api/library/commit', {

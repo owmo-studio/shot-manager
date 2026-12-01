@@ -53,7 +53,7 @@ async function flushDrafts() {
 
 async function assertSourceAddingReady() {
   const status = await backendRequest<ApplicationStatus>('/api/application-status')
-  if (status.level === 'error') throw new Error(`${status.message}. Resolve this issue before adding clips.`)
+  if (status.level === 'error') throw new Error(`${status.message}. Resolve this issue before adding shots.`)
 }
 
 async function managedCacheLocation() {
@@ -278,7 +278,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     handle('library:reencode', async (event, token: unknown, value: unknown) => {
       requireMainWindow(event)
-      if (typeof token !== 'string' || !token || token.length > 64) throw new Error('Review the selected clips again.')
+      if (typeof token !== 'string' || !token || token.length > 64) throw new Error('Review the selected shots again.')
       const shotIds = validateIngestIds(value)
       await flushDrafts()
       return organizationWrites.run(() => backendRequest('/api/library/reencode', { method: 'POST', body: JSON.stringify({ token, shotIds }) }))
@@ -304,13 +304,13 @@ if (!app.requestSingleInstanceLock()) {
     })
     for (const asset of ['thumbnail', 'details', 'lut'] as const) handle(`library:${asset}`, async (event, id: unknown) => {
       requireMainWindow(event)
-      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid Library clip ID')
+      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid Library shot ID')
       const result = await viewRequest<{ dataUrl: string | null }>(`/api/library/${id}/${asset}`)
       return asset === 'thumbnail' ? result.dataUrl : result
     })
     handle('library:set-thumbnail', async (event, id: unknown, dataUrl: unknown) => {
       requireMainWindow(event)
-      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid Library clip ID')
+      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid Library shot ID')
       if (typeof dataUrl !== 'string' || dataUrl.length > 3000000 || !dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('Invalid thumbnail')
       await flushDrafts()
       return organizationWrites.run(() => backendRequest(`/api/library/${id}/thumbnail`, { method: 'PUT', body: JSON.stringify({ dataUrl }) }))
@@ -469,11 +469,19 @@ if (!app.requestSingleInstanceLock()) {
     handle('configuration:save-locations', async (event, changes: unknown) => {
       requireMainWindow(event)
       if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
-        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library')) throw new Error('Invalid configuration changes.')
+        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library' && key !== 'workerMode')) throw new Error('Invalid configuration changes.')
       await flushDrafts()
       return organizationWrites.run(async () => {
         const current = await readConfiguration(configurationPath)
         const next = { ...current }
+        if ('workerMode' in changes) {
+          if (typeof changes.workerMode !== 'boolean') throw new Error('Invalid Worker Mode setting.')
+          next.workerMode = changes.workerMode
+          if (!('library' in changes)) {
+            await saveConfiguration(configurationPath, next)
+            return { configuration: next }
+          }
+        }
         const selected = []
         for (const kind of ['library'] as const) {
           if (!(kind in changes)) continue
@@ -580,8 +588,8 @@ if (!app.requestSingleInstanceLock()) {
       choosingSource = true
       try {
         const result = await dialog.showOpenDialog(owner, {
-          title: 'Add Clips',
-          buttonLabel: 'Add Clips',
+          title: 'Add Shots',
+          buttonLabel: 'Add Shots',
           message: 'Choose the root of a mounted card, or a folder containing video files.',
           properties: ['openDirectory']
         })
@@ -642,7 +650,7 @@ if (!app.requestSingleInstanceLock()) {
       while (draftWrites.status().failed) {
         const choice = await dialog.showMessageBox({
           type: 'warning', title: 'Unsaved changes',
-          message: 'Some clip changes could not be saved.',
+          message: 'Some shot changes could not be saved.',
           detail: 'Keep working to review them, retry saving, or explicitly discard them before quitting.',
           buttons: ['Keep Working', 'Retry Saves', 'Quit Without Saving'], defaultId: 0, cancelId: 0
         })

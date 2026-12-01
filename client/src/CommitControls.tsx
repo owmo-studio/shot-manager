@@ -74,7 +74,7 @@ export function CommitControls({
             setReview(null);
             await onRefresh();
         } catch (reason) {
-            setError(errorMessage(reason, "Could not queue clips for committing."));
+            setError(errorMessage(reason, "Could not queue shots for committing."));
             // A lost mutation response must not make the UI assume nothing was queued.
             const next = await api.getIngestStatus().catch(() => null);
             if (next) {
@@ -134,8 +134,8 @@ export function CommitControls({
             <WorkActivity status={status} controlTarget={workControlTarget} disabled={!connected} checking={checkingLibrary || refreshing}
                 onRefresh={() => void refreshLibrary()} onQueueControl={(queue, pause) => void controlQueue(queue, pause)} busyQueues={busyQueues} />
             <div className="col-start-3 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
-                <span role="status" aria-label="Clip selection summary">
-                    {scope.length} {scope.length === 1 ? "clip" : "clips"} {selected ? "selected" : "total"}
+                <span role="status" aria-label="Shot selection summary">
+                    {scope.length} {scope.length === 1 ? "shot" : "shots"} {selected ? "selected" : "total"}
                     {skipped > 0 ? ` (${skipped} skipped)` : ""}
                 </span>
                 <div className="flex shrink-0 items-center gap-3">
@@ -154,10 +154,10 @@ export function CommitControls({
                             !status.libraryPath
                                 ? "Set a Library location in Configuration"
                                 : blocked
-                                  ? "Each clip needs an available source and a ready thumbnail"
+                                  ? "Each shot needs an available source and a ready thumbnail"
                                   : selected && !candidates.length && !syncedCandidates.length
-                                    ? "No selected clips need committing"
-                                    : selected ? "Commit eligible selected clips" : "Commit eligible visible clips"
+                                    ? "No selected shots need committing"
+                                    : selected ? "Commit eligible selected shots" : "Commit eligible visible shots"
                         }
                         className={primaryButton}
                     >

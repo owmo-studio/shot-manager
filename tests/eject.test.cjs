@@ -38,12 +38,8 @@ function gate(signal) {
         const config = { version: 1, libraryPath: library, libraryMount: (await inspectLibrary(library)).mount, scratchPath: scratch, scratchMount: (await inspectLibrary(scratch)).mount };
         manager = new WorkspaceManager(join(root, 'thumbs'), join(root, 'fingerprints'), join(root, 'metadata.json'));
         const scanner = manager.scanner;
-        const holds = new Map(); let holdName = 'c.mp4', activeTransfer, encodeCount = 0;
-        proxies = new ProxyQueue(scanner, async () => config, async (_input, output, shot, signal, progress) => {
-            encodeCount++;
-            await fs.writeFile(output, 'synthetic proxy fixture');
-            if (shot.filename === holdName) { const hold = gate(signal); holds.set(shot.filename, hold); progress(40); await hold.promise; }
-        });
+        let activeTransfer;
+        proxies = new ProxyQueue(scanner, async () => config);
         let holdTransfer = true;
         queue = new IngestQueue(scanner, async () => library, inspectLibrary, async (...args) => {
             if (holdTransfer && args[0] === join(media, 'a.mp4')) {
@@ -54,7 +50,7 @@ function gate(signal) {
         scanner.onChange = () => { proxies.schedule(); queue.backgroundChanged(); };
         await queue.status();
         await manager.add(input);
-        await until(() => scanner.snapshot().shots.length === 3 && scanner.snapshot().shots.every(shot => shot.thumbnailStatus === 'ready') && holds.has('c.mp4') && scanner.snapshot().shots.filter(shot => shot.proxyState === 'ready').length === 2, 'initial preparation');
+        await until(() => scanner.snapshot().shots.length === 3 && scanner.snapshot().shots.every(shot => shot.thumbnailStatus === 'ready'), 'initial preparation');
         const byName = () => Object.fromEntries(scanner.snapshot().shots.map(shot => [shot.filename, shot]));
         const { 'a.mp4': a, 'b.mp4': b, 'c.mp4': c } = byName();
         await scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: 'Retained draft' });
@@ -65,7 +61,6 @@ function gate(signal) {
         await queue.cancel([b.id]); await queue.eject([b.id]);
         assert.equal((await queue.status()).current.id, a.id, 'Ejecting a waiting clip leaves another transfer active');
         assert.equal(scanner.snapshot().shots.some(shot => shot.id === b.id), false);
-        assert.ok(await fs.stat(join(scratch, scratchFolder, 'proxies', `${b.id}.proxy.mov`)), 'Completed cache proxy retained');
         // Adding another folder is independent of the current Commit.
         await execute('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=yellow:s=160x90:r=10', '-t', '0.3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(extra, 'd.mp4')]);
         await manager.add(extra);
@@ -83,8 +78,6 @@ function gate(signal) {
         await queue.eject([d.id]);
         assert.equal(scanner.snapshot().shots.some(shot => shot.id === a.id), false);
         assert.equal(proxies.status().paused, false, 'Eject does not pause the background worker globally');
-        assert.equal(scanner.snapshot().shots.find(shot => shot.id === c.id).proxyState, 'encoding', 'Other encoding continues');
-        holds.get('c.mp4').release(); holdName = '';
         await until(async () => !(await queue.status()).active, 'remaining Commit completes');
         assert.equal((await queue.status()).completed, 2);
         assert.deepEqual((await queue.status()).errors, []);
@@ -98,7 +91,7 @@ function gate(signal) {
         await scanner.checkDirectories();
         assert.deepEqual(scanner.directoryAvailability(), [], 'Ejecting final members removes directory monitoring references');
         await manager.add(input);
-        await until(() => scanner.snapshot().shots.length === 3 && scanner.snapshot().shots.every(shot => shot.proxyState === 'ready' && shot.thumbnailStatus === 'ready'), 'explicit re-add');
+        await until(() => scanner.snapshot().shots.length === 3 && scanner.snapshot().shots.every(shot => shot.thumbnailStatus === 'ready'), 'explicit re-add');
         assert.equal(byName()['a.mp4'].organization.notes, 'Retained draft');
         assert.equal(byName()['c.mp4'].ingestState, 'synced');
         const offline = join(input, 'media-offline');
@@ -114,11 +107,10 @@ function gate(signal) {
         assert.ok(scanner.snapshot().shots.every(shot => shot.available));
         // Cancelling an unsubmitted encoder needs no Commit confirmation and retains all other clips.
         await execute('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=purple:s=160x90:r=10', '-t', '0.3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(extra, 'e.mp4')]);
-        holdName = 'e.mp4'; await manager.add(extra);
-        await until(() => holds.has('e.mp4'), 'unsubmitted encoding');
+        await manager.add(extra);
+        await until(() => byName()['e.mp4']?.thumbnailStatus === 'ready', 'unsubmitted clip');
         const e = byName()['e.mp4']; await queue.eject([e.id]);
         assert.equal(scanner.snapshot().shots.some(shot => shot.id === e.id), false);
-        assert.ok(!(await fs.readdir(join(scratch, scratchFolder, 'proxies'))).some(name => name.startsWith(e.id)), 'Cancelled partial proxy is cleaned up');
         // Publication wins a cancellation race: Eject waits for receipt persistence before removing the card.
         const mark = scanner.markIngested.bind(scanner); let publicationHeld = false;
         const publication = new Promise(resolve => { releasePublication = resolve; });

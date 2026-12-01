@@ -92,7 +92,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await submit([ids[0]]); await idle();
         r = await review([ids[0]]);
         await catalogue.update([ids[0]], { field: 'scene', operation: 'set', value: 'After review' });
-        await assert.rejects(sync.submit(r.token, [ids[0]]), /Clips changed/);
+        await assert.rejects(sync.submit(r.token, [ids[0]]), /Shots changed/);
         await catalogue.update([ids[0]], { field: 'scene', operation: 'set', value: '' });
         await catalogue.update([ids[1]], { field: 'notes', operation: 'set', value: '' });
         const dangerous = await sync.choose(library);
@@ -104,7 +104,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.unlink(destinationFile);
         await fs.copyFile(librarySource, destinationFile);
         const savedProxy = join(root, 'saved-proxy'); await fs.rename(join(library, `${ids[1]}.proxy.mov`), savedProxy);
-        r = await review(ids); assert.match(r.clips[1].issue, /Proxy unavailable/);
+        r = await review(ids); assert.equal(r.clips[1].issue, undefined); assert.equal(r.clips[1].waiting, true);
         await fs.rename(savedProxy, join(library, `${ids[1]}.proxy.mov`));
         r = await review([ids[0]]); await queue.stop();
         await assert.rejects(sync.submit(r.token, [ids[0]]), /Review Export again/);

@@ -195,7 +195,7 @@ export function ClipInspector({
                 <div data-inspector-preview className={`relative shrink-0 overflow-hidden rounded-lg border ${!empty && unavailable ? "border-red-500/30 bg-red-500/8" : "border-white/8 bg-black"}`}>
 
                     {empty ? (
-                        <div className="aspect-video" aria-label="No clip selected" />
+                        <div className="aspect-video" aria-label="No shot selected" />
                     ) : unavailable || locked ? (
                         <div
                             role="status"
@@ -208,13 +208,13 @@ export function ClipInspector({
                                 ? "source unavailable"
                                 : hasPendingCommit(shot)
                                   ? `Locked during ${shot.workKind === 'sync' ? 'Export' : 'Commit'}.`
-                                  : "Preparing clip…"}
+                                  : "Preparing shot…"}
                         </div>
                     ) : (
                         <PreviewPlayer key={shot.id} ref={preview} shot={shot} onReady={setFrameReady} onScrubbing={setScrubbing} />
                     )}
                 </div>
-                <div role="tablist" aria-label="Clip information" className="mt-3 flex shrink-0 rounded-lg bg-white/4 p-1">
+                <div role="tablist" aria-label="Shot information" className="mt-3 flex shrink-0 rounded-lg bg-white/4 p-1">
                     {(["metadata", "file"] as const).map((choice) => (
                         <button
                             key={choice}

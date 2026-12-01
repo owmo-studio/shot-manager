@@ -6,6 +6,9 @@ const { build, Platform, Arch } = require('electron-builder');
 
 (async () => {
     const root = resolve(__dirname, '..');
+    const workerTest = process.argv.includes('--worker-test');
+    const productName = workerTest ? 'Shot Manager Worker Test' : 'Shot Manager';
+    const outputDirectory = workerTest ? 'release/worker-test' : 'release';
     const iconPath = join(root, 'resources/icon/AppIcon.icns');
     if (!existsSync(iconPath)) {
         const temporary = mkdtempSync(join(tmpdir(), 'shot-manager-icon-'));
@@ -21,14 +24,15 @@ const { build, Platform, Arch } = require('electron-builder');
     const output = await build({
         targets: Platform.MAC.createTarget('dir', Arch[process.arch]), publish: 'never',
         config: {
-            appId: 'org.shotmanager.desktop', productName: 'Shot Manager', extends: null,
-            directories: { output: 'release', buildResources: 'resources/icon' },
+            appId: workerTest ? 'org.shotmanager.worker-test' : 'org.shotmanager.desktop', productName, extends: null,
+            ...(workerTest ? { extraMetadata: { productName } } : {}),
+            directories: { output: outputDirectory, buildResources: 'resources/icon' },
             electronDist: join(dirname(require.resolve('electron')), 'dist'),
             files: ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'package.json', 'LICENSE'],
             npmRebuild: false,
             mac: { category: 'public.app-category.video', icon: 'resources/icon/AppIcon.icns', identity: '-', hardenedRuntime: false, notarize: false },
         },
     });
-    console.log(`Application: ${join(root, 'release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Shot Manager.app')}`);
+    console.log(`Application: ${join(root, outputDirectory, process.arch === 'arm64' ? 'mac-arm64' : 'mac', productName + '.app')}`);
     for (const path of output) console.log(path);
 })().catch(error => { console.error(error); process.exitCode = 1; });

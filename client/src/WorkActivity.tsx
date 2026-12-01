@@ -20,7 +20,7 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
     const commits = (status.tasks?.transfersRemaining ?? 0) + (status.metadataPending ?? 0);
     const exports = status.tasks?.syncsRemaining ?? 0;
     const queues = [
-        { queue: 'proxy', kind: 'proxy', label: 'Proxies', progressLabel: 'Proxy progress', count: proxies,
+        { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Proxy progress', count: proxies,
             current: status.work?.current, paused: status.work?.paused || status.pausedQueues?.proxy,
             working: status.work?.encoding, color: 'bg-yellow-400' },
         { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,

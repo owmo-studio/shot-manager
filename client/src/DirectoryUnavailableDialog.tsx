@@ -11,14 +11,14 @@ export function DirectoryUnavailableDialog({ directories, onDismiss, onEject }: 
     return <dialog ref={dialog} aria-labelledby="unavailable-directory-title" onCancel={event => { event.preventDefault(); onDismiss(); }}
         className="m-auto w-[min(520px,90vw)] rounded-2xl border border-white/10 bg-[#1b2029] p-6 text-zinc-200 shadow-2xl backdrop:bg-black/60">
         <h2 id="unavailable-directory-title" className="text-lg font-medium text-amber-300">Media unavailable</h2>
-        <p className="mt-3 text-sm text-zinc-400">{ids.length} {ids.length === 1 ? "clip is" : "clips are"} affected. Reconnect or eject them.</p>
+        <p className="mt-3 text-sm text-zinc-400">{ids.length} {ids.length === 1 ? "shot is" : "shots are"} affected. Reconnect or eject them.</p>
         <ul className="mt-4 max-h-64 space-y-3 overflow-auto">{directories.map(directory => <li key={directory.path}>
             <p className="break-all text-sm text-zinc-300">{directory.path}</p>
-            <p className="mt-1 text-xs text-zinc-500">{directory.clipIds.length} {directory.clipIds.length === 1 ? "clip" : "clips"}</p>
+            <p className="mt-1 text-xs text-zinc-500">{directory.clipIds.length} {directory.clipIds.length === 1 ? "shot" : "shots"}</p>
         </li>)}</ul>
         <div className="mt-5 flex justify-end gap-3">
             <button autoFocus onClick={onDismiss} className={secondaryButton}>Dismiss</button>
-            <button onClick={() => onEject(ids)} className={dangerButton}>Eject affected clips</button>
+            <button onClick={() => onEject(ids)} className={dangerButton}>Eject affected shots</button>
         </div>
     </dialog>;
 }

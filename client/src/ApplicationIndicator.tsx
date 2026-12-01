@@ -4,7 +4,7 @@ export function applicationStatus(backend: BackendStatus, communicationError: bo
     return backend.state !== 'connected'
         ? { level: backend.state === 'unavailable' ? 'error' : 'warning', message: backend.state === 'unavailable' ? 'Backend Unavailable' : 'Starting…', detail: backend.message }
         : communicationError
-            ? { level: 'error', message: 'Communication Error', detail: 'Could not refresh sources or clips. The app will retry shortly.' }
+            ? { level: 'error', message: 'Communication Error', detail: 'Could not refresh sources or shots. The app will retry shortly.' }
             : backend.application ?? { level: 'warning', message: 'Checking Status' };
 }
 

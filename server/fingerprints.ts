@@ -9,8 +9,12 @@ export { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 
 export const VIDEO_SAMPLE_BYTES = 256 * 1024;
 
+export function mediaFileIdentity(info: Stats) {
+    return [info.dev, info.ino, info.birthtimeMs, info.size, info.mtimeMs].join(':');
+}
+
 export function videoFileVersion(info: Stats) {
-    return [info.dev, info.ino, info.birthtimeMs, info.size, info.mtimeMs, info.ctimeMs].join(':');
+    return mediaFileIdentity(info) + ':' + info.ctimeMs;
 }
 
 export function videoSampleRanges(size: number) {

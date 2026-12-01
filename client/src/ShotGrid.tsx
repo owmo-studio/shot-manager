@@ -6,10 +6,11 @@ import { cardDuration, deviceLabel } from "./mediaInfo";
 import { orderedShots } from "./shotSelection";
 
 const readinessLabels = {
-    unchecked: 'Unchecked', preparing: 'Preparing', ready: 'Ready to Commit', committed: 'Committed', unavailable: 'Unavailable',
+    none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing proxy', filled: 'Media ready', unavailable: 'Unavailable',
 };
 const readinessColors = {
-    unchecked: 'border border-white/25', preparing: 'border border-white/65', ready: 'bg-yellow-400', committed: 'bg-blue-500', unavailable: 'bg-red-500',
+    none: '', empty: 'border border-white/65', claimed: 'border-2 border-yellow-300/25 border-t-yellow-300 motion-safe:animate-spin',
+    filled: 'bg-blue-500', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
 };
 const qualityIndicators = {
     preferred: { symbol: '★', label: 'Preferred', color: 'text-yellow-300' },
@@ -59,23 +60,22 @@ function ShotCard({
     const proxyLocal = shot.proxyState === "ready" && shot.proxyLocation === "cache";
     const proxyLibrary = shot.proxyState === "ready" && shot.proxyLocation === "library";
     const proxyEncoding = shot.proxyState === "encoding";
-    const readiness = shot.mediaReadiness ?? { state: 'unchecked' as const };
+    const readiness = shot.mediaReadiness ?? { state: 'none' as const };
     const readinessLabel = `Media readiness: ${readinessLabels[readiness.state]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
     const transferring = shot.ingestState === "processing" && !metadataSaving;
     const working = transferring || metadataSaving;
-    const indicatorBusy = working || proxyEncoding;
-    const indicatorStyle = indicatorBusy
-        ? `border-2 motion-safe:animate-spin ${working ? shot.workKind === 'sync' ? 'border-emerald-300/25 border-t-emerald-300' : 'border-blue-400/25 border-t-blue-400' : 'border-yellow-300/25 border-t-yellow-300'}`
-        : `${readinessColors[readiness.state]} ${readiness.state === 'ready' || readiness.state === 'committed' || readiness.state === 'unavailable' ? 'shadow-[0_2px_4px_rgb(0_0_0/80%)]' : ''}`;
-    const progressLabel = metadataSaving ? "Saving metadata to Library" : transferring ? shot.workKind === 'sync' ? "Exporting to destination" : "Committing to Library" : proxyEncoding ? "Generating proxy" : null;
-    const progressPercent = Math.max(0, Math.min(100, (transferring ? shot.transferPercent : shot.proxyPercent) ?? 0));
+    const indicatorBusy = readiness.state === 'claimed';
+    const indicatorStyle = readinessColors[readiness.state];
+    const progressLabel = transferring ? shot.workKind === 'sync' ? 'Exporting to destination' : 'Committing to Library' : 'Generating proxy';
+    const reportedPercent = transferring ? shot.transferPercent ?? 0 : shot.proxyPercent;
+    const progressPercent = reportedPercent === undefined ? undefined : Math.max(0, Math.min(100, reportedPercent));
     const proxyLabel = proxyLibrary
         ? "Proxy in Library"
         : proxyLocal
           ? "Proxy ready in Cache"
           : proxyEncoding
-            ? `Generating proxy: ${shot.proxyPercent ?? 0}%`
+            ? shot.proxyPercent === undefined ? 'Generating proxy' : `Generating proxy: ${shot.proxyPercent}%`
             : (shot.proxyError ??
               (shot.proxyState === "unverified" ? "Proxy not verified in Library" : "Proxy missing or queued"));
     const activity =
@@ -86,7 +86,7 @@ function ShotCard({
               : shot.ingestState === "queued"
                 ? shot.workKind === 'metadata'
                     ? "Queued to save metadata"
-                    : proxyLocal || proxyLibrary
+                    : shot.workKind !== 'sync' || readiness.state === 'filled'
                       ? "Queued for transfer"
                       : "Queued: waiting for proxy"
                 : shot.ingestState === "synced"
@@ -150,14 +150,14 @@ function ShotCard({
                 data-editable={shot.editable}
                 data-skipped={skipped}
                 data-shot-status={shot.ingestState ?? (discovering ? "discover" : "editable")}
-                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 ${skipped ? "focus-visible:outline-zinc-300" : "focus-visible:outline-blue-400"} disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle}`}
+                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 ${skipped ? "focus-visible:outline-zinc-300" : "focus-visible:outline-blue-400"} disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${discovering ? "opacity-50" : ""}`}
                 title={[
                     shot.filePath ?? shot.relativePath,
                     activity,
                     ...(unavailable
                         ? ["Source unavailable. Attributes and cached file information remain accessible."]
                         : inactive
-                          ? ["Clip is queued for a Library commit or being rescanned. Editing is temporarily locked."]
+                          ? ["Shot is queued for a Library commit or being rescanned. Editing is temporarily locked."]
                           : []),
                     ...shot.warnings,
                 ].join("\n")}
@@ -166,16 +166,16 @@ function ShotCard({
                     data-shot-thumbnail
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5" : skipped ? "ring-white/5 bg-black" : "ring-white/8 bg-white/4"}`}
                 >
-                    {!skipped && <span
+                    {mode === "library" && readiness.state !== "none" && <span
                         data-media-readiness={readiness.state}
                         data-proxy-state={shot.proxyState}
                         data-proxy-location={shot.proxyLocation}
                         data-readiness-working={indicatorBusy ? 'true' : undefined}
                         role="img"
-                        aria-label={indicatorBusy ? `${progressLabel}. ${readinessLabel}` : readinessLabel}
-                        title={indicatorBusy ? `${progressLabel}. ${readinessLabel}` : readinessLabel}
+                        aria-label={readinessLabel}
+                        title={readinessLabel}
                         className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${indicatorStyle}`}
-                    />}
+                    >{readiness.state === 'unavailable' ? '!' : null}</span>}
                     {(working || proxyEncoding) && (
                         <span data-shot-activity={working ? 'transfer' : 'proxy'} role="status" className="sr-only">
                             {working ? activity : proxyLabel}
@@ -283,7 +283,7 @@ export function ShotGrid({
         <div className="w-full shrink-0 self-start p-5 pr-8 pb-12 text-left">
             {busy && <div role="status" aria-label="Discovery progress" title={activeScans.map(scan => scan.path).filter(Boolean).join("\n")}
                 className="mb-4 rounded-lg bg-white/4 px-3 py-2 text-left text-xs text-zinc-400">
-                {activeScans.length > 1 ? `Scanning ${activeScans.length} folders…` : "Scanning…"} · {activeScans.reduce((total, scan) => total + scan.clipCount, 0)} clips found
+                {activeScans.length > 1 ? `Scanning ${activeScans.length} folders…` : "Scanning…"} · {activeScans.reduce((total, scan) => total + scan.clipCount, 0)} shots found
             </div>}
             {collection.scans
                 .filter((scan) => scan.error || scan.warnings.length)
@@ -300,7 +300,7 @@ export function ShotGrid({
                 ))}
             {!collection.shots.length && (
                 <p className="mt-20 text-center text-sm text-zinc-500">
-                    {busy ? "Looking for videos…" : "No matching clips."}
+                    {busy ? "Looking for videos…" : "No matching shots."}
                 </p>
             )}
             {[...groups].map(([day, shots]) => (
@@ -311,7 +311,7 @@ export function ShotGrid({
                             month: "long",
                             day: "numeric",
                         })}{" "}
-                        <span className="ml-2 font-normal text-zinc-600">{shots.length} clips</span>
+                        <span className="ml-2 font-normal text-zinc-600">{shots.length} {shots.length === 1 ? 'shot' : 'shots'}</span>
                     </h3>
                     <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-x-5 gap-y-6">
                         {shots.map((shot) => (

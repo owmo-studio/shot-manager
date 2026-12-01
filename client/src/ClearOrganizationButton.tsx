@@ -35,7 +35,7 @@ export function ClearOrganizationButton({ shots, onUpdated }: { shots: VideoShot
     }
 
     return <>
-        <button type="button" aria-label="Clear selected clip information" title="Clear all assigned attributes"
+        <button type="button" aria-label="Clear selected shot information" title="Clear all assigned attributes"
             disabled={disabled || busy} onClick={() => { setError(null); setTargets([...shots]); }}
             className={smallDangerButton}>Clear</button>
         {targets && <dialog ref={dialog} role="alertdialog" aria-labelledby="clear-organization-title" aria-describedby="clear-organization-description"
@@ -43,13 +43,13 @@ export function ClearOrganizationButton({ shots, onUpdated }: { shots: VideoShot
             className="m-auto w-full max-w-md rounded-2xl border border-white/10 bg-[#1b2029] p-6 text-zinc-200 shadow-2xl backdrop:bg-black/60">
             <h2 id="clear-organization-title" className="text-lg font-medium">Clear Attributes?</h2>
             <p id="clear-organization-description" className="mt-3 text-sm leading-6 text-zinc-400">
-                Clear all assigned attributes for {targets.length} selected {targets.length === 1 ? 'clip' : 'clips'}.
+                Clear all assigned attributes for {targets.length} selected {targets.length === 1 ? 'shot' : 'shots'}.
             </p>
             {mode === "import" && <p className="mt-2 text-xs text-zinc-500">Skip is kept.</p>}
             {error && <p role="alert" className="mt-3 text-xs text-red-300">{error}</p>}
             <div className="mt-6 flex justify-end gap-3">
                 <button autoFocus type="button" disabled={busy} onClick={() => setTargets(null)} className={secondaryButton}>Cancel</button>
-                <button type="button" aria-label="Confirm clear clip information" disabled={busy || disabled} onClick={() => void clear()}
+                <button type="button" aria-label="Confirm clear shot information" disabled={busy || disabled} onClick={() => void clear()}
                     className={dangerButton}>{busy ? 'Clearing…' : 'Clear'}</button>
             </div>
         </dialog>}

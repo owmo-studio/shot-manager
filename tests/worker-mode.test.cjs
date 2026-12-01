@@ -1,0 +1,125 @@
+// Two independently configured application backends, one disposable local Library.
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { join, resolve } = require('node:path');
+const exec = require('node:util').promisify(require('node:child_process').execFile);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+async function until(read, label) {
+    for (let i = 0; i < 200; i++) {
+        const result = await read();
+        if (result) return result;
+        await sleep(75);
+    }
+    throw new Error('Timed out waiting for ' + label);
+}
+
+(async () => {
+    const root = await fs.realpath(await fs.mkdtemp(join(require('node:os').tmpdir(), 'shot-manager-peer-test-')));
+    const servers = [];
+    try {
+        const entry = join(root, 'test.ts');
+        await fs.writeFile(entry, ['server/app.ts', 'server/library.ts', 'server/libraryProcessing.ts'].map(file =>
+            'export * from ' + JSON.stringify(resolve(file)) + ';').join('\n'));
+        const bundle = await (await import('vite')).build({configFile:false, logLevel:'silent', build:{ssr:true,write:false,
+            rollupOptions:{input:entry, external:['fastify'], output:{format:'cjs'}}}});
+        const moduleFile = new (require('node:module'))(__filename, module);
+        moduleFile.paths = module.paths;
+        moduleFile._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
+        const { createServer, inspectLibrary, readProcessing, ProcessingStore } = moduleFile.exports;
+        const library = join(root, 'Library'), source = join(root, 'Source'), destination = join(root, 'Export');
+        for (const path of [library, source, destination]) await fs.mkdir(path);
+        const location = await inspectLibrary(library);
+        async function peer(name) {
+            const dir = join(root, name); await fs.mkdir(dir);
+            const file = join(dir, 'configuration.json');
+            const config = {version:1,libraryPath:library,libraryMount:location.mount};
+            const setWorker = enabled => fs.writeFile(file, JSON.stringify({...config,workerMode:enabled}));
+            await setWorker(false);
+            const server = createServer(name, undefined, join(dir,'thumbnails'),join(dir,'fingerprints'),join(dir,'drafts.json'),file);
+            servers.push(server);
+            const request = async (url, payload, method = payload ? 'POST' : 'GET') => {
+                const response = await server.inject({ method, url:'/api/' + url, headers:{authorization:'Bearer ' + name}, payload });
+                assert.equal(response.statusCode, 200, response.body);
+                return response.json();
+            };
+            return { request, setWorker };
+        }
+        const laptop = await peer('laptop');
+        for (const color of ['blue','green','red']) await exec('ffmpeg',['-v','error','-f','lavfi','-i',
+            'color=c=' + color + ':s=160x90:r=10','-t','0.5','-c:v','libx264', join(source,color+'.mp4')]);
+        await laptop.request('workspace/discover',{path:source});
+        const clips = await until(async () => {
+            const { shots } = await laptop.request('shots');
+            return shots.length === 3 && shots.every(s => s.hasThumbnail) && shots;
+        },'camera footage');
+        const ids = clips.map(shot => shot.id).sort();
+        const submit = async (peer, review, start, ids) => {
+            const {token} = await peer.request(review,{shotIds:ids});
+            return peer.request(start,{token,shotIds:ids});
+        };
+        await submit(laptop, 'ingestion/review', 'ingestion', ids);
+        await until(async()=>!(await laptop.request('ingestion')).active,'offline Commit');
+        assert.deepEqual((await laptop.request('shots')).shots,[]);
+        await fs.rename(source,source+'-ejected');
+        const [ready, ordinary, waiting] = ids;
+        assert.ok((await laptop.request('library')).shots.every(s=>s.mediaReadiness.state==='none'));
+        // Model a previously processed Library clip.
+        await exec('ffmpeg',['-v','error','-i',join(library,ready+'.source.mp4'),'-c:v','prores_ks','-profile:v','0',join(library,ready+'.proxy.mov')]);
+        const mini = await peer('mini');
+        await mini.request('library/refresh',{});
+        const editScene = async value => {
+            await mini.request('library/organization',{shotIds:[waiting],action:{field:'scene',operation:'set',value}},'PATCH');
+            await submit(mini,'library/review','library/commit',[waiting]);
+            await until(async()=>!(await mini.request('ingestion')).active,'remote metadata Commit');
+        };
+        await editScene('12');
+        const {token:destinationToken} = await laptop.request('sync/destinations',{path:destination});
+        const startExport = async shotIds => {
+            const {token,clips} = await laptop.request('sync/review',{destinationToken,shotIds});
+            assert.ok(clips.every(c=>!c.issue)); assert.equal(clips[0].waiting,true);
+            await laptop.request('sync/start',{token,shotIds});
+        };
+        await startExport([ordinary]);
+        await laptop.request('workspace/cancel',{shotIds:[ordinary],kind:'sync'});
+        await until(async()=>!Object.keys((await readProcessing(location,ordinary)).requests).length,'priority withdrawal');
+        await startExport([waiting,ready]);
+        await until(async()=> (await fs.readdir(destination)).includes('_metadata.csv'),'ready clip passes waiting clip');
+        const local = (await laptop.request('library')).shots.find(s=>s.id===waiting);
+        assert.equal(local.editable,false);
+        assert.equal((await mini.request('library')).shots.find(s=>s.id===waiting).editable,true);
+        await editScene('13');
+        const pulled = (await laptop.request('library/refresh',{})).shots.find(s=>s.id===waiting);
+        assert.equal(pulled.organization.scene,'13'); assert.equal(pulled.ingestState,'queued');
+        await editScene('14');
+        // Cross the priority heartbeat with a busy record while Export waits.
+        const change = ProcessingStore.prototype.change, now = Date.now;
+        let missedPriority = false;
+        try {
+            ProcessingStore.prototype.change = async function (location, id, op, ...args) {
+                if (id === waiting && op === 'request') {
+                    missedPriority = true;
+                    throw new Error('Synthetic processing record read failure');
+                }
+                return change.call(this, location, id, op, ...args);
+            };
+            Date.now = () => now() + 21000;
+            await until(() => missedPriority, 'failed priority renewal');
+            assert.equal((await laptop.request('library')).shots.find(s=>s.id===waiting).ingestState, 'queued');
+        } finally { Date.now = now; ProcessingStore.prototype.change = change; }
+        await mini.setWorker(true); // Its regular poll must discover the backlog.
+        await until(async()=>!(await laptop.request('ingestion')).active,'automatic Export');
+        assert.deepEqual((await laptop.request('ingestion')).errors,[]);
+        const csv = await exec('python3',['-c',
+            'import csv,json,sys;print(json.dumps(list(csv.DictReader(open(sys.argv[1])))))',join(destination,'_metadata.csv')]);
+        const rows = JSON.parse(csv.stdout);
+        assert.equal(rows.length,2);
+        assert.equal(rows.find(row=>row['File Name']===waiting+'.mp4').Description,'14', 'Shot Manager Scene uses the existing Resolve Description mapping');
+        assert.ok(!(await fs.readdir(destination)).includes(ordinary+'.mp4'));
+        await until(async()=> (await fs.readdir(library)).includes(ordinary+'.proxy.mov'),'ordinary job completes');
+        assert.ok((await fs.stat(join(library,waiting+'.proxy.mov'))).mtimeMs <= (await fs.stat(join(library,ordinary+'.proxy.mov'))).mtimeMs);
+        console.log('PASS: two peers, source ejection, independent metadata, shared priority, cancellation, mixed Export and latest Scene.');
+    } finally {
+        for (const server of servers.reverse()) await server.close();
+        await fs.rm(root,{recursive:true,force:true});
+    }
+})().catch(error=>{console.error(error);process.exitCode=1});

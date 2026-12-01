@@ -299,7 +299,7 @@ const { tmpdir } = require('node:os');
         try {
             failureScanner.fingerprints.identify=async()=>{throw new Error('Synthetic fingerprint failure');};
             failureScanner.discover(failureSource); await finishFailureScan();
-            assert.equal(failureScanner.snapshot().shots.length,0,'No path-based fallback clip is published');
+            assert.equal(failureScanner.snapshot().shots.length,0,'No path-based fallback shot is published');
             assert.ok(failureScanner.snapshot().scans[0].warnings.some(value=>value.includes('fingerprint')));
             failureScanner.fingerprints.identify=identify;
             const scanned=failureScanner.organization.scanned.bind(failureScanner.organization);

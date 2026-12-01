@@ -1,15 +1,15 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setPriority } from 'node:os';
-import { lstat, mkdir, readdir, realpath, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, realpath, statfs, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfiguration } from '../shared/desktop';
 import type { IngestStatus } from '../shared/ingestion';
 import type { VideoShot } from '../shared/shots';
-import { inspectLibrary, libraryAssetName, libraryFileIdentity } from './library';
+import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
-import { rename } from 'node:fs/promises';
+import type { ProcessingStore } from './libraryProcessing';
 import { inspectProxySource, verifyProxy } from './proxyMedia';
 import { listReplacements } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
@@ -17,11 +17,9 @@ import { proxyColorFilters } from './proxyColor';
 
 export const scratchFolder = 'Shot Manager Cache';
 export const minimumFreeBytes = 512 * 1024 * 1024;
-const priorityInterruption = Symbol('commit-priority');
 const pauseInterruption = Symbol('pause proxy queue');
 export type Scratch = { location: LibraryLocation; directory: string; directoryIdentity: string };
 export interface ReplacementJob { taskKey: string; shot: VideoShot; validate: () => Promise<void>; stage: (temporary: string, scratch: Scratch, signal: AbortSignal) => Promise<void> }
-export type ProxyAsset = { path: string; identity: string; bytes: number; scratch: Scratch };
 
 export async function inspectScratch(configuration: AppConfiguration, sources: string[], create = true): Promise<Scratch> {
     if (!configuration.scratchPath || !configuration.scratchMount) throw new Error('Managed Cache is unavailable.');
@@ -87,49 +85,28 @@ export async function encodeProxy(input: string, output: string, shot: VideoShot
     await verifyProxy(output, source, signal);
 }
 
+interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: ProcessingStore; priority: boolean }
+
 export class ProxyQueue {
     onChange?: () => void;
     onError?: (shot: VideoShot, message: string) => void;
-    private paused = false;
-    private retainPending = false;
-    private closed = false;
-    private timer?: ReturnType<typeof setTimeout>;
-    private reconciling = false;
-    private again = false;
-    private scratch?: Scratch;
-    private scratchKey = '';
-    private reloadScratch = false;
-    private ready = new Map<string, string>();
-    private failed = new Map<string, string>();
-    private replacements = new Map<string, ReplacementJob>();
-    lastCompletedReplacement?: string;
     onReplacementChanged?: () => void;
-    private priority = new Set<string>();
-    private current?: { id: string; controller: AbortController; run: Promise<void>; percent: number; finishing: boolean };
-    private listeners = new Set<() => void>();
-    private queued = 0;
+    onProcessed?: (location: LibraryLocation, id: string, published: boolean) => Promise<void>;
+    lastCompletedTask?: string;
+    private replacements = new Map<string, ReplacementJob>();
+    private jobs: ProcessingJob[] = [];
+    private paused = false;
+    private closed = false;
     private error?: string;
-    private statusKey = '';
+    private current?: { id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
+    private timer?: ReturnType<typeof setTimeout>;
 
-    constructor(private scanner: ShotScanner, private configuration: () => Promise<AppConfiguration>, private encode = encodeProxy) {
-        scanner.requireProxy = true;
-    }
+    constructor(private scanner: ShotScanner, private configuration: () => Promise<AppConfiguration>, private encode = encodeProxy) {}
     status(): NonNullable<IngestStatus['work']> {
-        return { paused: this.paused, busy: !!this.current || this.queued > 0 || this.scanner.thumbnailsBusy(), encoding: !!this.current,
-            queued: this.queued, scratchPath: this.scratch?.location.path ?? null, error: this.error,
-            current: this.current ? { id: this.current.id, percent: this.current.percent } : undefined };
-    }
-    private changed() {
-        for (const listener of [...this.listeners]) listener();
-        const key = JSON.stringify(this.status());
-        if (key !== this.statusKey) { this.statusKey = key; this.onChange?.(); }
-    }
-    schedule() {
-        if (this.closed) return;
-        if (this.reconciling) { this.again = true; return; }
-        if (this.timer) return;
-        this.timer = setTimeout(() => { this.timer = undefined; void this.reconcile(); }, 50);
-        this.timer.unref();
+        const current = this.current;
+        const queued = this.jobs.length + this.replacements.size;
+        return { paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+            current: current?.claimed ? { id: current.id, percent: current.percent } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
         const current = await inspectScratch(await this.configuration(), this.scanner.mediaDirectories(), false);
@@ -141,217 +118,103 @@ export class ProxyQueue {
         const scratch = await inspectScratch(configuration, this.scanner.mediaDirectories());
         return listReplacements(scratch.directory, location);
     }
-    async replacementScratch() {
-        return inspectScratch(await this.configuration(), this.scanner.mediaDirectories());
-    }
+    async replacementScratch() { return inspectScratch(await this.configuration(), this.scanner.mediaDirectories()); }
     enqueueReplacements(jobs: ReplacementJob[]) {
-        if (this.closed || jobs.some(job => this.replacements.has(job.shot.id) || this.current?.id === job.shot.id)) {
-            throw new Error('Selected clips are already encoding or the proxy queue is closing.');
-        }
+        if (this.closed || jobs.some(job => this.replacements.has(job.shot.id) || this.current?.id === job.shot.id))
+            throw new Error('Selected shots are already encoding or the proxy queue is closing.');
         this.scanner.lockLibraryCommit(jobs.map(job => job.shot.id), 'proxy');
         for (const job of jobs) this.replacements.set(job.shot.id, job);
-        this.queued += jobs.length;
-        this.onReplacementChanged?.(); this.changed(); this.schedule();
+        this.onReplacementChanged?.(); this.onChange?.(); this.schedule();
     }
-    replacementProgress() {
-        return [...this.replacements.values()].map(job => ({ key: job.taskKey, percent: this.current?.id === job.shot.id ? this.current.percent : 0 }));
+    setLibraryJobs(jobs: ProcessingJob[], { cancelActive = false } = {}) {
+        this.jobs = jobs.filter(job => job.shot.id !== this.current?.id).sort((a,b) => Number(b.priority) - Number(a.priority));
+        if (cancelActive && this.current?.key.startsWith('library:')) this.current.controller.abort();
+        this.onChange?.(); this.schedule();
+    }
+    processingProgress() {
+        const tasks = [...this.jobs.map(job => ({ key: 'library:' + job.shot.id, percent: 0 })),
+            ...[...this.replacements.values()].map(job => ({ key: job.taskKey, percent: 0 }))];
+        if (this.current) tasks.push({ key: this.current.key, percent: this.current.percent });
+        return tasks;
+    }
+    schedule() {
+        if (this.closed || this.paused || this.current || this.timer || (!this.jobs.length && !this.replacements.size)) return;
+        this.timer = setTimeout(() => { this.timer = undefined; this.start(); }, 0);
+    }
+    private start() {
+        if (this.closed || this.paused || this.current) return;
+        const replacement = this.replacements.values().next().value;
+        const job = replacement ? undefined : this.jobs.shift();
+        if (!job && !replacement) return;
+        const shot = (replacement ?? job)!.shot;
+        const current = { id: shot.id, key: replacement?.taskKey ?? 'library:' + shot.id, claimed: !!replacement,
+            percent: 0, controller: new AbortController(), run: Promise.resolve() };
+        this.current = current;
+        const notify = () => { this.onChange?.(); this.onReplacementChanged?.(); };
+        const progress = (percent: number) => { if (percent !== current.percent) { current.percent = percent; notify(); } };
+        current.run = (async () => {
+            try {
+                let completed = false;
+                if (replacement) {
+                    await this.generateReplacement(replacement, current.controller, progress);
+                    completed = true;
+                } else if (job) {
+                    completed = await job.store.process(job.location, shot, current.controller.signal, progress,
+                        () => { current.claimed = true; notify(); }, this.encode);
+                    await this.onProcessed?.(job.location, shot.id, completed);
+                }
+                if (completed) this.lastCompletedTask = current.key;
+                this.error = undefined;
+            } catch (error) {
+                if (!current.controller.signal.aborted) {
+                    this.error = error instanceof Error ? error.message : String(error);
+                    if (replacement) this.onError?.(shot, this.error);
+                }
+            } finally {
+                if (replacement && current.controller.signal.reason !== pauseInterruption) this.releaseReplacement(shot.id);
+                this.current = undefined; notify(); this.schedule();
+            }
+        })();
+        notify();
+    }
+    private async generateReplacement(job: ReplacementJob, controller: AbortController, progress: (n: number) => void) {
+        const scratch = await this.replacementScratch();
+        const part = join(scratch.directory, job.shot.id + '.proxy.' + randomUUID() + '.partial');
+        const check = async () => {
+            const free = await statfs(scratch.directory);
+            if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Cache drive is low on free space.');
+        };
+        await check(); await job.validate();
+        const monitor = setInterval(() => { void check().catch(error => controller.abort(error)); }, 1000);
+        try {
+            await this.encode(job.shot.filePath, part, job.shot, controller.signal, progress);
+            await job.stage(part, scratch, controller.signal);
+        } finally {
+            clearInterval(monitor);
+            await this.validateScratch(scratch).then(() => unlink(part)).catch(() => undefined);
+        }
     }
     private releaseReplacement(id: string) {
         if (this.replacements.delete(id)) this.scanner.unlockIngest([id]);
-        this.onReplacementChanged?.();
     }
-    private async reconcile() {
-        this.reconciling = true;
-        try {
-            const configuration = await this.configuration();
-            const key = JSON.stringify([configuration.scratchPath, configuration.scratchMount, configuration.libraryPath]);
-            if (key !== this.scratchKey || this.reloadScratch) {
-                if (this.current && key !== this.scratchKey) { this.current.controller.abort(); return; }
-                // Keep completed outputs available to a concurrent Commit while refreshing.
-                // An active encoder also publishes into this directory, so defer its rescan.
-                if (!this.current) {
-                    let nextScratch: Scratch | undefined;
-                    const nextReady = new Map<string, string>();
-                    if (configuration.scratchPath) {
-                        nextScratch = await inspectScratch(configuration, this.scanner.mediaDirectories());
-                        for (const entry of await readdir(nextScratch.directory, { withFileTypes: true })) {
-                            const match = /^([a-f0-9]{64})\.proxy\.mov$/.exec(entry.name);
-                            if (match && entry.isFile()) nextReady.set(match[1], join(nextScratch.directory, entry.name));
-                        }
-                    }
-                    this.scratch = nextScratch; this.ready = nextReady; this.failed.clear();
-                    this.scratchKey = key; this.reloadScratch = false; this.error = undefined;
-                }
-            }
-            if (!this.scratch && this.replacements.size) throw new Error('Managed Cache is unavailable.');
-            const shots = [...new Map(this.scanner.snapshot().shots.map(shot => [shot.id, shot])).values()];
-            if (this.current && !this.replacements.has(this.current.id) && !shots.some(shot => shot.id === this.current!.id && !this.scanner.isEjecting(shot.id) && shot.available && (!shot.organization?.skipped || this.priority.has(shot.id)))) this.current.controller.abort();
-            const candidates: VideoShot[] = [];
-            for (const shot of shots) {
-                if (this.scanner.isEjecting(shot.id)) continue;
-                if (this.current?.id === shot.id || this.replacements.has(shot.id)) continue;
-                const library = this.scanner.libraryProxy(shot.id);
-                if (library === true) this.scanner.setProxy(shot.id, 'ready', undefined, undefined, 'library');
-                else if (this.ready.has(shot.id)) this.scanner.setProxy(shot.id, 'ready', undefined, undefined, 'cache');
-                else if (this.failed.has(shot.id)) this.scanner.setProxy(shot.id, 'failed', undefined, this.failed.get(shot.id));
-                else if (library === null) this.scanner.setProxy(shot.id, 'unverified');
-                else if ((this.paused && !this.retainPending) || !this.scratch || !shot.available || (shot.organization?.skipped && !this.priority.has(shot.id))) this.scanner.setProxy(shot.id, 'missing');
-                else { this.scanner.setProxy(shot.id, 'queued'); candidates.push(shot); }
-            }
-            this.queued = candidates.length + this.replacements.size - Number(!!this.current && this.replacements.has(this.current.id));
-            this.preemptBackground(candidates);
-            if (!this.paused && !this.current && this.scratch && !this.scanner.thumbnailsBusy()) {
-                const priority = candidates.find(shot => this.priority.has(shot.id) && shot.hasThumbnail);
-                const replacement = priority ? undefined : this.replacements.values().next().value;
-                const shot = priority ?? replacement?.shot ?? candidates.find(shot => shot.hasThumbnail);
-                if (shot) {
-                    const controller = new AbortController();
-                    const current = { id: shot.id, controller, run: Promise.resolve(), percent: 0, finishing: false };
-                    this.current = current;
-                    if (replacement) this.onReplacementChanged?.();
-                    else this.scanner.setProxy(shot.id, 'encoding', 0);
-                    current.run = this.generate(shot, this.scratch, controller, replacement).finally(() => {
-                        if (this.current === current) this.current = undefined;
-                        this.changed(); this.schedule();
-                    });
-                }
-            }
-        } catch (error) {
-            this.error = error instanceof Error ? error.message : 'Cache storage is unavailable.';
-            this.queued = 0;
-            for (const { shot } of this.replacements.values()) {
-                if (shot.id === this.current?.id) continue;
-                this.releaseReplacement(shot.id); this.onError?.(shot, this.error);
-            }
-        }
-        finally { this.reconciling = false; this.changed(); if (this.again) { this.again = false; this.schedule(); } }
-    }
-    private async generate(shot: VideoShot, scratch: Scratch, controller: AbortController, replacement?: ReplacementJob) {
-        const { signal } = controller;
-        const temporary = join(scratch.directory, `${shot.id}.proxy.${randomUUID()}.partial`);
-        const destination = join(scratch.directory, libraryAssetName(shot.id, 'proxy', 'mov'));
-        let monitor: ReturnType<typeof setInterval> | undefined;
-        let spaceError = false;
-        try {
-            await this.validateScratch(scratch);
-            const free = await statfs(scratch.directory);
-            if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Cache drive is low on free space. Free space, then resume Proxies.');
-            if (replacement) await replacement.validate();
-            const input = replacement ? { path: shot.filePath, shot, fileIdentity: '' } : await this.scanner.proxyInput(shot.id);
-            signal.throwIfAborted();
-            if (!replacement && await libraryFileIdentity(destination)) { this.ready.set(shot.id, destination); return; }
-            monitor = setInterval(() => { void statfs(scratch.directory).then(info => {
-                if (info.bavail * info.bsize < minimumFreeBytes) { spaceError = true; controller.abort(); }
-            }).catch(() => controller.abort()); }, 1000);
-            monitor.unref();
-            await this.encode(input.path, temporary, input.shot, signal, percent => {
-                if (signal.aborted || this.current?.controller !== controller) return;
-                this.current.percent = Math.max(this.current.percent, Math.max(0, Math.min(99, percent)));
-                if (replacement) { this.onReplacementChanged?.(); this.changed(); }
-                else this.scanner.setProxy(shot.id, 'encoding', this.current.percent);
-            });
-            if (this.current?.controller === controller) this.current.finishing = true;
-            if (replacement) {
-                await replacement.stage(temporary, scratch, signal);
-                this.lastCompletedReplacement = replacement.taskKey;
-                return;
-            }
-            await this.scanner.validateIngest(shot.id, input.path, input.fileIdentity);
-            await this.validateScratch(scratch);
-            signal.throwIfAborted();
-            if (await libraryFileIdentity(destination)) throw new Error('Cache proxy appeared during generation. Resume work to reuse it.');
-            await rename(temporary, destination);
-            this.ready.set(shot.id, destination);
-            this.scanner.setProxy(shot.id, 'ready', undefined, undefined, 'cache');
-        } catch (error) {
-            if (!signal.aborted || spaceError) {
-                const message = spaceError ? 'Cache drive is low on free space. Free space, then resume Proxies.' : error instanceof Error ? error.message : 'Proxy generation failed.';
-                if (spaceError || message.includes('low on free space')) { this.paused = true; this.error = message; }
-                if (!replacement) { this.failed.set(shot.id, message); this.scanner.setProxy(shot.id, 'failed', undefined, message); }
-                this.onError?.(shot, message);
-            } else if (!replacement) {
-                const retry = signal.reason === pauseInterruption || signal.reason === priorityInterruption && !this.paused && !this.closed;
-                this.scanner.setProxy(shot.id, retry ? 'queued' : 'missing', retry ? 0 : undefined);
-            }
-        } finally {
-            if (replacement && !(signal.aborted && signal.reason === pauseInterruption && this.retainPending)) this.releaseReplacement(shot.id);
-            clearInterval(monitor);
-            // Never unlink through a missing/replaced mount or directory.
-            await this.validateScratch(scratch).then(() => unlink(temporary)).catch(() => undefined);
-        }
-    }
-    private preemptBackground(shots = this.scanner.snapshot().shots) {
-        const current = this.current;
-        if (!current || current.controller.signal.aborted || current.finishing || current.percent >= 20 ||
-            this.replacements.has(current.id) || this.priority.has(current.id) || this.paused || this.closed || !this.scratch) return;
-        const waiting = shots.some(shot => shot.id !== current.id && this.priority.has(shot.id) && shot.available &&
-            shot.hasThumbnail && !this.scanner.isEjecting(shot.id) && this.scanner.libraryProxy(shot.id) === false &&
-            !this.ready.has(shot.id) && !this.failed.has(shot.id));
-        if (waiting) current.controller.abort(priorityInterruption);
-    }
-    prioritize(ids: string[]) { this.priority = new Set(ids); this.preemptBackground(); this.schedule(); }
-    refresh() { this.reloadScratch = true; this.schedule(); }
-    retry(ids: string[]) { ids.forEach(id => this.failed.delete(id)); this.schedule(); }
-    async checkConfiguration(ids: string[]) {
-        if (ids.some(id => this.scanner.libraryProxy(id) !== true)) await inspectScratch(await this.configuration(), this.scanner.mediaDirectories());
-    }
-    readyFor(id: string) {
-        return this.scanner.libraryProxy(id) === true || this.ready.has(id) ||
-            (!this.retainPending && (this.failed.has(id) || !!this.error));
-    }
-    async asset(id: string): Promise<ProxyAsset | null> {
-        if (this.scanner.libraryProxy(id) === true) return null;
-        if (this.failed.has(id)) throw new Error(this.failed.get(id));
-        const path = this.ready.get(id);
-        if (!path || !this.scratch) throw new Error(this.error ?? 'Managed Cache is unavailable.');
-        await this.validateScratch(this.scratch);
-        const identity = await libraryFileIdentity(path);
-        if (!identity) { this.ready.delete(id); this.schedule(); throw new Error('Cache proxy was removed. Try Commit again.'); }
-        return { path, identity, bytes: Number(identity.split(':')[2]), scratch: this.scratch };
-    }
-    async published(id: string, asset: ProxyAsset | null, libraryPath: string) {
-        this.priority.delete(id);
-        const path = asset?.path ?? this.ready.get(id);
-        const scratch = asset?.scratch ?? this.scratch;
-        if (path && scratch) {
-            try {
-                await this.validateScratch(scratch);
-                const identity = await libraryFileIdentity(path);
-                // Nested locations may put the managed scratch folder at the Library itself.
-                // In that case this file is already the published Library asset.
-                if (path !== join(libraryPath, libraryAssetName(id, 'proxy', 'mov')) && identity && (!asset || identity === asset.identity)) await unlink(path);
-                this.ready.delete(id);
-            } catch (error) { this.error = `Clip synced; Cache cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}`; }
-        }
-        this.scanner.setProxy(id, 'ready', undefined, undefined, 'library'); this.changed(); this.schedule();
-    }
-    wait(signal: AbortSignal) {
-        signal.throwIfAborted();
-        return new Promise<void>((resolve, reject) => {
-            const done = () => { this.listeners.delete(changed); signal.removeEventListener('abort', abort); };
-            const changed = () => { done(); resolve(); };
-            const abort = () => { done(); reject(new Error('Commit stopped.')); };
-            this.listeners.add(changed); signal.addEventListener('abort', abort, { once: true });
-        });
-    }
+    refresh() { this.schedule(); }
     async stop(retainPending = false) {
         this.paused = true;
-        this.retainPending ||= retainPending;
-        if (!retainPending) { this.retainPending = false; this.priority.clear(); this.queued = 0;
-            for (const id of this.replacements.keys()) if (id !== this.current?.id) this.releaseReplacement(id);
-        }
-        if (!this.current?.finishing) this.current?.controller.abort(retainPending ? pauseInterruption : undefined);
+        this.current?.controller.abort(retainPending ? pauseInterruption : undefined);
         await this.current?.run;
-        this.schedule(); this.changed();
+        if (!retainPending) {
+            this.jobs = [];
+            for (const id of this.replacements.keys()) this.releaseReplacement(id);
+        }
+        this.onChange?.();
     }
     async cancel(ids: string[]) {
-        for (const id of ids) { this.priority.delete(id); this.failed.delete(id); if (id !== this.current?.id && this.replacements.has(id)) this.releaseReplacement(id); }
-        const current = this.current && ids.includes(this.current.id) ? this.current : undefined;
-        current?.controller.abort();
-        this.changed(); this.schedule();
-        await current?.run;
-        this.changed(); this.schedule();
+        // Eject only concerns the Import source. Library processing reads its own copy.
+        for (const id of ids) if (this.replacements.has(id)) {
+            if (this.current?.id === id) { this.current.controller.abort(); await this.current.run; }
+            this.releaseReplacement(id);
+        }
     }
-    resume() { this.paused = false; this.retainPending = false; this.failed.clear(); this.error = undefined; this.reloadScratch = true; this.schedule(); this.changed(); }
-    async close() { await this.stop(); this.closed = true; clearTimeout(this.timer); }
+    resume() { this.paused = false; this.error = undefined; this.schedule(); this.onChange?.(); }
+    async close() { this.closed = true; clearTimeout(this.timer); await this.stop(); }
 }

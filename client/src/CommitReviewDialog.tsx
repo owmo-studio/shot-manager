@@ -32,7 +32,7 @@ export function CommitReviewDialog({
     return (
         <ModalDialog titleId="ingest-dialog-title" title="Ready to Commit?" busy={busy} onCancel={onCancel}>
             <p className="mt-3 text-sm text-zinc-400">
-                {clips.length} {clips.length === 1 ? "clip" : "clips"}
+                {clips.length} {clips.length === 1 ? "shot" : "shots"}
                 {transfers > 0 && <> · {bytes(clips.reduce((sum, clip) => sum + clip.bytes, 0))}</>}
             </p>
             {retiring > 0 && transfers > 0 && <p className="mt-2 text-xs text-zinc-400">{transfers} to commit · {retiring} synced to remove from workspace.</p>}

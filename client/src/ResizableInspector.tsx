@@ -42,10 +42,10 @@ export function ResizableInspector({ width, onResize, children }: {
     }, [resizing]);
 
     return (
-        <aside id="clip-inspector" aria-label="Clip inspector" style={{ width: visibleWidth }} className="relative flex min-h-0 min-w-[560px] shrink-0 flex-col border-l border-white/8 bg-white/[0.015]">
+        <aside id="clip-inspector" aria-label="Shot inspector" style={{ width: visibleWidth }} className="relative flex min-h-0 min-w-[560px] shrink-0 flex-col border-l border-white/8 bg-white/[0.015]">
             <div
                 role="separator"
-                aria-label="Resize clip inspector"
+                aria-label="Resize shot inspector"
                 aria-controls="clip-inspector-content"
                 aria-orientation="vertical"
                 aria-valuemin={MIN_INSPECTOR_WIDTH}

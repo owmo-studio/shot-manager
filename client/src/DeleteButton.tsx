@@ -40,20 +40,20 @@ export function LibraryDeleteDialog({ shots, onClose }: { shots: VideoShot[]; on
         try {
             const result = await window.desktop.deleteLibraryClips(review.token, included.map(clip => clip.id));
             if (result.errors.length) setFinishedError([
-                result.deleted.length ? `${result.deleted.length} ${result.deleted.length === 1 ? 'clip' : 'clips'} deleted.` : '',
+                result.deleted.length ? `${result.deleted.length} ${result.deleted.length === 1 ? 'shot' : 'shots'} deleted.` : '',
                 ...result.errors.map(entry => `${entry.filename}: ${entry.message}`),
             ].filter(Boolean).join('\n'));
             else onClose();
         } catch (reason) {
-            setError(errorMessage(reason, 'Could not delete clips.'));
+            setError(errorMessage(reason, 'Could not delete shots.'));
             setReview(null); // Stale or failed reviews require a fresh confirmation.
         } finally { deleting.current = false; setBusy(false); setConfirming(false); }
     }
     if (finishedError) return <ErrorDialog title="Delete error" message={finishedError} onDismiss={onClose} />;
     return <><ModalDialog titleId="delete-title" title="Ready to Delete?" busy={busy} onCancel={onClose}>
-        <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'clip' : 'clips'}</p>
+        <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>
         <p className="mt-2 text-sm text-zinc-500">Delete all associated Library files and their local metadata.</p>
-        <div aria-label="Affected clips" className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
+        <div aria-label="Affected shots" className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
             {clips.map(clip => {
                 const removed = excluded.includes(clip.id);
                 return <div key={clip.id} data-delete-included={!removed}
@@ -71,7 +71,7 @@ export function LibraryDeleteDialog({ shots, onClose }: { shots: VideoShot[]; on
         {error && <p role="alert" className="mt-3 text-xs text-red-300">{error}</p>}
         <div className="mt-5 flex justify-end gap-3">
             <button autoFocus disabled={busy} onClick={onClose} className={secondaryButton}>Cancel</button>
-            <button aria-label="Confirm delete clips" disabled={checking || busy || !review || !included.length} onClick={() => setConfirming(true)} className={dangerButton}>{busy ? 'Deleting…' : checking ? 'Checking…' : 'Delete'}</button>
+            <button aria-label="Confirm delete shots" disabled={checking || busy || !review || !included.length} onClick={() => setConfirming(true)} className={dangerButton}>{busy ? 'Deleting…' : checking ? 'Checking…' : 'Delete'}</button>
         </div>
     </ModalDialog>
     {confirming && <ModalDialog titleId="delete-final-title" title="Are you sure?" width="w-[min(420px,90vw)]"

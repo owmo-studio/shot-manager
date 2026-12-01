@@ -17,6 +17,7 @@ function sizeLabel(bytes: number) {
 
 export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDivElement> }) {
     const [configuration, setConfiguration] = useState<AppConfiguration | null>(null);
+    const [workerMode, setWorkerMode] = useState(false);
     const [libraryChoice, setLibraryChoice] = useState<LocationChoice | null>(null);
     const [clearLibrary, setClearLibrary] = useState(false);
     const [open, setOpen] = useState(false);
@@ -33,7 +34,8 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const mutation = useRef(false);
     const requestVersion = useRef(0);
     const hasOptionChanges = OPTION_FIELDS.some((field) => removals[field].length > 0);
-    const hasChanges = hasOptionChanges || !!libraryChoice || clearLibrary;
+    const workerChanged = !!configuration && workerMode !== !!configuration.workerMode;
+    const hasChanges = workerChanged || hasOptionChanges || !!libraryChoice || clearLibrary;
 
     function showConfiguration() {
         setLibraryChoice(null);
@@ -53,6 +55,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             .then((value) => {
                 if (!disposed) {
                     setConfiguration(value);
+                    setWorkerMode(!!value.workerMode);
                 }
             })
             .catch(() => {
@@ -87,6 +90,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             .then((value) => {
                 if (!disposed) {
                     setConfiguration(value);
+                    setWorkerMode(!!value.workerMode);
                 }
             })
             .catch((error) => {
@@ -163,8 +167,9 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             }
             let warning: string | undefined;
             let workspaceReset = false;
-            if (libraryChoice || clearLibrary) {
+            if (libraryChoice || clearLibrary || workerChanged) {
                 const result = await window.desktop.saveConfigurationLocations({
+                    ...(workerChanged ? { workerMode } : {}),
                     ...(clearLibrary ? { library: null } : libraryChoice ? { library: libraryChoice.token } : {}),
                 });
                 setConfiguration(result.configuration);
@@ -306,6 +311,10 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                             )}
                         </div>
                     </div>
+                    <label className="mt-4 flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={workerMode} disabled={!!busy || !configuration}
+                            onChange={event => setWorkerMode(event.target.checked)} /> Worker Mode
+                    </label>
                     <div className="mt-6 grid grid-cols-2 gap-4">
                         {OPTION_FIELDS.map((field) => (
                             <section key={field} aria-labelledby={`options-${field}-title`} className="min-w-0">
@@ -352,7 +361,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                                     <span className="mt-1 block text-zinc-500">Proxies: {sizeLabel(cacheInventory.proxies.bytes)} · Thumbnails: {sizeLabel(cacheInventory.thumbnails.bytes)} · Metadata: {sizeLabel((cacheInventory.catalogue?.bytes ?? 0) + cacheInventory.metadata.bytes + cacheInventory.fingerprints.bytes)}</span></>
                                 : "Loading…")}
                         </p>
-                        <p className="mt-1 text-[11px] leading-5 text-zinc-500">Unused clip data clears after 90 days.</p>
+                        <p className="mt-1 text-[11px] leading-5 text-zinc-500">Unused shot data clears after 90 days.</p>
                     </section>
                     {(optionsError || vocabularyError) && (
                         <p role="alert" className="mt-4 text-xs text-red-300">

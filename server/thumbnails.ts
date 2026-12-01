@@ -1,12 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
 import { link, lstat, mkdir, open, readdir, realpath, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { constants } from 'node:fs';
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { readSmallFile } from "./discovery";
-import { VideoFingerprintStore } from "./fingerprints";
+import { mediaFileIdentity, VideoFingerprintStore } from "./fingerprints";
 import type { VideoMetadata } from "../shared/shots";
 import { viewingProfile } from "../shared/viewing";
 import { resolveViewingLut } from "./viewing";
@@ -81,10 +80,6 @@ function customTransform(metadata?: VideoMetadata) {
     return 'passthrough';
 }
 
-function fileIdentity(info: Stats): string {
-    return `${info.dev}:${info.ino}:${info.birthtimeMs}:${info.size}:${info.mtimeMs}`;
-}
-
 export class ThumbnailQueue {
     private pending: Promise<void> = Promise.resolve();
     private shutdown = new AbortController();
@@ -135,7 +130,7 @@ export class ThumbnailQueue {
         const lut = profile ? await resolveViewingLut(profile).catch(() => null) : null;
         const transform = lut?.table.fingerprint ?? "passthrough";
         const filename = (key: string) => join(this.cacheDirectory, `${createHash("sha256").update(key).digest("hex")}.jpg`);
-        const identity = fileIdentity(info);
+        const identity = mediaFileIdentity(info);
         const legacy = [{ input, sourceIdentity }, ...(this.legacyLocations.get(identity) ?? [])];
         return {
             identity,
@@ -180,7 +175,7 @@ export class ThumbnailQueue {
             const bytes = await this.cachedImage(paths.custom, paths.legacyCustom) ??
                 (customOnly ? null : await this.cachedImage(paths.generated, paths.legacyGenerated));
             const current = await stat(input);
-            if (fileIdentity(current) !== paths.identity || current.ctimeMs !== paths.ctimeMs) return null;
+            if (mediaFileIdentity(current) !== paths.identity || current.ctimeMs !== paths.ctimeMs) return null;
             return bytes ? `data:image/jpeg;base64,${bytes.toString("base64")}` : null;
         } catch { return null; }
     }
@@ -224,7 +219,7 @@ export class ThumbnailQueue {
                 try {
                     const info = await lstat(path);
                     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Cached thumbnail is not a regular file.');
-                    item.previous = fileIdentity(info);
+                    item.previous = mediaFileIdentity(info);
                     await link(path, item.backup);
                 } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
                 await writeFile(item.temporary, entry.bytes, { flag: 'wx', mode: 0o600, flush: true });
@@ -233,10 +228,10 @@ export class ThumbnailQueue {
         return {
             commit: async (validate: () => boolean) => {
                 for (const item of staged) {
-                    if (!validate()) throw new Error('Selected clips changed. Try Revert again.');
+                    if (!validate()) throw new Error('Selected shots changed. Try Revert again.');
                     await this.assertWritable?.();
                     const info = await lstat(item.path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-                    if ((info ? fileIdentity(info) : null) !== item.previous || info?.isSymbolicLink()) throw new Error('Cached thumbnail changed. Try Revert again.');
+                    if ((info ? mediaFileIdentity(info) : null) !== item.previous || info?.isSymbolicLink()) throw new Error('Cached thumbnail changed. Try Revert again.');
                     await rename(item.temporary, item.path); item.published = true;
                 }
             },
@@ -309,7 +304,7 @@ export class ThumbnailQueue {
         const cached = await this.cachedImage(paths.custom, paths.legacyCustom) ?? await this.cachedImage(cachedPath, paths.legacyGenerated);
         signal.throwIfAborted();
         const current = await stat(input);
-        if (fileIdentity(current) !== identity || current.ctimeMs !== paths.ctimeMs || !await validate()) return null;
+        if (mediaFileIdentity(current) !== identity || !await validate()) return null;
         if (cached) return `data:image/jpeg;base64,${cached.toString("base64")}`;
 
         // Escape filter-language characters; execFile still receives an argument array.
@@ -329,7 +324,7 @@ export class ThumbnailQueue {
             "-threads", "1", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
         ], { encoding: "buffer", timeout: 12000, killSignal: "SIGKILL", maxBuffer: maximumImageBytes, signal });
         signal.throwIfAborted();
-        if (!isJpeg(stdout) || fileIdentity(await stat(input)) !== identity || !await validate()) return null;
+        if (!isJpeg(stdout) || mediaFileIdentity(await stat(input)) !== identity || !await validate()) return null;
 
         let temporaryPath: string | undefined;
         try {

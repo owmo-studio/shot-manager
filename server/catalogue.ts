@@ -17,7 +17,8 @@ import { ingestionSignature } from './scanner';
 import type { IngestQueue } from './ingestion';
 import { isJpeg } from './thumbnails';
 import { rsyncFile } from './rsync';
-import { mediaReadiness } from '../shared/mediaReadiness';
+import type { MediaReadiness } from '../shared/mediaReadiness';
+import { ProcessingStore, readProcessing, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
 import { hasLibraryMetadata, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
 import type { DeleteAsset, OrphanAsset } from './libraryDeletion';
@@ -34,7 +35,7 @@ interface ReplacementCapture {
     name: string; source: string; sourceIdentity: string; targetIdentity: string | null;
     scratch: Scratch; path: string; identity: string; bytes: number;
 }
-interface CatalogueEntry { metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
+interface CatalogueEntry { thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
 
@@ -51,6 +52,10 @@ export class LibraryCatalogue {
     private warnings: string[] = [];
     private verified = new Map<string, { path: string; error?: string }>();
     private review?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; attributes: ReturnType<typeof ingestAttributes>; thumbnailDigest?: string; proxy?: ReplacementCapture }[] };
+    private pulledIdentities = new Map<string, string>();
+    private metadataIdentities = new Map<string, string>();
+    private records = new Map<string, ProcessingRecord>();
+    readonly processing: ProcessingStore;
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
     private reencodeReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { shot: VideoShot; sourceIdentity: string }[] };
@@ -64,8 +69,22 @@ export class LibraryCatalogue {
         private inspect: () => Promise<LibraryLocation>, private queue: IngestQueue, private file?: string,
         private thumbnails?: string, private assertWritable?: () => Promise<void>,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
-        private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue) {
-        if (proxies) proxies.onReplacementChanged = () => this.changed();
+        private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue, private workerEnabled = async () => false) {
+        this.processing = new ProcessingStore(inspect);
+        if (proxies) {
+            proxies.onReplacementChanged = () => this.changed();
+            proxies.onProcessed = (location, id, published) => this.serialize(async () => {
+                if (this.state.path !== location.path) return;
+                await this.processing.validate(location);
+                const record = await readProcessing(location, id);
+                if (record) this.records.set(id, record);
+                if (published) {
+                    const entry = this.state.entries.find(item => item.metadata.id === id);
+                    if (entry) entry.proxy = true;
+                }
+                this.changed();
+            });
+        }
     }
 
     changed() { this.revision++; this.onChange?.(); }
@@ -137,6 +156,7 @@ export class LibraryCatalogue {
         const revision = this.revision;
         const commitRevisions = this.commitRevisions;
         const drafts = await this.scanner.organization.draftsFor(entries.map(entry => entry.metadata.fingerprint));
+        const currentProxy = this.proxies?.status().current;
         const shots: VideoShot[] = entries.map(entry => {
             const m = entry.metadata;
             const draft = drafts[organizationKey(m.fingerprint)];
@@ -145,12 +165,22 @@ export class LibraryCatalogue {
             const baselineDigest = entry.thumbnailDigest ?? (receiptMatchesLibrary(draft?.ingestion, path) ? draft?.ingestion?.thumbnailDigest : undefined);
             const pendingThumbnail = thumbnailDraftChanged(draft?.thumbnailDraft?.digest, entry.thumbnail, baselineDigest);
             const pendingProxy = this.stagedLibrary?.path === path && this.staged.has(m.id);
-            const encoding = this.scanner.workKind(m.id) === 'proxy';
-            const current = encoding ? this.proxies?.status().current : undefined;
+            const workKind = this.scanner.workKind(m.id);
+            const replacement = workKind === 'proxy';
+            const current = currentProxy?.id === m.id ? currentProxy : undefined;
             const changed = attributesChanged(organization, m) || pendingThumbnail || pendingProxy;
             const verification = this.verified.get(m.id);
             const checked = verification?.path === path;
-            const thumbnailReady = entry.thumbnail || !!draft?.thumbnailDraft;
+            const record = this.records.get(m.id);
+            const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
+            const processing = !!current || (record?.claim?.until ?? 0) > Date.now();
+            let readiness: MediaReadiness;
+            if (problem) readiness = { state: 'unavailable', detail: problem };
+            else if (!checked) readiness = { state: 'none' };
+            else if (entry.proxy) readiness = { state: 'filled' };
+            else if (processing) readiness = { state: 'claimed' };
+            else if (record?.error) readiness = { state: 'unavailable', detail: record.error };
+            else readiness = { state: record ? 'empty' : 'none' };
             return {
                 id: m.id, filePath: entry.source && path ? join(path, entry.source) : '', filename: m.originalFilename,
                 relativePath: entry.source ?? '', bytes: m.bytes, timestamp: m.recordedAt, dateSource: m.dateSource,
@@ -165,26 +195,23 @@ export class LibraryCatalogue {
                 thumbnailStatus: entry.thumbnail || draft?.thumbnailDraft ? 'ready' : 'failed', thumbnailDigest: draft?.thumbnailDraft?.digest ?? baselineDigest,
                 thumbnailRevision: draft?.thumbnailDraft?.revision ?? entry.thumbnailRevision ?? (Date.parse(this.state.refreshedAt ?? '') || 0),
                 editable: !lock, available: !!entry.source && !this.error, warnings: m.warnings,
-                ingestState: (encoding ? undefined : lock) ?? (changed ? 'changes-pending' : undefined),
-                workKind: this.scanner.workKind(m.id), transferPercent: this.scanner.transferPercent(m.id),
-                pendingProxy, proxyState: encoding ? current?.id === m.id ? 'encoding' : 'queued' : pendingProxy || entry.proxy ? 'ready' : 'missing',
-                proxyPercent: current?.id === m.id ? current.percent : undefined, proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
-                mediaReadiness: mediaReadiness({
-                    checked, committed: !changed && !!entry.source && entry.thumbnail && entry.proxy,
-                    source: !!entry.source, thumbnail: thumbnailReady, metadata: true, proxy: entry.proxy || pendingProxy,
-                    error: this.error ?? (checked ? verification?.error ?? (!entry.source ? 'Library source unavailable.' :
-                        !thumbnailReady ? 'Library thumbnail unavailable.' : !entry.proxy && !pendingProxy ? 'Library proxy unavailable.' : undefined) : undefined),
-                }),
+                ingestState: (replacement ? undefined : lock) ?? (changed ? 'changes-pending' : undefined),
+                workKind, transferPercent: this.scanner.transferPercent(m.id),
+                pendingProxy, proxyState: current || readiness.state === 'claimed' ? 'encoding' : replacement ? 'queued' : pendingProxy || entry.proxy ? 'ready' : 'missing',
+                proxyPercent: current?.percent ?? (readiness.state === 'claimed' ? record?.claim?.percent : undefined),
+                proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
+                mediaReadiness: readiness,
             };
         });
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
             refreshedAt: this.state.path === path ? this.state.refreshedAt : undefined, error: this.error, warnings: [...this.warnings] };
     }
-    refresh(): Promise<LibraryCollection> {
+    refresh(background = false): Promise<LibraryCollection> {
         if (this.refreshRun) return this.refreshRun;
         const { signal } = this.scanShutdown;
         if (signal.aborted) return this.snapshot();
-        this.refreshing = true; this.changed();
+        this.refreshing = !background;
+        if (!background) this.changed();
         const run = this.serialize(async () => {
             await this.load();
             try {
@@ -195,6 +222,9 @@ export class LibraryCatalogue {
                 const entries = new Map<string, CatalogueEntry>();
                 const verified = new Map<string, { path: string; error?: string }>();
                 const old = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
+                const metadataIdentities = new Map<string, string>();
+                const records = new Map<string, ProcessingRecord>();
+                const enabled = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
                 const warnings: string[] = [];
                 let next = 0;
                 // Small fixed pool: hundreds of JSON opens must not swamp an SMB share.
@@ -202,17 +232,37 @@ export class LibraryCatalogue {
                     while (!signal.aborted && next < ids.length) {
                         const id = ids[next++];
                         try {
-                            const { metadata } = await readLibraryMetadata(location, id);
+                            const previous = old.get(id);
+                            const identity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'metadata', 'json')));
+                            const cached = previous && identity && this.metadataIdentities.get(id) === identity;
+                            const { metadata, identity: verifiedIdentity } = cached ? { metadata: previous.metadata, identity }
+                                : await readLibraryMetadata(location, id);
+                            metadataIdentities.set(id, verifiedIdentity);
                             const names = listing.assets.get(id)!;
                             const sources = names.filter(name => parseLibraryAssetName(name)?.role === 'source');
+                            const thumbIdentity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'thumb', 'jpg')));
+                            const sameThumb = !!thumbIdentity && previous?.thumbnailIdentity === thumbIdentity;
                             entries.set(id, { metadata, source: sources.length === 1 && listing.regularAssets.has(sources[0]) ? sources[0] : null,
-                                thumbnail: listing.regularAssets.has(libraryAssetName(id, 'thumb', 'jpg')), proxy: listing.proxies.has(id), thumbnailRevision: Date.now(),
-                                thumbnailDigest: old.get(id)?.thumbnailDigest });
+                                thumbnail: listing.regularAssets.has(libraryAssetName(id, 'thumb', 'jpg')), proxy: listing.proxies.has(id), thumbnailRevision: sameThumb ? previous.thumbnailRevision : Date.now(),
+                                thumbnailIdentity: thumbIdentity ?? undefined, thumbnailDigest: sameThumb ? previous.thumbnailDigest : undefined });
+                            const proxyName = libraryAssetName(id, 'proxy', 'mov');
+                            if (names.includes(proxyName)) {
+                                const proxy = await libraryFileIdentity(join(location.path, proxyName));
+                                if (!proxy || !Number(proxy.split(':')[2])) throw new Error('Library proxy is empty or unavailable.');
+                            } else {
+                                let record = await readProcessing(location, id);
+                                if (enabled && sources.length === 1 && thumbIdentity && (!record || record.error || record.claim && record.claim.until <= Date.now())) {
+                                    signal.throwIfAborted();
+                                    await this.processing.change(location, id, 'queue', randomUUID());
+                                    record = await readProcessing(location, id);
+                                }
+                                if (record) records.set(id, record);
+                            }
                             verified.set(id, { path: location.path });
                         } catch (error) {
                             if (old.has(id)) entries.set(id, old.get(id)!);
                             verified.set(id, { path: location.path, error: error instanceof Error ? error.message : String(error) });
-                            if (warnings.length < 100) warnings.push(`${id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
+                            if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
                         }
                     }
                 }));
@@ -220,14 +270,40 @@ export class LibraryCatalogue {
                 await this.validateLocation(location, signal);
                 signal.throwIfAborted();
                 const state = { path: location.path, refreshedAt: new Date().toISOString(), entries: [...entries.values()].sort((a,b) => a.metadata.id.localeCompare(b.metadata.id)) };
-                const unlocked = state.entries.filter(entry => !this.scanner.commitLock(entry.metadata.id)).map(entry => entry.metadata);
-                await this.scanner.organization.syncLibrary(unlocked, () => unlocked.every(entry => !this.scanner.commitLock(entry.id)), location.path);
-                await this.save(state);
+                const canPull = (id: string) => !this.scanner.commitLock(id) || this.scanner.workKind(id) === 'sync';
+                // An idle poll should not rewrite the whole catalogue and every
+                // draft. Periodically touch clean records for normal cache retention.
+                const renew = !background || this.state.path !== location.path || !this.state.refreshedAt ||
+                    Date.now() - Date.parse(this.state.refreshedAt) >= 24 * 60 * 60_000;
+                const pulled = new Map<string, string>();
+                const changes = state.entries.flatMap(({ metadata }) => {
+                    const identity = metadataIdentities.get(metadata.id);
+                    if (!identity || !canPull(metadata.id)) return [];
+                    pulled.set(metadata.id, identity);
+                    return renew || this.pulledIdentities.get(metadata.id) !== identity ? [metadata] : [];
+                });
+                if (changes.length) {
+                    await this.scanner.organization.syncLibrary(changes, () => changes.every(entry => canPull(entry.id)), location.path);
+                    await this.scanner.reloadOrganizations();
+                }
+                this.pulledIdentities = pulled;
+                if (renew || JSON.stringify(state.entries) !== JSON.stringify(this.state.entries)) await this.save(state);
                 this.staged = staged; this.stagedLibrary = location;
-                this.verified = verified;
+                this.metadataIdentities = metadataIdentities; this.records = records; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
-                await this.scanner.reloadOrganizations();
-            } catch (error) { if (!signal.aborted) this.error = error instanceof Error ? error.message : String(error); }
+                if (this.proxies) {
+                    const shots = enabled ? (await this.snapshot()).shots : [];
+                    this.proxies.setLibraryJobs(shots.filter(s => s.mediaReadiness?.state === 'empty').map(shot => ({
+                        shot, location, store: this.processing,
+                        priority: Object.values(records.get(shot.id)?.requests ?? {}).some(until => until > Date.now())
+                    })), { cancelActive: !enabled });
+                }
+            } catch (error) {
+                if (!signal.aborted) this.error = error instanceof Error ? error.message : String(error);
+                // A failed scan cannot schedule new work. The current Worker
+                // checks its own Library and claim before renewal and publication.
+                this.proxies?.setLibraryJobs([]);
+            }
             finally { this.refreshing = false; this.changed(); }
             return this.snapshot();
         });
@@ -241,7 +317,7 @@ export class LibraryCatalogue {
     }
 
     async previewReencode(ids: string[]) {
-        if (!this.proxies || !ids.length || new Set(ids).size !== ids.length) throw new Error('Select Library clips to re-encode.');
+        if (!this.proxies || !ids.length || new Set(ids).size !== ids.length) throw new Error('Select Library shots to re-encode.');
         const generation = this.queue.workRevision;
         const collection = await this.refresh();
         if (collection.error) throw new Error(collection.error);
@@ -253,9 +329,9 @@ export class LibraryCatalogue {
         const entries = [];
         for (const id of ids) {
             const shot = selected.get(id);
-            if (!shot?.available || !shot.editable || !shot.relativePath || shot.filePath !== join(location.path, shot.relativePath) || shot.pendingProxy) throw new Error('Select available Library clips without a queued or staged proxy replacement.');
+            if (!shot?.available || !shot.editable || !shot.relativePath || shot.filePath !== join(location.path, shot.relativePath) || shot.pendingProxy) throw new Error('Select available Library shots without a queued or staged proxy replacement.');
             const sourceIdentity = await regularIdentity(shot.filePath);
-            if (!sourceIdentity || await readExportOwner(shot.filePath) !== id) throw new Error('The Library source does not match the selected clip.');
+            if (!sourceIdentity || await readExportOwner(shot.filePath) !== id) throw new Error('The Library source does not match the selected shot.');
             entries.push({ shot, sourceIdentity });
         }
         await this.validateLocation(location);
@@ -323,13 +399,13 @@ export class LibraryCatalogue {
             await this.load();
             if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid Delete selection.');
             const entries = this.selected(ids);
-            if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these clips before deleting them.');
+            if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these shots before deleting them.');
             const generation = this.queue.workRevision;
             const location = await this.inspect();
-            if (this.state.path !== location.path) throw new Error('Library changed. Refresh before deleting clips.');
+            if (this.state.path !== location.path) throw new Error('Library changed. Refresh before deleting shots.');
             const assets = await listDeleteAssets(location, ids);
             await this.validateLocation(location);
-            if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Clips changed. Review Delete again.');
+            if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Delete again.');
             this.deleteReview = { token: randomUUID(), location, generation, created: Date.now(),
                 entries: entries.map(entry => ({ metadata: entry.metadata, assets: assets.get(entry.metadata.id)! })) };
             return { token: this.deleteReview.token, clips: entries.map(({ metadata }) => ({ id: metadata.id, filename: metadata.originalFilename })) };
@@ -343,7 +419,7 @@ export class LibraryCatalogue {
             if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 || review.generation !== this.queue.workRevision) throw new Error('Review Delete again.');
             if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !review.entries.some(entry => entry.metadata.id === id))) throw new Error('Invalid reviewed Delete selection.');
             const entries = review.entries.filter(entry => ids.includes(entry.metadata.id));
-            if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these clips before deleting them.');
+            if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these shots before deleting them.');
             this.scanner.lockLibraryCommit(ids);
             try {
                 await this.validateLocation(review.location);
@@ -432,10 +508,10 @@ export class LibraryCatalogue {
             const checkedPath = async (asset: OrphanAsset) => {
                 const path = join(location.path, asset.name);
                 if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
-                if (await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The clip now has Library metadata. Review orphaned files again.');
+                if (await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
                 return path;
             };
-            if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected clips to finish, then review orphaned files again.' };
+            if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
             this.scanner.lockLibraryCommit(fingerprints);
             try {
                 // Verify the entire selection before deleting any files.
@@ -471,7 +547,7 @@ export class LibraryCatalogue {
             await this.load();
             if (await this.configured() !== location.path) return;
             const entries = this.state.path === location.path ? this.state.entries.filter(entry => entry.metadata.id !== metadata.id) : [];
-            entries.push({ metadata, source: names[0], thumbnail: true, proxy: names.length > 3, thumbnailRevision: Date.now() });
+            entries.push({ metadata, source: names[0], thumbnail: true, proxy: !!await libraryFileIdentity(join(location.path, libraryAssetName(metadata.id, 'proxy', 'mov'))), thumbnailRevision: Date.now() });
             await this.save({ path: location.path, refreshedAt: new Date().toISOString(), entries }, metadata.id);
             this.verified.set(metadata.id, { path: location.path });
         });
@@ -487,7 +563,7 @@ export class LibraryCatalogue {
     }
     private selected(ids: string[]) {
         const entries = ids.map(id => this.state.entries.find(entry => entry.metadata.id === id));
-        if (!ids.length || entries.some(entry => !entry)) throw new Error('Refresh the Library before editing these clips.');
+        if (!ids.length || entries.some(entry => !entry)) throw new Error('Refresh the Library before editing these shots.');
         return entries as CatalogueEntry[];
     }
     async setThumbnail(id: string, dataUrl: string) {
@@ -496,7 +572,7 @@ export class LibraryCatalogue {
         if (bytes.length > 2 * 1024 * 1024 || !isJpeg(bytes)) throw new Error('Invalid thumbnail.');
         return this.serialize(async () => {
             const { entry, location } = await this.entry(id);
-            if (!this.scanner.canEditLibrary([id])) throw new Error('Selected clip is locked.');
+            if (!this.scanner.canEditLibrary([id])) throw new Error('Selected shot is locked.');
             const original = await readLibraryAsset(location, id, 'thumb', 'jpg', 2 * 1024 * 1024);
             const baseline = createHash('sha256').update(original.bytes).digest('hex');
             const digest = createHash('sha256').update(bytes).digest('hex');
@@ -516,7 +592,7 @@ export class LibraryCatalogue {
     }
     async revert(ids: string[]) {
         await this.load();
-        if (!this.scanner.canEditLibrary(ids)) throw new Error('Selected clips are locked.');
+        if (!this.scanner.canEditLibrary(ids)) throw new Error('Selected shots are locked.');
         const entries = this.selected(ids);
         const before = await this.scanner.organization.draftsFor(entries.map(entry => entry.metadata.fingerprint));
         const expected = Object.fromEntries(Object.entries(before).filter(([, record]) => record).map(([key, record]) => [key, record!.data]));
@@ -576,7 +652,7 @@ export class LibraryCatalogue {
         if (collection.libraryPath !== location.path) throw new Error('The Library changed. Review Commit again.');
         const selected = new Set(ids);
         const shots = collection.shots.filter(shot => selected.has(shot.id) && shot.editable && shot.ingestState === 'changes-pending');
-        if (!shots.length) throw new Error('No clips need committing.');
+        if (!shots.length) throw new Error('No shots need committing.');
         const token = randomUUID();
         if (generation !== this.queue.workRevision) throw new Error('Work was stopped. Commit again when ready.');
         const entries = await Promise.all(shots.map(async shot => ({ id: shot.id, attributes: ingestAttributes(shot.organization!),
@@ -587,7 +663,7 @@ export class LibraryCatalogue {
                 mode: 'replace', proxyReady: !!entries[index].proxy, files: [
                     ...(entries[index].proxy ? [{ from: 'Replace proxy', to: join(location.path, libraryAssetName(shot.id, 'proxy', 'mov')) }] : []),
                     ...(shot.hasCustomThumbnail ? [{ from: 'Updated thumbnail', to: join(location.path, libraryAssetName(shot.id, 'thumb', 'jpg')) }] : []),
-                    { from: 'Clip metadata', to: join(location.path, libraryAssetName(shot.id, 'metadata', 'json')) }] })) };
+                    { from: 'Shot metadata', to: join(location.path, libraryAssetName(shot.id, 'metadata', 'json')) }] })) };
     }
     async submit(token: string, ids: string[]) {
         const review = this.review;
@@ -652,7 +728,8 @@ export class LibraryCatalogue {
         const { id, attributes } = capture;
         signal.throwIfAborted(); await this.validateLocation(location, signal, configuredWait);
         const { metadata, identity } = await readLibraryMetadata(location, id);
-        if (attempt.metadataIdentity && identity !== attempt.metadataIdentity) throw new Error('Library metadata changed during Commit. Review again.');
+        const metadataOnly = !capture.proxy && !capture.thumbnail;
+        if (!metadataOnly && attempt.metadataIdentity && identity !== attempt.metadataIdentity) throw new Error('Library metadata changed during Commit. Review again.');
         attempt.metadataIdentity = identity;
         const thumbnail = capture.thumbnail ?? (await readLibraryAsset(location, id, 'thumb', 'jpg', 2 * 1024 * 1024)).bytes;
         const digest = createHash('sha256').update(thumbnail).digest('hex');
@@ -680,7 +757,14 @@ export class LibraryCatalogue {
             signal.throwIfAborted();
             await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', { flag: 'wx', flush: true });
             await this.validateLocation(location, signal, configuredWait); signal.throwIfAborted();
-            if (await libraryFileIdentity(path) !== identity) throw new Error('Library metadata changed during Commit. Commit again.');
+            if (await libraryFileIdentity(path) !== identity) {
+                if (!metadataOnly) throw new Error('Library metadata changed during Commit. Commit again.');
+                // Concurrent descriptive edits use the last Commit. Re-read the
+                // same clip to retain other tools' fields and verify its identity.
+                const latest = await readLibraryMetadata(location, id);
+                if (JSON.stringify({ ...latest.metadata, ...attributes }) !== JSON.stringify(updated))
+                    throw new Error('Library source metadata changed during Commit. Review again.');
+            }
             if (capture.proxy) {
                 attempt.publishedProxy = await this.publishReplacement(id, capture.proxy, location, signal, progress);
                 // Once the replacement is published, finish metadata and receipt even if Stop races it.

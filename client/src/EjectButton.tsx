@@ -15,7 +15,7 @@ export function StopIcon({ className = "size-4" }: { className?: string }) {
 }
 
 export function EjectButton({ count, disabled, onClick }: { count: number; disabled: boolean; onClick: () => void }) {
-    return <button type="button" aria-label={`Eject selected ${count === 1 ? "clip" : "clips"}`}
+    return <button type="button" aria-label={`Eject selected ${count === 1 ? "shot" : "shots"}`}
         title="Eject from workspace" disabled={!count || disabled} onClick={onClick} className={inspectorDangerButton}>
         <EjectIcon className="size-3.5" />
     </button>;
@@ -24,7 +24,7 @@ export function EjectButton({ count, disabled, onClick }: { count: number; disab
 export function StopClipButton({ count, busy, kind, onClick }: {
     count: number; busy: boolean; kind: StoppableTransfer; onClick: () => void;
 }) {
-    return <button type="button" aria-label={`Stop selected ${count === 1 ? "clip" : "clips"}`}
+    return <button type="button" aria-label={`Stop selected ${count === 1 ? "shot" : "shots"}`}
         title={kind === 'sync' ? 'Stop selected Exports' : 'Stop selected Commits'} disabled={!count || busy} onClick={onClick} className={inspectorButton}>
         <StopIcon className="size-3.5" />
     </button>;
