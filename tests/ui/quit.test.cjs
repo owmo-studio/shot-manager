@@ -25,9 +25,12 @@ if (!process.versions.electron) {
     const discardMode = process.env.SHOT_MANAGER_QUIT_TEST_MODE === 'discard-failed-save';
     let allowWrites = !failureMode, prompts = 0, windowAliveAtBackendExit = false;
     const profile = join(root, 'profile'); fs.mkdirSync(profile);
+    const startHidden = mode === 'slow-refresh';
+    if (startHidden) fs.writeFileSync(join(profile, 'configuration.json'), JSON.stringify({version:1, libraryPath:null, startHidden:true}));
+    let trayMenu;
     app.setPath('userData', profile);
     let window, backend, backendURL, token, accepted = 0, textRequests = 0, requested = false, observedQuit = false;
-    const timer = setTimeout(() => { console.error('Command+Q did not finish gracefully'); backend?.kill(); app.exit(1); }, 15000);
+    const timer = setTimeout(() => { console.error('Explicit quit did not finish gracefully'); backend?.kill(); app.exit(1); }, 15000);
     let activeReads = 0, shutdownRequested = false, lateFetches = 0, failedFetches = 0;
     let refreshSignal;
     let vocabularyHandler, vocabularyArgs;
@@ -61,7 +64,17 @@ if (!process.versions.electron) {
             return {response:discardMode ? 2 : 0};
         } },
         BrowserWindow: class extends electron.BrowserWindow {
-            constructor(options) { super({ ...options, show: false }); window = this; }
+            constructor(options) { super(options); window = this; }
+        },
+        Tray: class {
+            constructor(image) {
+                assert.equal(image.isTemplateImage(), true, 'The Film icon follows the menu bar appearance');
+                assert.deepEqual(image.getSize(), {width:18, height:18});
+                const tray = new electron.Tray(image);
+                const setContextMenu = tray.setContextMenu.bind(tray);
+                tray.setContextMenu = menu => { trayMenu = menu; setContextMenu(menu); };
+                return tray;
+            }
         },
         utilityProcess: { ...electron.utilityProcess, fork(path, args, options) {
             token = options.env.SHOT_MANAGER_TOKEN;
@@ -129,7 +142,33 @@ if (!process.versions.electron) {
         try {
             const wait = async condition => { for (let i = 0; i < 150; i++) { if (await condition()) return; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error('Quit fixture did not settle'); };
             await wait(() => backendURL && window && !window.webContents.isLoading());
-            assert.equal(Menu.getApplicationMenu().getMenuItemById('quit-shot-manager').accelerator, 'CommandOrControl+Q');
+            const applicationMenu = Menu.getApplicationMenu();
+            const quitItem = applicationMenu.getMenuItemById('quit-shot-manager');
+            const hideItem = applicationMenu.getMenuItemById('hide-shot-manager-window');
+            assert.ok(!quitItem.accelerator && !quitItem.role);
+            assert.equal(hideItem.accelerator, 'Command+Q');
+            const trayAction = label => {
+                const item = trayMenu.items.find(item => item.label === label);
+                assert.ok(item, 'Missing menu bar action: ' + label);
+                item.click(item);
+            };
+            assert.equal(window.isVisible(), !startHidden, 'Startup preference controls initial visibility');
+            if (startHidden) trayAction('Show Shot Manager');
+            await wait(() => window.isVisible());
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide Shot Manager', 'Exit']);
+            if (closeButton) window.close();
+            else if (mode === 'normal') {
+                window.focus();
+                window.webContents.focus();
+                window.webContents.sendInputEvent({type:'keyDown',keyCode:'Q',modifiers:['meta']});
+                window.webContents.sendInputEvent({type:'keyUp',keyCode:'Q',modifiers:['meta']});
+            } else trayAction('Hide Shot Manager');
+            await wait(() => !window.isVisible());
+            assert.ok(!observedQuit && !window.isDestroyed() && !shutdownRequested);
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Shot Manager', 'Exit']);
+            assert.equal((await window.webContents.executeJavaScript('window.desktop.getBackendStatus()')).state, 'connected');
+            trayAction('Show Shot Manager');
+            await wait(() => window.isVisible());
             const ipcError = await window.webContents.executeJavaScript(`window.desktop.getShotDetails('0'.repeat(64)).then(()=>null,error=>({message:error.message,code:error.code,status:error.status,outcome:error.outcome}))`);
             assert.equal(ipcError.status,404,'HTTP status survives the real preload boundary');
             assert.equal(ipcError.outcome,'failed');
@@ -160,13 +199,10 @@ if (!process.versions.electron) {
             await window.webContents.executeJavaScript(`setInterval(()=>window.desktop.getTagVocabulary().catch(()=>{}),10);void 0`);
             await wait(()=>activeReads>0);
             const requestExit = () => {
-                if (closeButton) window.close();
-                else {
-                    window.webContents.focus();
-                    const modifiers = [mode === 'slow-refresh' ? 'control' : 'meta'];
-                    window.webContents.sendInputEvent({type:'keyDown',keyCode:'Q',modifiers});
-                    if (!window.isDestroyed()) window.webContents.sendInputEvent({type:'keyUp',keyCode:'Q',modifiers});
-                }
+                if (closeButton) {
+                    window.close();
+                    trayAction('Exit');
+                } else quitItem.click(quitItem);
             };
             requested = true;
             requestExit();

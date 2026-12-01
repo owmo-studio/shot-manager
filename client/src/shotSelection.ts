@@ -70,7 +70,6 @@ function reducer(state: SelectionState, action: Action): SelectionState {
     }
 }
 
-// Editing selection is transient; skip intent comes from the saved clip draft.
 export function useShotSelection(shots: VideoShot[], visibleShots: VideoShot[]) {
     const [state, dispatch] = useReducer(reducer, { editingIds: [], anchorId: null, activeId: null });
     const existingKey = JSON.stringify(shots.map((shot) => shot.id));

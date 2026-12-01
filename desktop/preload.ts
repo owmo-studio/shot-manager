@@ -7,10 +7,19 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<IPCResult<T>> {
 }
 
 const desktop: DesktopBridge = {
+  clearDiagnostics: () => invoke('diagnostics:clear'),
+  openDiagnostics: () => invoke('diagnostics:open'),
+  getDiagnostics: () => invoke('diagnostics:list'),
+  onDiagnosticsChanged: listener => {
+    const handler = () => listener()
+    ipcRenderer.on('diagnostics:changed', handler)
+    return () => ipcRenderer.removeListener('diagnostics:changed', handler)
+  },
   getLibrary: () => invoke('library:list'),
   chooseSyncDestination: () => invoke('sync:choose-destination'),
   reviewLibrarySync: (ids, destinationToken) => invoke('sync:review', ids, destinationToken),
   startLibrarySync: (token, ids) => invoke('sync:start', token, ids),
+  resumeLibraryPolling: () => invoke('configuration:resume-library'),
   refreshCatalogue: () => invoke('library:refresh'),
   onLibraryChanged: listener => {
     const handler = (_event: Electron.IpcRendererEvent, change: Parameters<typeof listener>[0]) => listener(change)
@@ -82,7 +91,7 @@ const desktop: DesktopBridge = {
   chooseClips: () => invoke('workspace:choose'),
   addDroppedClips: (file) => invoke('workspace:drop', webUtils.getPathForFile(file)),
   getShots: () => invoke('shots:list'),
-  cancelClips: (shotIds, kind) => invoke('workspace:cancel', shotIds, kind),
+  cancelClips: (shotIds, kind, libraryCommitIds) => invoke('workspace:cancel', shotIds, kind, libraryCommitIds),
   ejectClips: shotIds => invoke('workspace:eject', shotIds),
   onShotsChanged: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, collection: Parameters<typeof listener>[0]) => listener(collection)

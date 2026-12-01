@@ -21,7 +21,7 @@ After cloning the repository, run `npm ci` to install its dependencies.
 
 ## Install
 
-Move `Shot Manager.app` from `release/mac-arm64/` (Apple Silicon) or `release/mac/` (Intel) into Applications.
+Open the DMG in `release/` and drag Shot Manager onto the Applications shortcut.
 
 ## Usage
 
@@ -29,7 +29,7 @@ Move `Shot Manager.app` from `release/mac-arm64/` (Apple Silicon) or `release/ma
 
 1. In **Configuration**, choose a Library folder on a local drive or mounted NAS and click **Save**.
 2. In **Import**, drop video files or folders and add any metadata you want. Shot Manager inspects the originals and prepares thumbnails.
-3. Select shots and click **Commit**. With no selection, Commit reviews all eligible shots in the current view. **Skip** excludes a shot.
+3. Select shots and click **Commit**. With no selection, Commit reviews all eligible shots in the current view. Eject a shot to remove it from Import.
 
 Commit copies the full-resolution video as-is and leaves the original in place. Each shot gets a sampled SHA-256 fingerprint (`<id>`) that identifies its files in the Library folder.
 
@@ -42,9 +42,15 @@ Commit copies the full-resolution video as-is and leaves the original in place. 
 
 Shot Manager writes the JSON after the source and thumbnail transfers succeed. After the receipt is saved, the shot leaves Import and appears in Library. You can then eject the source, even with every worker offline.
 
+### Menu bar
+
+Close the main window or press **Command–Q** to hide it. Processing, Commits, and Exports continue in the background. Use the Shot Manager menu bar icon to show or hide the window. To quit, choose **Exit** from the icon or **Quit Shot Manager** from the application menu. Enable **Start with main window hidden** in Configuration to open directly in the menu bar on future launches.
+
 ### Worker Mode
 
-Enable **Worker Mode** in Configuration on each Mac you want to encode proxies. Leave Shot Manager running on the worker with the same Library selected. Each instance checks the Library every ten seconds. A worker picks up missing proxies, including footage committed while it was offline. A shared claim expires after 90 seconds without renewal, allowing another worker to take over.
+Enable **Worker Mode** using the switch beside Processing on each Mac you want to encode proxies. Leave Shot Manager running on the worker with the same Library selected. Each instance checks the Library every ten seconds. A worker picks up missing proxies, including footage committed while it was offline. A shared claim expires after 90 seconds without renewal, allowing another worker to take over.
+
+Turn Worker Mode off to stop this Mac’s encode and release its claim. Remote progress has a striped fill. Open **Session diagnostics** beside the application status to inspect, copy, or clear errors from this launch.
 
 Library cards show no icon before processing is queued, an empty ring while waiting, a spinning ring while claimed, and a filled ring when the proxy is published. Hover over a red exclamation for the error. Processing resumes on a subsequent scan when the problem clears. You can edit metadata during processing.
 
@@ -64,7 +70,7 @@ Optional Sony S-Log3 and Apple Log viewing LUTs apply to previews and thumbnails
 
 ### Export
 
-Export copies selected Library shots to your destination folder. A yellow review row indicates a pending proxy. Ready shots go first, and waiting shots receive processing priority. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
+Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row indicates a pending proxy. Ready shots go first, and waiting shots receive processing priority. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
 
 When importing `_metadata.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 

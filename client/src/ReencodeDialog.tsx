@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../shared/errors';
-import { ClipReviewRow } from './ClipReviewRow';
+import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { ModalDialog } from './ModalDialog';
 import { primaryButton, secondaryButton } from './buttonStyles';
 
@@ -27,13 +27,13 @@ export function ReencodeDialog({ ids, onClose }: { ids: string[]; onClose: () =>
     return <ModalDialog titleId="reencode-title" title="Ready to Re-Encode Proxies?" busy={busy} onCancel={onClose}>
         {review && <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>}
         <p className="mt-2 text-sm text-zinc-500">Encode from the Library originals into the local cache. Commit the finished proxies to replace the Library copies.</p>
-        {review && <div aria-label="Shots to re-encode" className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
+        {review && <ShotList label="Shots to re-encode">
             {review.clips.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} included={!excluded.includes(clip.id)}
                 busy={busy} onToggle={() => setExcluded(current => current.includes(clip.id)
                     ? current.filter(id => id !== clip.id) : [...current, clip.id])}>
-                <p className="min-w-0 break-all py-1 text-sm">{clip.filename}</p>
+                <ShotName name={clip.filename} />
             </ClipReviewRow>)}
-        </div>}
+        </ShotList>}
         {!review && !error && <p className="mt-3 text-sm">Checking selected shots…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
         <div className="mt-5 flex justify-end gap-3">

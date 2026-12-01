@@ -1,3 +1,4 @@
+import type { IngestStatus } from '../../shared/ingestion';
 import { useClipView } from "./ClipViewContext";
 import type { MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -19,11 +20,12 @@ const qualityIndicators = {
 };
 
 function ShotCard({
-    shot,
+    shot, failure,
     selected,
     onSelect,
 }: {
     shot: VideoShot;
+    failure?: string;
     selected: boolean;
     onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -31,7 +33,6 @@ function ShotCard({
     const [thumbnail, setThumbnail] = useState<{ url: string; revision?: number } | null>(null);
     const [failedImage, setFailedImage] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
-    const skipped = !!shot.organization?.skipped;
     const quality = shot.organization?.rating ? qualityIndicators[shot.organization.rating] : null;
     const unavailable = !shot.available;
     const inactive = !unavailable && !shot.editable;
@@ -39,14 +40,12 @@ function ShotCard({
         ? `${selected ? "ring-red-400" : "ring-red-500/30"} bg-red-500/8 group-hover/shot:bg-red-500/15 group-hover/shot:ring-red-400/60`
         : inactive
           ? `cursor-default ${selected ? "ring-zinc-300" : "ring-transparent"}`
-          : skipped
-            ? `${selected ? "ring-zinc-300 group-hover/shot:ring-zinc-200" : "ring-transparent group-hover/shot:ring-zinc-400/35"} bg-black/40 group-hover/shot:bg-black/50`
-            : selected
+          : selected
               ? "bg-blue-400/5 ring-blue-400/80 group-hover/shot:bg-blue-400/15 group-hover/shot:ring-blue-300"
               : "ring-transparent group-hover/shot:bg-white/10 group-hover/shot:ring-white/25";
     const discovering = !shot.hasThumbnail && !shot.editable && !shot.ingestState && shot.thumbnailStatus !== "failed";
     const statusCardStyle =
-        unavailable || skipped
+        unavailable
             ? ""
             : shot.ingestState === "processing"
               ? "ingest-card-busy ingest-card-active"
@@ -144,13 +143,12 @@ function ShotCard({
                 type="button"
                 onClick={onSelect}
                 aria-label={`Inspect ${shot.filename}`}
-                aria-description={`${skipped ? "Skipped. " : ""}${activity}. ${readinessLabel}`}
+                aria-description={`${activity}. ${readinessLabel}`}
                 aria-pressed={selected}
                 aria-controls="clip-inspector"
                 data-editable={shot.editable}
-                data-skipped={skipped}
                 data-shot-status={shot.ingestState ?? (discovering ? "discover" : "editable")}
-                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 ${skipped ? "focus-visible:outline-zinc-300" : "focus-visible:outline-blue-400"} disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${discovering ? "opacity-50" : ""}`}
+                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${discovering ? "opacity-50" : ""}`}
                 title={[
                     shot.filePath ?? shot.relativePath,
                     activity,
@@ -164,8 +162,9 @@ function ShotCard({
             >
                 <span
                     data-shot-thumbnail
-                    className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5" : skipped ? "ring-white/5 bg-black" : "ring-white/8 bg-white/4"}`}
+                    className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
+                    {failure && <span role="img" aria-label={failure} title={failure} className="absolute right-1.5 top-1.5 z-20 grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
                     {mode === "library" && readiness.state !== "none" && <span
                         data-media-readiness={readiness.state}
                         data-proxy-state={shot.proxyState}
@@ -183,9 +182,9 @@ function ShotCard({
                     )}
                     <span
                         data-shot-preview
-                        data-shot-working={!skipped && (working || proxyEncoding) ? "true" : undefined}
+                        data-shot-working={(working || proxyEncoding) ? "true" : undefined}
                         aria-hidden="true"
-                        className={`absolute inset-0 ${skipped ? "opacity-15" : ""}`}
+                        className="absolute inset-0"
                     >
                         {thumbnail && !failedImage ? (
                             <img
@@ -220,6 +219,7 @@ function ShotCard({
                     })}
                     {(transferring || proxyEncoding) && (
                         <progress
+                            data-remote={proxyEncoding && !transferring && shot.remoteProxy || undefined}
                             data-shot-progress
                             data-work-type={transferring ? shot.workKind === 'sync' ? "export" : "commit" : "proxy"}
                             aria-label={progressLabel ?? "Transfer progress"}
@@ -233,7 +233,7 @@ function ShotCard({
                 <span className="mt-2 flex items-center justify-between gap-2">
                     <span
                         data-shot-filename
-                        className={`min-w-0 truncate text-[13px] ${skipped && !unavailable ? "text-zinc-500" : "text-zinc-200"}`}
+                        className="min-w-0 truncate text-[13px] text-zinc-200"
                     >
                         {shot.filename}
                     </span>
@@ -258,18 +258,19 @@ function ShotCard({
 }
 
 export function ShotGrid({
-    collection,
+    collection, failures = [],
     newestFirst,
     selectedShotIds,
     onSelect,
 }: {
-    collection: ShotCollection;
+    collection: ShotCollection; failures?: IngestStatus['errors'];
     newestFirst: boolean;
     selectedShotIds: string[];
     onSelect: (id: string, event: MouseEvent<HTMLButtonElement>) => void;
 }) {
     const groups = new Map<string, VideoShot[]>();
     const selectedIds = new Set(selectedShotIds);
+    const problems = new Map(failures.map(f => [f.id, `${f.kind === 'sync' ? 'Export' : f.kind === 'proxy' ? 'Processing' : 'Commit'} failed · ${f.message}`]));
     const sortedShots = orderedShots(collection.shots, newestFirst);
     for (const shot of sortedShots) {
         const day = shot.timestamp.slice(0, 10);
@@ -285,19 +286,6 @@ export function ShotGrid({
                 className="mb-4 rounded-lg bg-white/4 px-3 py-2 text-left text-xs text-zinc-400">
                 {activeScans.length > 1 ? `Scanning ${activeScans.length} folders…` : "Scanning…"} · {activeScans.reduce((total, scan) => total + scan.clipCount, 0)} shots found
             </div>}
-            {collection.scans
-                .filter((scan) => scan.error || scan.warnings.length)
-                .map((scan) => (
-                    <p
-                        key={scan.discoveryId}
-                        role="status"
-                        className={`mb-4 rounded-lg border p-3 text-xs ${scan.error ? "border-red-400/25 text-red-300" : "border-amber-400/20 text-amber-300"}`}
-                    >
-                        {scan.path ? `${scan.path}: ` : ""}
-                        {scan.error ??
-                            `${scan.warnings.length} scan issue(s). Some files or folders could not be read.`}
-                    </p>
-                ))}
             {!collection.shots.length && (
                 <p className="mt-20 text-center text-sm text-zinc-500">
                     {busy ? "Looking for videos…" : "No matching shots."}
@@ -317,7 +305,7 @@ export function ShotGrid({
                         {shots.map((shot) => (
                             <ShotCard
                                 key={shot.id}
-                                shot={shot}
+                                shot={shot} failure={problems.get(shot.id)}
                                 selected={selectedIds.has(shot.id)}
                                 onSelect={(event) => onSelect(shot.id, event)}
                             />

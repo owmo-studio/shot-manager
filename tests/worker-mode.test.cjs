@@ -42,7 +42,7 @@ async function until(read, label) {
                 assert.equal(response.statusCode, 200, response.body);
                 return response.json();
             };
-            return { request, setWorker };
+            return { request, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
         }
         const laptop = await peer('laptop');
         for (const color of ['blue','green','red']) await exec('ffmpeg',['-v','error','-f','lavfi','-i',

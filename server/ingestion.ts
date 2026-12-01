@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { ingestAttributes } from '../shared/ingestion';
 import type { IngestReview, IngestStatus } from '../shared/ingestion';
-import type { StoppableTransfer, WorkQueue } from '../shared/ingestion';
+import type { StopScope, WorkQueue } from '../shared/ingestion';
 import { ShotScanner } from './scanner';
 import { inspectLibrary, libraryAssetName, libraryFileIdentity, listLibrary, readLibraryMetadata, readLibraryRevertAssets } from './library';
 import type { LibraryListing, LibraryLocation } from './library';
@@ -485,6 +485,7 @@ export class IngestQueue {
                         this.scanner.setTransferProgress(shot.id, current.percent); this.publish(true);
                     });
                     else await this.execute(item!.entry, item!.location, clipSignal, item!.storageWaitSeconds);
+                    this.state.errors = this.state.errors.filter(failure => failure.id !== shot.id || failure.kind !== (kind === 'sync' ? 'sync' : 'commit'));
                     if (current) current.percent = 100;
                     if (stateKey) this.state.completed = (this.state.completed ?? 0) + 1;
                     this.publish();
@@ -564,11 +565,15 @@ export class IngestQueue {
         } finally { this.working = false; }
     }
 
-    async cancel(ids: string[], kind?: StoppableTransfer) {
+    async cancel(ids: string[], kind?: StopScope, libraryCommits = new Set<string>()) {
         if (this.closing) throw new Error('The app is closing.');
         // Import Commits have no explicit work kind; Library operations do.
-        const selected = ids.filter(id => this.queuedIds.includes(id) &&
-            (!kind || this.scanner.workKind(id) === (kind === 'commit' ? undefined : 'sync')));
+        const selected = ids.filter(id => {
+            if (!this.queuedIds.includes(id)) return false;
+            const work = this.scanner.workKind(id);
+            if (kind === 'library') return libraryCommits.has(id) ? work === 'commit' || work === 'metadata' : work === 'sync';
+            return !kind || work === (kind === 'commit' ? undefined : 'sync');
+        });
         const active = [...this.activeTransfers.values()].filter(transfer => selected.includes(transfer.id));
         selected.forEach(id => this.cancelledIds.add(id));
         this.pending = this.pending.filter(item => !selected.includes(item.entry.capture.shot.id));

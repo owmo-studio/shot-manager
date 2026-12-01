@@ -17,8 +17,7 @@ export interface PublishedStateEvidence {
 
 /**
  * Compare descriptive clip data using the persisted shape rather than the
- * mutable ShotOrganization object. Skip and selection state are deliberately
- * excluded by ingestAttributes().
+ * mutable ShotOrganization object. Only published attributes contribute.
  */
 export function attributesEqual(left: ClipAttributes | undefined, right: ClipAttributes | undefined): boolean {
     if (!left || !right) return left === right;

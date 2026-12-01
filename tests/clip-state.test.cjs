@@ -11,7 +11,7 @@ const { resolve } = require('node:path');
     const { attributesEqual, attributesChanged, thumbnailChanged, thumbnailDraftChanged, descriptiveStateChanged, publishedClipState } = loaded.exports;
     const base = { identity: 'STUDIO', project: 'Tour', scene: 'Intro', notes: 'Keep', tags: ['talk'], group: 'TH-01', camera: 'A', rating: 'usable' };
     assert.equal(attributesEqual(base, { ...base }), true);
-    assert.equal(attributesEqual(base, { ...base, skipped: true }), true, 'Skip is excluded from descriptive state');
+    assert.equal(attributesEqual(base, { ...base, skipped: true }), true, 'Legacy draft fields do not affect descriptive state');
     assert.equal(attributesChanged(base, { ...base, notes: 'Changed' }), true);
     assert.equal(attributesChanged(undefined, base), true, 'Missing baseline is a change');
     assert.equal(attributesChanged(undefined, undefined), false);

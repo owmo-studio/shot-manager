@@ -175,7 +175,7 @@ async function until(test, label) {
         await catalogue.update([id],{field:'notes',operation:'set',value:'Stale review'});
         review=await catalogue.preview([id]);await catalogue.update([id],{field:'notes',operation:'set',value:'Newer edit'});
         await assert.rejects(catalogue.submit(review.token,[id]),/changed/);
-        await assert.rejects(catalogue.update([id],{field:'skip',operation:'set',value:'true'}),/Import/);
+        await assert.rejects(catalogue.update([id],{field:'skip',operation:'set',value:'true'}),/Invalid organization change/);
         await assert.rejects(catalogue.details('../escape'),/Refresh/);
         review=await catalogue.preview([id]);await queue.stop();
         await assert.rejects(catalogue.submit(review.token,[id]),/stopped/,'Stop invalidates an open metadata review');

@@ -47,7 +47,6 @@ export function RevertOrganizationButton({ shots, onReverted }: {
                 Replace local attributes and thumbnails with Library values for {targets.length} {targets.length === 1 ? 'shot' : 'shots'}.
             </p>
             {mode === 'library' && <p className="mt-2 text-sm text-zinc-400">Any staged proxy replacements for these shots will be discarded.</p>}
-            {mode === "import" && <p className="mt-2 text-xs text-zinc-500">Skip is kept.</p>}
             {error && <p role="alert" className="mt-3 text-xs text-red-300">{error}</p>}
             <div className="mt-6 flex justify-end gap-3">
                 <button autoFocus type="button" disabled={busy} onClick={() => setTargets(null)} className={secondaryButton}>Cancel</button>

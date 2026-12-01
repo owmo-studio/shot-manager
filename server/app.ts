@@ -10,7 +10,7 @@ import { LibrarySync } from './sync';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify'
 import type { AppConfiguration, BackendHealth } from '../shared/desktop'
-import type { IngestStatus, WorkQueue, StoppableTransfer } from '../shared/ingestion';
+import type { IngestStatus, WorkQueue, StopScope } from '../shared/ingestion';
 import type { ShotChange, WorkspaceRestore } from '../shared/shots'
 import { WorkspaceManager } from './workspace'
 import { pruneThumbnailCache } from './thumbnails'
@@ -21,10 +21,12 @@ import { validateOptionRemovals, validateOrganizationAction } from '../shared/or
 import type { OrganizationAction, TagVocabulary } from '../shared/organization'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
 
-export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void) {
+export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string) => void) {
   const server = Fastify({ logger: true })
+  let deferLibrary = process.env.SHOT_MANAGER_DEFER_LIBRARY === '1'
   const configuration = async (): Promise<AppConfiguration> => {
     const saved = configurationFile ? await readConfiguration(configurationFile) : { version: 1 as const, libraryPath: null }
+    if (deferLibrary) saved.libraryPath = null
     return process.env.SHOT_MANAGER_CACHE_PARENT && process.env.SHOT_MANAGER_CACHE_MOUNT
       ? { ...saved, scratchPath: process.env.SHOT_MANAGER_CACHE_PARENT, scratchMount: process.env.SHOT_MANAGER_CACHE_MOUNT }
       : saved
@@ -49,7 +51,10 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     return location
   }
   const storageWait = async () => DEFAULT_STORAGE_WAIT_SECONDS
-  const storageRetry = (info: { attempt: number; elapsedMs: number; error: string; code?: string }) => server.log.warn({ ...info, operation: 'storage-check' }, 'Retrying temporary storage check')
+  const storageRetry = (info: { attempt: number; elapsedMs: number; error: string; code?: string }) => {
+    server.log.warn({ ...info, operation: 'storage-check' }, 'Retrying temporary storage check')
+    onDiagnostic?.('Storage check', info.error)
+  }
   const ingestion = new IngestQueue(workspace.scanner, async () => (await configuration()).libraryPath, inspectConfigured, rsyncFile, proxies, storageWait, storageRetry)
   const catalogue = new LibraryCatalogue(workspace.scanner, async () => (await configuration()).libraryPath, async () => {
     const path = (await configuration()).libraryPath
@@ -58,6 +63,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   }, ingestion, organizationFile ? join(dirname(organizationFile), 'catalogue.json') : undefined,
   organizationFile ? cacheFiles(dirname(organizationFile)).library.thumbnails : undefined, assertWritable,
   storageWait, storageRetry, proxies, async () => !!(await configuration()).workerMode)
+  catalogue.onDiagnostic = onDiagnostic
   let libraryRevision = 0
   const sync = new LibrarySync(catalogue, workspace.scanner, ingestion, async () => {
     const path = (await configuration()).libraryPath
@@ -91,11 +97,13 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { path: string } }>('/api/sync/destinations', { schema: { body: { type: 'object', required: ['path'], additionalProperties: false, properties: { path: { type: 'string', minLength: 1, maxLength: 4096 } } } } }, request => sync.choose(request.body.path))
   server.post<{ Body: { shotIds: string[]; destinationToken: string } }>('/api/sync/review', { schema: { body: { type: 'object', required: ['shotIds', 'destinationToken'], additionalProperties: false, properties: { shotIds: ids, destinationToken: { type: 'string', maxLength: 64 } } } } }, request => sync.preview(request.body.shotIds, request.body.destinationToken))
   server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
+  server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())
   server.post('/api/library/refresh', () => catalogue.refresh())
   let poll: ReturnType<typeof setInterval> | undefined
   const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
   server.addHook('onReady', async () => {
+    await proxies.setWorkerEnabled(!!(await configuration().catch(() => null))?.workerMode)
     const scan = () => void refresh().catch(error => server.log.warn(error))
     poll = setInterval(scan, 10_000); poll.unref(); scan()
   })
@@ -155,13 +163,15 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     try { return await ingestion.eject(request.body.shotIds) }
     catch (error) { throw Object.assign(error as Error, { statusCode: (error as { status?: number }).status ?? 409 }) }
   })
-  server.post<{ Body: { shotIds: string[]; kind?: StoppableTransfer } }>('/api/workspace/cancel', {
+  server.post<{ Body: { shotIds: string[]; kind?: StopScope; libraryCommitIds?: string[] } }>('/api/workspace/cancel', {
     schema: { body: { type: 'object', required: ['shotIds'], additionalProperties: false,
-      properties: { shotIds: ids, kind: { type: 'string', enum: ['commit', 'sync'] } } } }
+      properties: { shotIds: ids, libraryCommitIds: ids, kind: { type: 'string', enum: ['commit', 'sync', 'library'] } } } }
   }, async request => {
     const { shotIds, kind = 'commit' } = request.body
-    const workspace = await ingestion.cancel(shotIds, kind)
-    return kind === 'sync' ? catalogue.snapshot() : workspace
+    const commits = new Set(request.body.libraryCommitIds)
+    if (kind === 'library' && (!commits.size || [...commits].some(id => !shotIds.includes(id)))) throw Object.assign(new Error('Invalid Library Commit selection.'), { statusCode: 400 })
+    const workspace = await ingestion.cancel(shotIds, kind, commits)
+    return kind === 'commit' ? workspace : catalogue.snapshot()
   })
   // Only Electron main calls this after Cache clearing, using paths from the previous backend snapshot.
   const restorePath = { type: 'string', pattern: '^/', maxLength: 32768 }
@@ -204,7 +214,15 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string', maxLength: 64 } } } }
   }, (request, reply) => { ingestion.dismissError(request.params.id); return reply.code(204).send() })
   server.post('/api/work/resume', () => ingestion.resume())
-  server.post('/api/work/configure', () => { if (!proxies.status().paused) proxies.resume(); else proxies.schedule(); return ingestion.status() })
+  server.post('/api/work/configure', async () => {
+    const saved = await configuration()
+    await proxies.setWorkerEnabled(!!saved.workerMode)
+    if (saved.workerMode) {
+      await ingestion.controlQueue('proxy', false)
+      await refresh()
+    }
+    return ingestion.status()
+  })
   workspace.scanner.onChange = change => { onShotsChanged?.(change); proxies.schedule(); ingestion.backgroundChanged() }
   server.addHook('onReady', async () => { workspace.startMonitoring(); void ingestion.status().catch(error => server.log.warn(error)) })
 
@@ -261,7 +279,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: {
       shotIds: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'project', 'scene', 'group', 'camera', 'rating', 'tags', 'notes', 'skip', 'all'] },
+        field: { type: 'string', enum: ['identity', 'project', 'scene', 'group', 'camera', 'rating', 'tags', 'notes', 'all'] },
         operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } }
     } } }

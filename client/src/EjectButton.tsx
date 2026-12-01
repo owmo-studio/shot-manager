@@ -1,5 +1,5 @@
 import { inspectorButton, inspectorDangerButton } from './buttonStyles';
-import type { StoppableTransfer } from '../../shared/ingestion';
+import type { StopScope } from '../../shared/ingestion';
 
 export function EjectIcon({ className = "size-4" }: { className?: string }) {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
@@ -22,10 +22,10 @@ export function EjectButton({ count, disabled, onClick }: { count: number; disab
 }
 
 export function StopClipButton({ count, busy, kind, onClick }: {
-    count: number; busy: boolean; kind: StoppableTransfer; onClick: () => void;
+    count: number; busy: boolean; kind: StopScope; onClick: () => void;
 }) {
     return <button type="button" aria-label={`Stop selected ${count === 1 ? "shot" : "shots"}`}
-        title={kind === 'sync' ? 'Stop selected Exports' : 'Stop selected Commits'} disabled={!count || busy} onClick={onClick} className={inspectorButton}>
+        title={kind === 'library' ? 'Stop selected Commits and Exports' : 'Stop selected Commits'} disabled={!count || busy} onClick={onClick} className={inspectorButton}>
         <StopIcon className="size-3.5" />
     </button>;
 }

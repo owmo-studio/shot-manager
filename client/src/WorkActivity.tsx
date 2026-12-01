@@ -1,4 +1,6 @@
 import type { IngestStatus, WorkQueue } from '../../shared/ingestion';
+import { useState } from 'react';
+import { errorMessage } from '../../shared/errors';
 import { createPortal } from 'react-dom';
 
 const controlStyle = 'relative grid size-8 shrink-0 place-items-center rounded-md text-zinc-400 transition focus-visible:outline-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40';
@@ -10,12 +12,24 @@ function RefreshIcon({ spinning = false }: { spinning?: boolean }) {
     </svg>;
 }
 
-export function WorkActivity({ status, disabled, checking, onRefresh, onQueueControl, busyQueues, controlTarget }: {
+export function WorkActivity({ status, disabled, checking, onRefresh, onQueueControl, busyQueues, controlTarget, onError }: {
     status: IngestStatus; disabled: boolean; checking: boolean; onRefresh: () => void;
     onQueueControl: (queue: WorkQueue, pause: boolean) => void;
+    onError: (message: string) => void;
     busyQueues: ReadonlySet<WorkQueue>;
     controlTarget: HTMLDivElement | null;
 }) {
+    const worker = status.work?.workerEnabled;
+    const [saving, setSaving] = useState(false);
+    async function toggleWorker() {
+        if (worker === undefined || saving) return;
+        setSaving(true);
+        try {
+            await window.desktop.saveConfigurationLocations({ workerMode: !worker });
+        } catch (error) {
+            onError(errorMessage(error, 'Could not change Worker Mode.'));
+        } finally { setSaving(false); }
+    }
     const proxies = status.tasks?.proxiesRemaining ?? 0;
     const commits = (status.tasks?.transfersRemaining ?? 0) + (status.metadataPending ?? 0);
     const exports = status.tasks?.syncsRemaining ?? 0;
@@ -38,8 +52,16 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                 const action = stop ? `Stop ${label}` : paused ? `Resume ${label}` : `Refresh ${label}`;
                 const percent = Math.max(0, Math.min(100, current?.percent ?? 0));
                 return <div key={queue} data-work-kind={kind} data-active={count > 0} data-paused={!!paused} className="flex min-w-0 items-center gap-2">
+                    {queue === 'proxy' && <button type="button" role="switch" aria-label="Worker Mode" aria-checked={worker === true}
+                        title={worker ? 'Turn Worker Mode off' : 'Turn Worker Mode on'} disabled={disabled || worker === undefined || saving}
+                        onClick={() => void toggleWorker()}
+                        className="group grid h-8 w-9 shrink-0 place-items-center rounded-md focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40">
+                        <span aria-hidden="true" className="flex h-5 w-9 items-center rounded-full bg-zinc-600 p-0.5 transition-colors group-aria-checked:bg-blue-500">
+                            <span className="size-4 rounded-full bg-white shadow-sm motion-safe:transition-transform group-aria-checked:translate-x-4" />
+                        </span>
+                    </button>}
                     <button type="button" aria-label={action} title={action} aria-busy={busyQueues.has(queue)}
-                        disabled={disabled || status.stopping || busyQueues.has(queue) || (!stop && !paused && (queue !== 'proxy' || !status.libraryPath))}
+                        disabled={disabled || queue === 'proxy' && (!worker || saving) || status.stopping || busyQueues.has(queue) || (!stop && !paused && (queue !== 'proxy' || !status.libraryPath))}
                         onClick={() => onQueueControl(queue, !!stop)}
                         className={`group/queue ${controlStyle} ${stop ? 'enabled:hover:bg-red-500/10 enabled:hover:text-red-400' : 'enabled:hover:bg-white/8 enabled:hover:text-zinc-100'}`}>
                         {spinning && <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"

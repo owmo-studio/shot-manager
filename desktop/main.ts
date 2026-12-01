@@ -1,6 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, utilityProcess } from 'electron'
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron'
 import { randomBytes } from 'node:crypto'
+import { SessionDiagnostics } from './diagnostics'
+import type { IngestStatus } from '../shared/ingestion'
 import { isWorkQueue } from '../shared/ingestion'
 import { dirname, isAbsolute, join } from 'node:path'
 import { mkdir, realpath } from 'node:fs/promises'
@@ -12,11 +14,14 @@ import { readConfiguration, saveConfiguration } from './configuration'
 import { validateOptionRemovals, validateOrganizationAction } from '../shared/organization'
 import type { OrganizationAction } from '../shared/organization'
 import { DebouncedWrites, RetainedWrites, WriteQueue } from './writeQueue'
-import { installApplicationMenu } from './menu'
+import { createMenuBarIcon, installApplicationMenu } from './menu'
 import { requestBackend } from './backendRequest'
 import { AppError, errorDetails } from '../shared/errors'
 import type { ApplicationStatus, BackendHealth, BackendStatus } from '../shared/desktop'
-import type { WorkspaceRestore } from '../shared/shots'
+import type { ShotCollection, WorkspaceRestore } from '../shared/shots'
+
+// This editor plays file audio and never records audio input.
+app.commandLine.appendSwitch('disable-audio-input')
 
 // Keep Electron's existing profile path when changing its display name.
 const profilePath = app.getPath('userData')
@@ -27,6 +32,17 @@ app.setName('Shot Manager')
 app.setPath('userData', profilePath)
 
 let mainWindow: BrowserWindow | null = null
+let menuBar: ReturnType<typeof createMenuBarIcon> | undefined
+let diagnosticsWindow: BrowserWindow | null = null
+let diagnosticNotice: ReturnType<typeof setImmediate> | undefined
+const diagnostics = new SessionDiagnostics(() => {
+  if (!diagnosticNotice) diagnosticNotice = setImmediate(() => {
+    diagnosticNotice = undefined
+    diagnosticsWindow?.webContents.send('diagnostics:changed')
+    mainWindow?.webContents.send('diagnostics:changed')
+  })
+})
+let lastStatusIssue = ''
 let backend: UtilityProcess | null = null
 let backendURL: string | null = null
 let backendState: 'starting' | 'unavailable' = 'starting'
@@ -72,7 +88,12 @@ function handle(channel: string, listener: Parameters<typeof ipcMain.handle>[1])
     if (quitting) return { ok: false, error: errorDetails(new AppError('The app is closing.', 'APP_CLOSING')) }
     const request = Promise.resolve().then(() => listener(event, ...args))
     pendingIPC.add(request)
-    return request.then(value => ({ ok: true, value }), error => ({ ok: false, error: errorDetails(error) }))
+    return request.then(value => ({ ok: true, value }), error => {
+      const details = errorDetails(error)
+      if (!quitting && details.code !== 'APP_CLOSING' && event.sender === mainWindow?.webContents)
+        diagnostics.record(channel, details.message)
+      return { ok: false, error: details }
+    })
       .finally(() => pendingIPC.delete(request))
   })
 }
@@ -101,6 +122,8 @@ function requireMainWindow(event: IpcMainInvokeEvent): BrowserWindow {
   return mainWindow
 }
 
+let cacheRefreshDeferred = false
+
 async function startBackend(): Promise<void> {
   const configurationPath = join(app.getPath('userData'), 'configuration.json')
   const cache = await managedCacheLocation()
@@ -110,7 +133,7 @@ async function startBackend(): Promise<void> {
   backendState = 'starting'
   backend = utilityProcess.fork(join(__dirname, 'backend.cjs'), [], {
     serviceName: 'Shot Manager Backend',
-    env: { ...process.env, SHOT_MANAGER_TOKEN: token,
+    env: { ...process.env, SHOT_MANAGER_TOKEN: token, SHOT_MANAGER_DEFER_LIBRARY: cacheRefreshDeferred ? '1' : '0',
       // Finder does not inherit the shell PATH that finds Homebrew media tools.
       PATH: [...new Set([...(process.env.PATH ?? '').split(':'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean))].join(':'),
       SHOT_MANAGER_THUMBNAIL_CACHE: storage.thumbnails, SHOT_MANAGER_FINGERPRINT_DIRECTORY: storage.fingerprints,
@@ -122,9 +145,19 @@ async function startBackend(): Promise<void> {
     backend!.on('message', (message: unknown) => { if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'ready') resolve() })
     backend!.once('exit', code => reject(new Error(`Backend exited before ready (${code}).`)))
   })
+  let knownFailures = new Set<string>()
   backend.on('message', (message: unknown) => {
+    if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'diagnostic' &&
+        'operation' in message && typeof message.operation === 'string' && 'message' in message && typeof message.message === 'string') {
+      diagnostics.record(message.operation, message.message, 'shot' in message && typeof message.shot === 'string' ? message.shot : undefined)
+      return
+    }
     if (typeof message === 'object' && message !== null && 'type' in message &&
         message.type === 'ingestion:changed' && 'status' in message) {
+      const failures = (message.status as IngestStatus).errors
+      for (const failure of failures ?? []) if (!knownFailures.has(failure.eventId))
+        diagnostics.record(failure.kind === 'sync' ? 'Export' : failure.kind === 'proxy' ? 'Processing' : 'Commit', failure.message, failure.filename)
+      knownFailures = new Set((failures ?? []).map(failure => failure.eventId))
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ingestion:changed', message.status)
       return
     }
@@ -153,8 +186,25 @@ async function startBackend(): Promise<void> {
   return started
 }
 
-function createWindow() {
+function showMainWindow() {
+  if (quitting || !mainWindow) return
+  if (app.isHidden()) app.show()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  menuBar?.refresh()
+}
+
+function hideMainWindow() {
+  if (quitting) return
+  diagnosticsWindow?.hide()
+  mainWindow?.hide()
+  menuBar?.refresh()
+}
+
+function createWindow(show: boolean) {
   mainWindow = new BrowserWindow({
+    show,
     width: 1800,
     height: 1080,
     minWidth: 1100,
@@ -173,15 +223,14 @@ function createWindow() {
     // Clear Cache restarts the backend and reloads this page to reset snapshot revisions.
     if (url !== mainWindow?.webContents.getURL()) event.preventDefault()
   })
-  mainWindow.webContents.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && input.key.toLowerCase() === 'q' && (input.meta !== input.control) && !input.alt && !input.shift) {
-      event.preventDefault()
-      app.quit()
-    }
-  })
   mainWindow.on('close', event => {
-    if (!shutdownComplete) { event.preventDefault(); app.quit() }
+    if (!shutdownComplete) { event.preventDefault(); hideMainWindow() }
   })
+  const refreshMenu = () => setImmediate(() => menuBar?.refresh())
+  mainWindow.on('show', refreshMenu)
+  mainWindow.on('hide', refreshMenu)
+  mainWindow.on('minimize', refreshMenu)
+  mainWindow.on('restore', refreshMenu)
   mainWindow.on('closed', () => { mainWindow = null })
 
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
@@ -194,14 +243,21 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow?.isMinimized()) mainWindow.restore()
-    mainWindow?.show()
-    mainWindow?.focus()
+  app.on('second-instance', showMainWindow)
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key.toLowerCase() === 'q' && input.meta && !input.control && !input.alt && !input.shift) {
+        event.preventDefault()
+        hideMainWindow()
+      }
+    })
   })
 
-  app.whenReady().then(() => {
-    installApplicationMenu(lutDirectory, () => {
+  app.whenReady().then(async () => {
+    const allowedPermission = (permission: string) => ['fullscreen', 'clipboard-sanitized-write', 'screen-wake-lock'].includes(permission)
+    session.defaultSession.setPermissionCheckHandler((_contents, permission) => allowedPermission(permission))
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, respond) => respond(allowedPermission(permission)))
+    installApplicationMenu(lutDirectory, hideMainWindow, () => {
       if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-orphan-cleanup')
     }, () => {
       if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-reencode')
@@ -210,13 +266,15 @@ if (!app.requestSingleInstanceLock()) {
       if (!Array.isArray(value) || !value.length || value.length > 1000 || value.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid commit selection')
       return [...new Set(value)]
     }
-    handle('workspace:cancel', async (event, value: unknown, kind: unknown = 'commit') => {
+    handle('workspace:cancel', async (event, value: unknown, kind: unknown = 'commit', libraryCommits?: unknown) => {
       requireMainWindow(event)
       const shotIds = validateIngestIds(value)
-      if (kind !== 'commit' && kind !== 'sync') throw new Error('Invalid transfer selection.')
+      const libraryCommitIds = kind === 'library' ? validateIngestIds(libraryCommits) : undefined
+      if (libraryCommitIds?.some(id => !shotIds.includes(id))) throw new Error('Invalid Library Commit selection.')
+      if (kind !== 'library' && kind !== 'commit' && kind !== 'sync') throw new Error('Invalid transfer selection.')
       await flushDrafts()
       return organizationWrites.run(() => backendRequest('/api/workspace/cancel', {
-        method: 'POST', body: JSON.stringify({ shotIds, kind })
+        method: 'POST', body: JSON.stringify({ shotIds, kind, libraryCommitIds })
       }))
     })
     handle('workspace:eject', async (event, value: unknown) => {
@@ -296,7 +354,6 @@ if (!app.requestSingleInstanceLock()) {
     })
     handle('library:update', (event, value: unknown, action: OrganizationAction) => {
       requireMainWindow(event); const shotIds = validateIngestIds(value); const normalized = validateOrganizationAction(action)
-      if (normalized.field === 'skip') throw new Error('Skip is only available in Import')
       const operation = () => backendRequest('/api/library/organization', { method: 'PATCH', body: JSON.stringify({ shotIds, action: normalized }) })
       if (normalized.field === 'notes' || normalized.field === 'scene' || normalized.field === 'group' || normalized.field === 'camera') return textWrites.schedule(`library:${normalized.field}:${shotIds.sort().join(',')}`, operation)
       void textWrites.flush().catch(() => undefined)
@@ -392,6 +449,7 @@ if (!app.requestSingleInstanceLock()) {
         if ((value as CacheSelection).thumbnails) await backendRequest('/api/thumbnail-drafts', { method: 'DELETE' })
         const restore = await backendRequest<WorkspaceRestore>('/api/workspace/restore-plan')
         let clearError: unknown
+        let cleared = false
         try {
           if (backend) {
             const previous = backend
@@ -401,8 +459,9 @@ if (!app.requestSingleInstanceLock()) {
           }
           await assertCacheReady(cache.parent, storage.root, cache.mount)
           await clearSelectedCache(storage.root, value as CacheSelection, configuration.libraryPath)
+          cleared = true
         } catch (error) { clearError = error }
-        finally { await startBackend() }
+        finally { cacheRefreshDeferred ||= cleared; await startBackend() }
         await backendRequest('/api/workspace/restore', { method: 'POST', body: JSON.stringify(restore) })
         if (clearError) throw clearError
         return { configuration, collection: await backendRequest('/api/shots'), workspaceReset: true }
@@ -442,6 +501,33 @@ if (!app.requestSingleInstanceLock()) {
       return draftWrites.run(operation)
     })
     const configurationPath = join(app.getPath('userData'), 'configuration.json')
+    handle('diagnostics:open', async event => {
+      const parent = requireMainWindow(event)
+      if (diagnosticsWindow) { diagnosticsWindow.show(); diagnosticsWindow.focus(); return }
+      const viewer = new BrowserWindow({ parent, width: 760, height: 400, title: 'Session diagnostics',
+        backgroundColor: '#111318', webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
+      diagnosticsWindow = viewer
+      viewer.on('closed', () => { diagnosticsWindow = null })
+      viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      viewer.webContents.on('will-navigate', event => event.preventDefault())
+      if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) await viewer.loadURL(process.env.ELECTRON_RENDERER_URL + '#diagnostics')
+      else await viewer.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'diagnostics' })
+    })
+    handle('diagnostics:clear', event => {
+      if (event.sender !== diagnosticsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted sender')
+      diagnostics.clear()
+    })
+    handle('diagnostics:list', event => {
+      if (event.sender !== diagnosticsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) requireMainWindow(event)
+      return diagnostics.snapshot()
+    })
+    handle('configuration:resume-library', async event => {
+      requireMainWindow(event)
+      if (cacheRefreshDeferred) {
+        await backendRequest('/api/library/resume-polling', { method: 'POST' })
+        cacheRefreshDeferred = false
+      }
+    })
     handle('configuration:get', (event) => {
       requireMainWindow(event)
       return readConfiguration(configurationPath)
@@ -469,18 +555,23 @@ if (!app.requestSingleInstanceLock()) {
     handle('configuration:save-locations', async (event, changes: unknown) => {
       requireMainWindow(event)
       if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
-        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library' && key !== 'workerMode')) throw new Error('Invalid configuration changes.')
+        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library' && key !== 'workerMode' && key !== 'startHidden')) throw new Error('Invalid configuration changes.')
       await flushDrafts()
       return organizationWrites.run(async () => {
         const current = await readConfiguration(configurationPath)
         const next = { ...current }
+        if ('startHidden' in changes) {
+          if (typeof changes.startHidden !== 'boolean') throw new Error('Invalid startup preference.')
+          next.startHidden = changes.startHidden
+        }
         if ('workerMode' in changes) {
           if (typeof changes.workerMode !== 'boolean') throw new Error('Invalid Worker Mode setting.')
           next.workerMode = changes.workerMode
-          if (!('library' in changes)) {
-            await saveConfiguration(configurationPath, next)
-            return { configuration: next }
-          }
+        }
+        if (!('library' in changes)) {
+          await saveConfiguration(configurationPath, next)
+          if ('workerMode' in changes) await backendRequest('/api/work/configure', { method: 'POST' })
+          return { configuration: next }
         }
         const selected = []
         for (const kind of ['library'] as const) {
@@ -556,9 +647,24 @@ if (!app.requestSingleInstanceLock()) {
       if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID')
       return viewRequest(`/api/shots/${id}/details`)
     })
+    let observedImportIssues = new Set<string>()
     handle('shots:list', async (event) => {
       requireMainWindow(event)
-      return viewRequest('/api/shots')
+      const collection = await viewRequest<ShotCollection>('/api/shots')
+      const current = new Set<string>()
+      const observe = (operation: string, shot: string, message: string) => {
+        const key = JSON.stringify([operation, shot, message])
+        if (!observedImportIssues.has(key) && !current.has(key)) diagnostics.record(operation, message, shot)
+        current.add(key)
+      }
+      for (const scan of collection.scans) for (const message of [...scan.warnings, ...(scan.error ? [scan.error] : [])])
+        observe('Import scan', scan.path ?? scan.discoveryId, message)
+      for (const shot of collection.shots) {
+        for (const warning of shot.warnings) observe('Inspect media', shot.filename, warning)
+        if (shot.thumbnailStatus === 'failed') observe('Thumbnail', shot.filename, 'Could not generate a thumbnail.')
+      }
+      observedImportIssues = current
+      return collection
     })
     handle('shots:thumbnail', async (event, id: unknown) => {
       requireMainWindow(event)
@@ -618,23 +724,39 @@ if (!app.requestSingleInstanceLock()) {
           signal.throwIfAborted()
           application = { level: 'error', message: 'Status Unavailable', detail: 'Could not check application status. The app will retry shortly.' }
         }
+        const issue = application.level !== 'ready' && application.detail && application.message !== 'Library Not Configured' ? application.detail : ''
+        if (issue && issue !== lastStatusIssue) diagnostics.record(application.message, issue)
+        lastStatusIssue = issue
         return { state: 'connected', health, application }
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
+        const detail = error instanceof Error ? error.message : String(error)
+        if (detail !== lastStatusIssue) diagnostics.record('Backend unavailable', detail)
+        lastStatusIssue = detail
         return { state: 'unavailable', message: 'Backend is not responding.' }
       }
     })
+    const startHidden = await readConfiguration(configurationPath).then(value => value.startHidden === true, error => {
+      diagnostics.record('Configuration', error instanceof Error ? error.message : String(error))
+      return false
+    })
+    if (quitting) return
     void startBackend().catch(error => {
       backendState = 'unavailable'
+      diagnostics.record('Startup', error instanceof Error ? error.message : String(error))
       console.error('Backend could not start.', error)
     })
-    createWindow()
-    app.on('activate', () => { if (!mainWindow) createWindow() })
+    createWindow(!startHidden)
+    menuBar = createMenuBarIcon(() => !!mainWindow?.isVisible() && !mainWindow.isMinimized() && !app.isHidden(), showMainWindow, hideMainWindow)
+    app.on('did-become-active', () => menuBar?.refresh())
+    app.on('did-resign-active', () => menuBar?.refresh())
+    app.on('activate', showMainWindow)
   }).catch((error: unknown) => {
     console.error(error)
     app.quit()
   })
 
+  app.on('will-quit', () => menuBar?.destroy())
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', (event) => {
     if (shutdownComplete) return
@@ -654,7 +776,7 @@ if (!app.requestSingleInstanceLock()) {
           detail: 'Keep working to review them, retry saving, or explicitly discard them before quitting.',
           buttons: ['Keep Working', 'Retry Saves', 'Quit Without Saving'], defaultId: 0, cancelId: 0
         })
-        if (choice.response === 0) { viewShutdown = new AbortController(); quitting = false; publishSaveStatus(); return }
+        if (choice.response === 0) { viewShutdown = new AbortController(); quitting = false; showMainWindow(); publishSaveStatus(); return }
         if (choice.response === 2) { draftWrites.discard(); break }
         await draftWrites.retry().catch(() => undefined)
       }

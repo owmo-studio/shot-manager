@@ -10,8 +10,6 @@ import { PreviewPlayer } from "./PreviewPlayer";
 import type { PreviewHandle } from "./PreviewPlayer";
 import { AttributeFields } from "./AttributeFields";
 import { EjectButton, StopClipButton } from "./EjectButton";
-import { SkipSelection } from "./SkipSelection";
-import { SyncButton } from './SyncButton';
 import { DeleteButton } from './DeleteButton';
 import { inspectorButton, inspectorChangedButton } from './buttonStyles';
 import { ThumbnailIcon } from './ThumbnailIcon';
@@ -54,7 +52,6 @@ export function ClipInspector({
     clipActionBusy,
     width,
     onResize,
-    onSkipChange,
     onOrganizationUpdated,
 }: {
     shot?: VideoShot;
@@ -64,14 +61,12 @@ export function ClipInspector({
     clipActionBusy: boolean;
     width: number;
     onResize: (width: number) => void;
-    onSkipChange: (skipped: boolean) => void;
     onOrganizationUpdated: (collection: ShotCollection) => void;
 }) {
     const { api, mode } = useClipView();
     const empty = !selectedShot;
     const shot = selectedShot ?? emptyShot;
-    const stopKind = mode === 'library' ? 'sync' : 'commit';
-    const skipped = !!shot.organization?.skipped;
+    const stopKind = mode === 'library' ? 'library' : 'commit';
     const thumbnailChanged = libraryThumbnailChanged(shot);
     const [tab, setTab] = useState<"metadata" | "file">("metadata");
     const [details, setDetails] = useState<ShotDetails | null>(null);
@@ -167,6 +162,7 @@ export function ClipInspector({
                         </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
+                        <StopClipButton count={canStopClip(shot, stopKind) ? 1 : 0} busy={clipActionBusy} kind={stopKind} onClick={onStop} />
                         <button
                             type="button"
                             onClick={() => void setThumbnail()}
@@ -178,10 +174,6 @@ export function ClipInspector({
                         >
                             <ThumbnailIcon />
                         </button>
-                        {mode === 'import' ?
-                            <SkipSelection count={empty ? 0 : 1} skippedCount={skipped ? 1 : 0} disabled={empty || locked} onChange={onSkipChange} />
-                            : <SyncButton shots={empty ? [] : [shot]} />}
-                        <StopClipButton count={canStopClip(shot, stopKind) ? 1 : 0} busy={clipActionBusy} kind={stopKind} onClick={onStop} />
                         {mode === 'import' ?
                             <EjectButton count={empty ? 0 : 1} disabled={clipActionBusy || hasPendingCommit(shot)} onClick={onEject} />
                             : <DeleteButton shots={empty ? [] : [shot]} onClick={onDelete} />}

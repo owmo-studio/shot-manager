@@ -15,7 +15,7 @@ const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
 export interface ThumbnailDraft { digest: string; revision: number }
 interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProjects?: string[]; clip?: { name: string; path: string } }
-interface OrganizationState { version: 1 | 2 | 3 | 4 | 5 | 6 | 7; vocabulary: TagVocabulary; drafts: Record<string, DraftRecord> }
+interface OrganizationState { version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; vocabulary: TagVocabulary; drafts: Record<string, DraftRecord> }
 
 function migrateKey(value: object, oldKey: string, newKey: string) {
     const record = value as Record<string, unknown>;
@@ -43,11 +43,11 @@ export class OrganizationStore {
 
     private async load() {
         if (this.state) return this.state;
-        let state: OrganizationState = { version: 7, vocabulary: emptyVocabulary(), drafts: {} };
+        let state: OrganizationState = { version: 8, vocabulary: emptyVocabulary(), drafts: {} };
         if (this.path) {
             try {
                 state = JSON.parse(await readFile(this.path, 'utf8'));
-                if (![1, 2, 3, 4, 5, 6, 7].includes(state.version) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
+                if (![1, 2, 3, 4, 5, 6, 7, 8].includes(state.version) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 if (state.version < 7) {
                     migrateKey(state.vocabulary, 'context', 'tags');
                     migrateKey(state.vocabulary, 'projects', 'project');
@@ -79,11 +79,15 @@ export class OrganizationStore {
                             delete legacy.projects;
                         }
                     }
-                    if (state.version < 5 && data && !Object.hasOwn(data, 'skipped')) data.skipped = false;
+                    if (state.version >= 5 && state.version <= 7 && (!data || !('skipped' in data))) throw new Error('Invalid legacy draft');
+                    if (data && 'skipped' in data) {
+                        if (typeof data.skipped !== 'boolean') throw new Error('Invalid legacy draft');
+                        delete data.skipped;
+                    }
                     if (state.version < 6 && data && !Object.hasOwn(data, 'scene')) data.scene = '';
                     if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid shot reference');
                     if (!data || !(data.identity === null || (typeof data.identity === 'string' && normalizeOption(data.identity) === data.identity)) ||
-                        typeof data.skipped !== 'boolean' || typeof data.notes !== 'string' || data.notes.length > 10000 ||
+                        typeof data.notes !== 'string' || data.notes.length > 10000 ||
                         typeof data.scene !== 'string' || normalizeScene(data.scene) !== data.scene ||
                         !(data.project === null || (typeof data.project === 'string' && normalizeOption(data.project) === data.project))) throw new Error('Invalid draft');
                     for (const field of ['tags'] as const) {
@@ -91,9 +95,9 @@ export class OrganizationStore {
                     }
                     record.data = { ...data, ...validateClipAttributes(data) };
                 }
-                const migrated = state.version !== 7 || Object.hasOwn(state.vocabulary, 'colors') || Object.hasOwn(state.vocabulary, 'colorVersion');
+                const migrated = state.version !== 8 || Object.hasOwn(state.vocabulary, 'colors') || Object.hasOwn(state.vocabulary, 'colorVersion');
                 state.vocabulary = { identity: state.vocabulary.identity, project: state.vocabulary.project, tags: [] };
-                if (migrated) { state.version = 7; await this.save(state); }
+                if (migrated) { state.version = 8; await this.save(state); }
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Could not read saved tags. Existing data has been preserved.');
             }
@@ -151,7 +155,7 @@ export class OrganizationStore {
 
     reset() {
         return this.serialize(async () => {
-            await this.save({ version: 7, vocabulary: emptyVocabulary(), drafts: {} });
+            await this.save({ version: 8, vocabulary: emptyVocabulary(), drafts: {} });
         });
     }
 
@@ -206,8 +210,7 @@ export class OrganizationStore {
             for (const key of keys) {
                 const record = next.drafts[key];
                 if (!record) throw new Error('Draft unavailable. Refresh the source to retry.');
-                if (action.field === 'skip') record.data.skipped = action.value === 'true';
-                else if (action.field === 'all') { record.data = { ...emptyAttributes(), skipped: record.data.skipped }; delete record.previousProjects; }
+                if (action.field === 'all') { record.data = emptyAttributes(); delete record.previousProjects; }
                 else if (action.field === 'notes' || action.field === 'scene') record.data[action.field] = action.value;
                 else if (action.field === 'group' || action.field === 'camera') record.data[action.field] = action.value;
                 else if (action.field === 'rating') record.data.rating = action.value === '' ? null : action.value as 'preferred' | 'usable' | 'low';
@@ -220,7 +223,7 @@ export class OrganizationStore {
                         : record.data[action.field].filter(tag => tag !== action.value);
                 }
                 record.lastEditedAt = this.now();
-                if (action.field !== 'skip') record.pendingAttributes = attributesChanged(record.data, record.libraryBaseline);
+                record.pendingAttributes = attributesChanged(record.data, record.libraryBaseline);
             }
             if ((action.field === 'identity' || action.field === 'project' || action.field === 'tags') && action.operation === 'add') {
                 next.vocabulary[action.field] = [...new Set([...next.vocabulary[action.field], action.value])].sort();
@@ -239,7 +242,7 @@ export class OrganizationStore {
                 const key = organizationKey(entry.fingerprint);
                 const record = next.drafts[key];
                 if (!record) throw new Error('Local attributes are unavailable. Refresh the source to retry.');
-                record.data = { ...validateClipAttributes(entry.attributes), skipped: record.data.skipped };
+                record.data = validateClipAttributes(entry.attributes);
                 record.pendingAttributes = false;
                 record.libraryBaseline = ingestAttributes(entry.attributes);
                 delete record.thumbnailDraft;
@@ -326,7 +329,7 @@ export class OrganizationStore {
             const next = await this.nextState();
             for (const metadata of entries) {
                 const key = organizationKey(metadata.fingerprint);
-                const data = { ...ingestAttributes(metadata), skipped: false };
+                const data = ingestAttributes(metadata);
                 const record = next.drafts[key] ?? { data, libraryBaseline: ingestAttributes(metadata), pendingAttributes: false,
                     lastEditedAt: 0, lastScannedAt: 0, clip: { name: metadata.originalFilename, path: '' } };
                 record.lastScannedAt = this.now();
@@ -346,7 +349,7 @@ export class OrganizationStore {
                 // Older drafts have no explicit dirty bit: retain edited values conservatively.
                 const pending = previous && (previous.pendingAttributes ?? previous.lastEditedAt > 0);
                 const record = previous ?? { data: emptyOrganization(), lastScannedAt: 0, lastEditedAt: 0 };
-                if (!pending) record.data = { ...ingestAttributes(metadata), skipped: record.data.skipped };
+                if (!pending) record.data = ingestAttributes(metadata);
                 record.pendingAttributes = attributesChanged(record.data, metadata);
                 record.libraryBaseline = ingestAttributes(metadata);
                 if (!pending && receiptMatchesLibrary(record.ingestion, libraryPath ?? null) && record.ingestion?.thumbnailDigest) {

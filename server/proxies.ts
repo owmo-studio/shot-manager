@@ -96,6 +96,17 @@ export class ProxyQueue {
     private replacements = new Map<string, ReplacementJob>();
     private jobs: ProcessingJob[] = [];
     private paused = false;
+    private workerEnabled = true;
+
+    async setWorkerEnabled(enabled: boolean) {
+        this.workerEnabled = enabled;
+        if (!enabled) {
+            this.jobs = [];
+            this.current?.controller.abort(pauseInterruption);
+            await this.current?.run;
+        } else this.schedule();
+        this.onChange?.();
+    }
     private closed = false;
     private error?: string;
     private current?: { id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
@@ -105,7 +116,7 @@ export class ProxyQueue {
     status(): NonNullable<IngestStatus['work']> {
         const current = this.current;
         const queued = this.jobs.length + this.replacements.size;
-        return { paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+        return { workerEnabled: this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
             current: current?.claimed ? { id: current.id, percent: current.percent } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
@@ -127,7 +138,7 @@ export class ProxyQueue {
         this.onReplacementChanged?.(); this.onChange?.(); this.schedule();
     }
     setLibraryJobs(jobs: ProcessingJob[], { cancelActive = false } = {}) {
-        this.jobs = jobs.filter(job => job.shot.id !== this.current?.id).sort((a,b) => Number(b.priority) - Number(a.priority));
+        this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id).sort((a,b) => Number(b.priority) - Number(a.priority));
         if (cancelActive && this.current?.key.startsWith('library:')) this.current.controller.abort();
         this.onChange?.(); this.schedule();
     }
@@ -138,11 +149,11 @@ export class ProxyQueue {
         return tasks;
     }
     schedule() {
-        if (this.closed || this.paused || this.current || this.timer || (!this.jobs.length && !this.replacements.size)) return;
+        if (this.closed || !this.workerEnabled || this.paused || this.current || this.timer || (!this.jobs.length && !this.replacements.size)) return;
         this.timer = setTimeout(() => { this.timer = undefined; this.start(); }, 0);
     }
     private start() {
-        if (this.closed || this.paused || this.current) return;
+        if (this.closed || !this.workerEnabled || this.paused || this.current) return;
         const replacement = this.replacements.values().next().value;
         const job = replacement ? undefined : this.jobs.shift();
         if (!job && !replacement) return;

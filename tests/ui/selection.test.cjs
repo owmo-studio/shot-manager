@@ -91,7 +91,7 @@ if (!process.versions.electron) {
                         sampleBytes: 262144,
                         sampledBytes: 100,
                     },
-                    organization: { identity: null, project: null, scene: "", tags: [], notes: "", skipped: false },
+                    organization: { identity: null, project: null, scene: "", tags: [], notes: "" },
                 })),
             };
             ipcMain.handle("fixture:sources", () => sources);
@@ -191,8 +191,7 @@ if (!process.versions.electron) {
                         if (!ids.includes(shot.id)) return shot;
                         if (!shot.editable) throw new Error("Locked");
                         const data = structuredClone(shot.organization);
-                        if (action.field === "skip") data.skipped = action.value === "true";
-                        else if (action.field === "all")
+                        if (action.field === "all")
                             Object.assign(data, { identity: null, project: null, scene: "", group: '', camera: '', rating: null, tags: [], notes: "" });
                         else if (action.field === 'rating') data.rating = action.value || null;
                         else if (action.field === "notes" || action.field === "scene" || action.field === 'group' || action.field === 'camera')
@@ -319,9 +318,9 @@ if (!process.versions.electron) {
                 throw new Error(`UI did not settle: ${code}`);
             };
             const click = async (label, modifiers = {}) => {
-                await js(
-                    `document.querySelector('button[aria-label=${JSON.stringify(label)}],input[aria-label=${JSON.stringify(label)}]').dispatchEvent(new MouseEvent('click',{bubbles:true,...${JSON.stringify(modifiers)}}))`,
-                );
+                const target = `document.querySelector('button[aria-label=${JSON.stringify(label)}],input[aria-label=${JSON.stringify(label)}]')`;
+                await wait(`!!${target}`);
+                await js(`${target}.dispatchEvent(new MouseEvent('click',{bubbles:true,...${JSON.stringify(modifiers)}}))`);
                 await new Promise((resolve) => setTimeout(resolve, 15));
             };
             const inspect = (n, modifiers) => click(`Inspect Clip ${n}.mp4`, modifiers);
@@ -334,17 +333,6 @@ if (!process.versions.electron) {
                 js(
                     `Array.from(document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]')).map(b=>Number(b.getAttribute('aria-label').match(/Clip (\u005cd+)/)[1])).sort((a,b)=>a-b)`,
                 );
-            const skipped = () =>
-                js(
-                    `Array.from(document.querySelectorAll('button[aria-label^="Inspect "][data-skipped="true"]')).map(b=>Number(b.getAttribute('aria-label').match(/Clip (\u005cd+)/)[1])).sort((a,b)=>a-b)`,
-                );
-            async function check(n) {
-                const previous = await selected();
-                if (previous.length !== 1 || previous[0] !== n) await inspect(n);
-                await click("Skip selected shots");
-                await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
-                for (let i = 0; i < previous.length; i++) await inspect(previous[i], i ? { metaKey: true } : {});
-            }
             const push = async (shots) => {
                 collection = { ...collection, revision: collection.revision + 1, shots };
                 window.webContents.send("shots:changed", {
@@ -450,7 +438,7 @@ if (!process.versions.electron) {
                 ...collection.shots[0],
                 id: "f".repeat(64),
                 fingerprint: { ...collection.shots[0].fingerprint, value: "f".repeat(64) },
-                organization: { identity: null, project: null, scene: "", tags: [], notes: "", skipped: false },
+                organization: { identity: null, project: null, scene: "", tags: [], notes: "" },
             };
             await push([samePathReplacement, ...collection.shots.slice(1)]);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
@@ -647,6 +635,8 @@ if (!process.versions.electron) {
             await click("Confirm clear cache");
             await wait(`!!document.querySelector('[role="alertdialog"] [role="alert"]')`);
             await click("Confirm clear cache");
+            await wait(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title')`);
+            await click('Close configuration');
             await wait(`!document.querySelector('dialog[open]')`);
             assert.equal(resetCalls, 1);
             assert.deepEqual(lastClearSelection, {
@@ -748,22 +738,7 @@ if (!process.versions.electron) {
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
             assert.equal(await js(`document.activeElement?.getAttribute('aria-label')==='Inspect Clip 1.mp4'`), false);
             await inspect(1);
-            assert.equal(
-                await js(`!!document.querySelector('#clip-inspector header input[aria-label="Skip selected shots"]')`),
-                true,
-            );
-            assert.equal(
-                await js(
-                    `document.querySelector('#clip-inspector header input[aria-label="Skip selected shots"]').closest('label').textContent.trim()`,
-                ),
-                "",
-            );
-            assert.equal(
-                await js(
-                    `document.querySelector('#clip-inspector header input[aria-label="Skip selected shots"]').closest('label').offsetHeight`,
-                ),
-                28,
-            );
+            assert.equal(await js(`!!document.querySelector('#clip-inspector [aria-label="Skip selected shots"]')`), false);
             await inspect(2, { metaKey: true });
             assert.deepEqual(await selected(), [1, 2]);
             assert.equal(await js(`document.querySelector('#clip-inspector h2').textContent`), "2 Selected Shots");
@@ -791,27 +766,8 @@ if (!process.versions.electron) {
             assert.deepEqual(await selected(), [4]);
             await inspect(2);
             await inspect(3, { metaKey: true });
-            await check(1);
-            await check(2);
             assert.deepEqual(await selected(), [2, 3]);
-            assert.deepEqual(await skipped(), [1, 2]);
-            await wait(
-                `getComputedStyle(document.querySelector('button[aria-label="Inspect Clip 1.mp4"] [data-shot-preview]')).opacity==='0.15'`,
-            );
-            assert.equal(
-                await js(`getComputedStyle(document.querySelector('button[aria-label="Inspect Clip 1.mp4"]')).opacity`),
-                "1",
-            );
-            assert.equal(await js(`document.querySelector('button[aria-label="Inspect Clip 1.mp4"]').disabled`), false);
-            assert.equal(await js(`document.querySelectorAll('button[aria-label^="Skip Clip "]').length`), 0);
-            assert.ok(
-                await js(`document.querySelector('footer').textContent.includes('2 shots selected (1 skipped)')`),
-            );
-
-            assert.equal(
-                await js(`document.querySelector('input[aria-label="Skip selected shots"]').indeterminate`),
-                true,
-            );
+            assert.equal(await js(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()`), '2 shots selected');
             if (process.env.SHOT_MANAGER_SELECTION_SCREENSHOT) {
                 await new Promise((resolve) => setTimeout(resolve, 350));
                 await writeFile(
@@ -819,28 +775,13 @@ if (!process.versions.electron) {
                     (await window.webContents.capturePage()).toPNG(),
                 );
             }
-            await click("Skip selected shots");
-            assert.deepEqual(await skipped(), [1]);
-            await js(`document.querySelector('input[aria-label="Skip selected shots"]').focus()`);
-            await arrow("Left");
-            assert.deepEqual(await selected(), [2, 3]);
-            await arrow("Down");
-            assert.deepEqual(await selected(), [2, 3]);
-            await js(`document.activeElement.blur()`);
-            await click("Skip selected shots");
-            assert.deepEqual(await skipped(), [1, 2, 3]);
-            await click("Skip selected shots");
-            assert.deepEqual(await skipped(), [1]);
             await js(`document.querySelector('main > section').click()`);
             assert.deepEqual(await selected(), []);
-            assert.deepEqual(await skipped(), [1]);
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
-            assert.deepEqual(await skipped(), [1]);
             await inspect(2);
             await arrow("Right");
             assert.deepEqual(await selected(), [1]);
-            assert.deepEqual(await skipped(), [1]);
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await inspect(2);
             await inspect(5, { shiftKey: true });
@@ -851,12 +792,11 @@ if (!process.versions.electron) {
             assert.deepEqual(await selected(), [6]);
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
-            assert.deepEqual(await skipped(), [1]);
             await inspect(1);
             await click("Filter shots by device: Sony ZV-E10 II");
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "]').length===3`);
             assert.deepEqual(await selected(), []);
-            assert.equal(await js(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()`),'3 shots total','Commit excludes hidden selections and hidden skipped clips');
+            assert.equal(await js(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()`),'3 shots total','Commit excludes hidden selections');
             await inspect(5);
             await arrow("Down");
             assert.deepEqual(await selected(), [5]);
@@ -867,7 +807,6 @@ if (!process.versions.electron) {
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await click("Filter shots by device: Sony ZV-E10 II");
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "]').length===6`);
-            assert.deepEqual(await skipped(), [1]);
             await push(
                 collection.shots.map((shot) => (shot.filename === "Clip 2.mp4" ? { ...shot, editable: false } : shot)),
             );
@@ -896,8 +835,6 @@ if (!process.versions.electron) {
                 ),
             );
             assert.equal(await js(`document.querySelector('button[aria-label="Inspect Clip 1.mp4"]').disabled`), false);
-            assert.equal(await js(`document.querySelector('input[aria-label="Skip selected shots"]').disabled`), false);
-            assert.deepEqual(await skipped(), [1]);
             await wait(`Array.from(document.querySelectorAll('#clip-inspector [role="status"]')).some(el=>el.textContent.trim()==='source unavailable')`);
             assert.equal(
                 await js(`document.querySelector('button[aria-label="Set current frame as thumbnail"]').disabled`),
@@ -906,10 +843,6 @@ if (!process.versions.electron) {
             await inspect(1);
             await inspect(1);
             assert.deepEqual(await selected(), [1]);
-            await click("Skip selected shots");
-            assert.deepEqual(await skipped(), []);
-            await click("Skip selected shots");
-            assert.deepEqual(await skipped(), [1]);
             await arrow("Left");
             assert.deepEqual(await selected(), [2]);
             await arrow("Right");
@@ -920,12 +853,10 @@ if (!process.versions.electron) {
             );
             assert.equal(await js(`document.querySelector('button[aria-label="Inspect Clip 1.mp4"]').disabled`), false, 'Locked metadata does not block selecting a clip for Eject');
             await push(collection.shots.map((shot) => ({ ...shot, editable: true })));
-            assert.deepEqual(await skipped(), [1]);
             await push(collection.shots.filter((shot) => shot.filename !== "Clip 1.mp4"));
             await wait(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()==='5 shots total'`);
             assert.deepEqual(await selected(), []);
             await inspect(2);
-            await check(2);
             await inspect(3, {metaKey:true});
             await click("Eject selected shots");
             await wait(`!!document.querySelector('#eject-title')`);
@@ -1269,9 +1200,6 @@ if (!process.versions.electron) {
                     .every((shot) => shot.organization.notes === "Shared notes"),
             );
             assert.ok(collection.shots.filter(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)).every(shot=>shot.organization.group==='TH01-T02'&&shot.organization.camera==='B'&&shot.organization.rating==='usable'),'Grouping edits apply to the full selection');
-            await js(
-                `window.desktop.updateOrganization(${JSON.stringify(collection.shots.filter((shot) => ["Clip 4.mp4", "Clip 5.mp4"].includes(shot.filename)).map((shot) => shot.id))},{field:'skip',operation:'set',value:'true'})`,
-            );
             await new Promise((resolve) => {
                 window.webContents.once("did-finish-load", resolve);
                 window.webContents.reload();
@@ -1285,17 +1213,6 @@ if (!process.versions.electron) {
                 "Friends arriving at the studio.",
                 "Scene restores after selection changes and renderer reload",
             );
-            assert.deepEqual(await skipped(), [4, 5], "Saved Skip restores after renderer reload");
-            assert.equal(await js(`(() => { const card=document.querySelector('button[aria-label="Inspect Clip 4.mp4"]'); return card.classList.contains('bg-black/40') && card.querySelector('[data-shot-preview]').classList.contains('opacity-15') && card.getAttribute('data-editable')==='true'; })()`), true, "Skipped cards are very dark and remain editable");
-            assert.equal(await js(`!!document.querySelector('[data-skipped="true"] [data-media-readiness]')`), false, 'Skipped clips hide the readiness indicator');
-            failOrganizationSave = true;
-            await click("Skip selected shots");
-            await wait(`document.querySelector('#source-error-title')?.textContent==='Skip could not be saved'`);
-            assert.deepEqual(await skipped(), [4, 5], "A failed Skip save preserves the stored and displayed choices");
-            await js(
-                `Array.from(document.querySelectorAll('dialog button')).find(button=>button.textContent==='Dismiss').click()`,
-            );
-            await wait(`!document.querySelector('#source-error-title')`);
 
             const beforeClipClear = structuredClone(
                 collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization,
@@ -1356,7 +1273,6 @@ if (!process.versions.electron) {
                     rating: null,
                     tags: [],
                     notes: "",
-                    skipped: true,
                 });
             assert.equal(await js(`document.querySelectorAll('[data-shot-card] button[aria-label^="Eject "], [data-shot-card] button[aria-label^="Stop "]').length`),0,'Eject and Stop are inspector-only actions');
             // Stop leaves cards selected and editable; Eject is a separate control.
@@ -1364,7 +1280,10 @@ if (!process.versions.electron) {
             await push(collection.shots.map(shot=>({...shot,editable:false,ingestState:shot.filename==='Clip 4.mp4'?'queued':'processing'})));
             await inspect(4); await inspect(5,{metaKey:true});
             assert.ok(await js(`document.querySelector('[aria-label="Eject selected shots"]').disabled`),'Eject is disabled while selected shots are committing');
-            assert.equal(await js(`Array.from(document.querySelectorAll('[aria-pressed="true"].ingest-card-busy')).every(card=>getComputedStyle(card).boxShadow.includes('2px'))`),true,'Queued and active selection has a clear outline');
+            await wait(`(() => {
+                const selected = [...document.querySelectorAll('[aria-pressed="true"].ingest-card-busy')];
+                return selected.length === 2 && selected.every(card => getComputedStyle(card).boxShadow.includes('2px'));
+            })()`);
             await click("Stop selected shots");
             await wait(`!!document.querySelector('#stop-title')`);
             assert.equal(await js(`document.querySelector('#stop-title').textContent`),'Stop Commit?');
@@ -1428,7 +1347,7 @@ if (!process.versions.electron) {
             await wait(`document.querySelectorAll('[data-shot-card]').length===0`);
             assert.equal(ejectedSelections.at(-1).length,3,'Eject affected shots removes exactly the directory members');
             console.log(
-                "PASS: four-arrow navigation, responsive Up/Down rows and partial rows, date/filter/sort boundaries, locked-clip skipping, multi-selection, input guards, editing/skip selections, bulk skip, background deselection, blocked Tab, Escape, inspector-only single/bulk Eject, two-stage Cancel/Eject, directory outage warnings, and disabled processing.",
+                "PASS: four-arrow navigation, responsive Up/Down rows and partial rows, date/filter/sort boundaries, locked-clip skipping, multi-selection, input guards, editing selections, background deselection, blocked Tab, Escape, inspector-only single/bulk Eject, two-stage Cancel/Eject, directory outage warnings, and disabled processing.",
             );
             window.destroy();
             await rm(root, { recursive: true, force: true });

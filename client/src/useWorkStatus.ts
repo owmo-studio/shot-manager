@@ -9,9 +9,6 @@ export function useWorkStatus(connected: boolean) {
     const receiveStatus = useCallback((next: IngestStatus) => {
         setStatus(current => next.revision >= current.revision ? next : current);
     }, []);
-    const dismissError = useCallback((eventId: string) => {
-        setStatus(current => ({ ...current, errors: current.errors.filter(error => error.eventId !== eventId) }));
-    }, []);
     useEffect(() => {
         if (!connected || !window.desktop.getIngestStatus) return;
         let disposed = false;
@@ -21,5 +18,5 @@ export function useWorkStatus(connected: boolean) {
         void window.desktop.getIngestStatus().then(receive).catch(() => undefined);
         return () => { disposed = true; unsubscribe(); };
     }, [connected, receiveStatus]);
-    return { status, receiveStatus, dismissError };
+    return { status, receiveStatus };
 }

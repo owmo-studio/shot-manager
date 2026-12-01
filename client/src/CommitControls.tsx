@@ -1,3 +1,4 @@
+import { SyncButton } from './SyncButton';
 import { useClipView } from "./ClipViewContext";
 import { primaryButton } from "./buttonStyles";
 import { useState } from "react";
@@ -15,7 +16,6 @@ export function CommitControls({
     connected,
     status,
     receiveStatus,
-    dismissError,
     onRefresh,
     workControlTarget,
     catalogueRefreshing = false,
@@ -25,7 +25,6 @@ export function CommitControls({
     connected: boolean;
     status: IngestStatus;
     receiveStatus: (status: IngestStatus) => void;
-    dismissError: (eventId: string) => void;
     onRefresh: () => Promise<void>;
     workControlTarget: HTMLDivElement | null;
     catalogueRefreshing?: boolean;
@@ -41,11 +40,10 @@ export function CommitControls({
     const selected = selectedShotIds.length > 0;
     const selectedIds = new Set(selectedShotIds);
     const scope = selected ? shots.filter(shot => selectedIds.has(shot.id)) : shots;
-    const skipped = mode === 'import' ? scope.filter((shot) => shot.organization?.skipped).length : 0;
     const candidates = scope.filter(
-        (shot) => mode === "library" ? shot.ingestState === "changes-pending" : !shot.organization?.skipped && shot.ingestState !== "synced" && !hasPendingCommit(shot),
+        (shot) => mode === "library" ? shot.ingestState === "changes-pending" : shot.ingestState !== "synced" && !hasPendingCommit(shot),
     );
-    const syncedCandidates = mode === 'import' ? scope.filter(shot => shot.ingestState === 'synced' && shot.editable && !shot.organization?.skipped) : [];
+    const syncedCandidates = mode === 'import' ? scope.filter(shot => shot.ingestState === 'synced' && shot.editable) : [];
     const blocked = candidates.filter(
         (shot) => !shot.editable || mode === "import" && (!shot.available || !shot.hasThumbnail || shot.thumbnailStatus !== "ready"),
     ).length;
@@ -96,6 +94,7 @@ export function CommitControls({
         setBusyQueues(current => new Set(current).add(queue));
         try {
             receiveStatus(await api.controlQueue(queue, pause));
+            if (queue === 'proxy' && !pause) await api.refreshCatalogue();
         } catch (reason) {
             setErrorTitle(pause ? "Stop error" : "Resume error");
             setError(errorMessage(reason, pause ? "Could not pause the queue." : "Could not resume the queue."));
@@ -128,17 +127,16 @@ export function CommitControls({
     }
 
     const checkingLibrary = status.libraryScan?.state === "checking" || catalogueRefreshing;
-    const failure = status.errors[0];
     return (
         <>
             <WorkActivity status={status} controlTarget={workControlTarget} disabled={!connected} checking={checkingLibrary || refreshing}
-                onRefresh={() => void refreshLibrary()} onQueueControl={(queue, pause) => void controlQueue(queue, pause)} busyQueues={busyQueues} />
+                onError={message => { setErrorTitle("Worker Mode"); setError(message); }} onRefresh={() => void refreshLibrary()} onQueueControl={(queue, pause) => void controlQueue(queue, pause)} busyQueues={busyQueues} />
             <div className="col-start-3 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
                 <span role="status" aria-label="Shot selection summary">
                     {scope.length} {scope.length === 1 ? "shot" : "shots"} {selected ? "selected" : "total"}
-                    {skipped > 0 ? ` (${skipped} skipped)` : ""}
                 </span>
                 <div className="flex shrink-0 items-center gap-3">
+                    <SyncButton shots={mode === 'library' && selected && connected ? scope : []} />
                     <button
                         onClick={() => void openReview()}
                         disabled={
@@ -179,18 +177,6 @@ export function CommitControls({
             )}
             {!review && error && (
                 <ErrorDialog title={errorTitle} message={error} onDismiss={() => setError(null)} />
-            )}
-            {!review && !error && failure && (
-                <ErrorDialog
-                    title={failure.kind === "sync" ? "Export failed" : failure.kind === "proxy" ? "Proxy encoding failed" : "Commit failed"}
-                    message={`${failure.filename}: ${failure.message}`}
-                    onDismiss={() => {
-                        void api
-                            .dismissIngestError(failure.eventId)
-                            .then(() => dismissError(failure.eventId))
-                            .catch((reason) => setError(errorMessage(reason, "Could not dismiss the error.")));
-                    }}
-                />
             )}
         </>
     );

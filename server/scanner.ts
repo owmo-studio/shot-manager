@@ -217,7 +217,7 @@ export class ShotScanner {
     syncedForReview(ids: string[]) {
         const selected = new Set(ids);
         return this.snapshot().shots.filter(shot => selected.has(shot.id) && shot.ingestState === 'synced' && shot.editable &&
-            !shot.organization?.skipped && !this.updatingThumbnails.has(shot.id)).map(shot => ({ id: shot.id, filename: shot.filename, signature: shot.ingestion!.signature }));
+            !this.updatingThumbnails.has(shot.id)).map(shot => ({ id: shot.id, filename: shot.filename, signature: shot.ingestion!.signature }));
     }
 
     validateSyncedRetirement(entries: { id: string; signature: string }[]) {
@@ -265,8 +265,7 @@ export class ShotScanner {
             this.clearingCache || this.ejecting.has(id) ||
             this.updatingThumbnails.has(id) ||
             !shot.organization ||
-            !shot.fingerprint ||
-            shot.organization.skipped
+            !shot.fingerprint
         )
             throw new Error("Shot is not ready to commit.");
         const image = await this.thumbnail(id);

@@ -78,7 +78,6 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await queue.submit(review.token, [a.id, b.id]); // X removal leaves c out of queue.
         await until(() => entered, 'first active transfer');
         assert.equal(scanner.snapshot().shots.filter(shot => !shot.editable).length, 2);
-        assert.equal(scanner.snapshot().shots.find(shot => shot.id === c.id).organization.skipped, false);
         await assert.rejects(scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: 'locked' }), /locked/);
         await assert.rejects(scanner.setThumbnail(a.id, 'data:image/jpeg;base64,/9j/2Q=='), /queued/);
         await assert.rejects(scanner.clearCache(), error => error.statusCode === 409);
@@ -119,18 +118,16 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
             { field: 'scene', operation: 'set', value: 'Changed scene' },
             { field: 'notes', operation: 'set', value: 'Changed notes' },
             { field: 'tags', operation: 'add', value: 'changed' },
-            { field: 'skip', operation: 'set', value: 'true' },
         ]) await scanner.updateOrganization([a.id], action);
         await queue.revert([a.id]);
         let reverted = scanner.snapshot().shots.find(shot => shot.id === a.id);
-        assert.deepEqual(reverted.organization, { identity: null, project: null, scene: '', notes: '', tags: [], group: '', camera: '', rating: null, skipped: true });
+        assert.deepEqual(reverted.organization, { identity: null, project: null, scene: '', notes: '', tags: [], group: '', camera: '', rating: null });
         assert.deepEqual(reverted.ingestion, revertReceipt, 'Revert preserves the successful processing record');
         assert.equal(reverted.ingestState, 'synced', 'Restoring Library attributes restores Synced');
         assert.deepEqual(Buffer.from((await scanner.thumbnail(a.id)).split(',')[1],'base64'), aLibraryThumb, 'Revert restores the exact committed thumbnail');
         assert.ok(reverted.thumbnailRevision > changedThumbnailRevision, 'Restored thumbnails invalidate renderer caches');
         assert.deepEqual(await fs.readFile(aThumbPath),aLibraryThumb,'Revert never writes the Library thumbnail');
         assert.deepEqual(await fs.readFile(jsonPath), libraryJSON, 'Revert never writes Library metadata');
-        await scanner.updateOrganization([a.id], { field: 'skip', operation: 'set', value: 'false' });
 
         await scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: 'Keep if restore fails' });
         await scanner.setThumbnail(a.id,alternateThumb);
@@ -179,7 +176,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         const externalAttributes = { identity: 'Library Identity', project: 'Library Project', scene: 'Library scene', group:'TH01-T02',camera:'B',rating:'usable',notes: 'Library notes', tags: ['library/value'] };
         await fs.writeFile(bJSONPath, JSON.stringify({ ...JSON.parse(bJSON), ...externalAttributes }));
         const restoredExternal = await queue.revert([b.id]);
-        assert.deepEqual(scanner.snapshot().shots.find(shot => shot.id === b.id).organization, { ...externalAttributes, skipped: false }, 'Revert restores current Library values, including nonempty attributes');
+        assert.deepEqual(scanner.snapshot().shots.find(shot => shot.id === b.id).organization, externalAttributes, 'Revert restores current Library values, including nonempty attributes');
         assert.ok(restoredExternal.vocabulary.identity.includes('Library Identity') && restoredExternal.vocabulary.project.includes('Library Project'), 'Restored Identity and Project remain available as options');
         await fs.writeFile(bJSONPath, bJSON);
         await assert.rejects(queue.revert(['../arbitrary']), /no longer available|Invalid shot ID/);
@@ -196,9 +193,6 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'changes-pending');
         await scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: '' });
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'synced', 'Reverting restores synced');
-        await scanner.updateOrganization([a.id], { field: 'skip', operation: 'set', value: 'true' });
-        assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'synced', 'Skip does not alter receipt');
-        await scanner.updateOrganization([a.id], { field: 'skip', operation: 'set', value: 'false' });
         await scanner.updateOrganization([a.id], { field: 'notes', operation: 'set', value: 'Later notes' });
         const extended = JSON.parse(await fs.readFile(jsonPath));
         extended.otherTool = { labels: ['keep'] };

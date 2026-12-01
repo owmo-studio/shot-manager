@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { IngestReview } from "../../shared/ingestion";
 import { secondaryButton as button, primaryButton } from "./buttonStyles";
-import { ClipReviewRow } from "./ClipReviewRow";
+import { ClipReviewRow, ShotList, ShotName } from "./ClipReviewRow";
 import { ModalDialog } from "./ModalDialog";
 
 const bytes = (value: number) =>
@@ -37,7 +37,7 @@ export function CommitReviewDialog({
             </p>
             {retiring > 0 && transfers > 0 && <p className="mt-2 text-xs text-zinc-400">{transfers} to commit · {retiring} synced to remove from workspace.</p>}
             <p className="mt-2 break-all text-sm text-zinc-500">{review.libraryPath}</p>
-            <div className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
+            <ShotList label="Shots to commit">
                 {review.clips.map((clip) => {
                     const included = includedIds.has(clip.id);
                     return (
@@ -50,16 +50,16 @@ export function CommitReviewDialog({
                                 </span>
                             </div>
                             <div className="min-w-0 flex-1 text-sm">
-                                <p className="break-all">
-                                    {clip.filename} {clip.mode !== 'synced' && <span className="text-xs text-zinc-500">{bytes(clip.bytes)}</span>}
-                                </p>
+                                <div className="flex min-w-0 items-baseline gap-2">
+                                    <ShotName name={clip.filename} /> {clip.mode !== 'synced' && <span className="shrink-0 text-xs text-zinc-500">{bytes(clip.bytes)}</span>}
+                                </div>
                                 {review.libraryEdits && clip.proxyReady && <p className="mt-1 text-xs text-zinc-400">Replace Library proxy</p>}
                                 {clip.mode === 'synced' && <p className="mt-1 text-xs text-zinc-500">Remove from workspace.</p>}
                             </div>
                         </ClipReviewRow>
                     );
                 })}
-            </div>
+            </ShotList>
             {error && (
                 <p role="alert" className="mt-3 text-sm text-red-300">
                     {error}

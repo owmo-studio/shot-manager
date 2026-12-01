@@ -27,10 +27,16 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         const config = { version: 1, libraryPath: library, libraryMount: (await inspectLibrary(library)).mount, scratchPath: scratch, scratchMount: (await inspectLibrary(scratch)).mount };
         scanner = new ShotScanner(join(root, 'thumbs'), join(root, 'fingerprints'), join(root, 'drafts.json'));
         let encodeCount = 0, failNext = false;
-        let activeShot, busyScan = false;
+        let activeShot, busyScan = false, holdEncode = false, partial;
         proxies = new ProxyQueue(scanner, async () => config, async (...args) => {
             assert.equal(require('node:path').dirname(args[0]), library);
             encodeCount++;
+            if (holdEncode) {
+                await fs.writeFile(args[1], 'local partial');
+                partial = args[1];
+                await new Promise(resolve => args[3].addEventListener('abort', resolve, { once: true }));
+                args[3].throwIfAborted();
+            }
             if (failNext) {
                 failNext = false;
                 throw new Error('Synthetic encoder failure');
@@ -103,6 +109,17 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         await until(async () => (await readiness()).state === 'filled', 'next scan recovers without user intervention');
         assert.equal(encodeCount, 5);
 
+        await fs.unlink(join(library, first.id + '.proxy.mov'));
+        holdEncode = true;
+        await catalogue.refresh(true);
+        await until(() => !!partial, 'owned encoder has a local partial');
+        enabled = false;
+        await proxies.setWorkerEnabled(false);
+        assert.equal(proxies.status().encoding, false);
+        await assert.rejects(fs.stat(partial), { code: 'ENOENT' });
+        await assert.rejects(fs.stat(require('node:path').dirname(partial)), { code: 'ENOENT' });
+        const released = JSON.parse(await fs.readFile(join(library, first.id + '.processing.json'), 'utf8'));
+        assert.ok(!released.claim && !released.error, 'Worker off releases the claim without recording an encode failure');
         await fs.rename(source + '-ejected', source);
         // Manual Stop leaves active thumbnail work intact and permits new thumbnails.
         const beforeFolder=join(root,'thumbnail-before'), afterFolder=join(root,'thumbnail-after');

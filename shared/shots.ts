@@ -75,6 +75,7 @@ export interface VideoShot {
     pendingProxy?: boolean;
     proxyState?: ProxyState;
     proxyLocation?: 'cache' | 'library';
+    remoteProxy?: boolean;
     proxyPercent?: number;
     proxyError?: string;
     transferPercent?: number;

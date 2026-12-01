@@ -103,6 +103,7 @@ if (!process.versions.electron) {
                     show: false,
                     webPreferences: { ...options.webPreferences, backgroundThrottling: false },
                 });
+                if (options.parent) return;
                 window = this;
                 this.webContents.on("did-finish-load", () => { rendererLoads++; });
             }
@@ -326,20 +327,24 @@ if (!process.versions.electron) {
             assert.equal(importGrouping.group,'TH01-T02');assert.equal(importGrouping.camera,'A');
             await js(`window.desktop.updateOrganization([${JSON.stringify(cardIds[0].replace('shot-',''))}],{field:'all',operation:'clear',value:''})`);
             await until(()=>js(`document.querySelector('[aria-label="Group"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Quality"]').value===''`),'Clear resets grouping controls');
-            assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button, #clip-inspector header input')).map(el=>el.getAttribute('aria-label')).join(',')`),'Set current frame as thumbnail,Skip selected shots,Stop selected shots,Eject selected shot','Import icon button order');
+            assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button, #clip-inspector header input')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Eject selected shot','Import icon button order');
             await until(() => js(`document.querySelector('footer').textContent.includes('1 shot selected')`), 'Footer identifies selected Commit scope');
+            assert.ok(await js(`(() => {
+                const path = document.querySelector('[aria-label="Library location"]').cloneNode();
+                const original = document.querySelector('[aria-label="Library location"]');
+                original.replaceWith(path);
+                const text = '/Volumes/NAS/' + 'long-directory/'.repeat(30) + 'library';
+                path.textContent = text;
+                const fits = path.scrollWidth <= path.clientWidth && path.scrollHeight <= path.clientHeight && path.clientHeight > 40;
+                path.replaceWith(original);
+                return fits;
+            })()`), 'Long Library location wraps fully inside the header');
             await click('Commit');
             await until(() => js(`document.querySelectorAll('dialog [data-review-included]').length===1`), 'Only selected clip enters review');
             await click('Cancel');
-            await js(`document.querySelector('input[aria-label="Skip selected shots"]').click()`);
-            await until(commitDisabled, 'Skipped-only selection disables Commit without falling back');
+            assert.ok(await js(`document.querySelector('footer [aria-label="Export"]').disabled`), 'Import keeps Export disabled');
+            assert.equal(await js(`document.querySelector('footer [aria-label="Export"]').nextElementSibling.textContent.trim()`), 'Commit');
             await selectCard(1, true);
-            await until(() => js(`document.querySelector('footer').textContent.includes('2 shots selected (1 skipped)')`), 'Mixed selection excludes skipped clip');
-            await click('Commit');
-            await until(() => js(`document.querySelectorAll('dialog [data-review-included]').length===1`), 'Skipped selected clip excluded from review');
-            await click('Cancel');
-            await js(`document.querySelector('input[aria-label="Skip selected shots"]').click()`);
-            await until(() => js(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()==='2 shots selected'`), 'Unskipping restores selected eligibility');
             await click('Commit');
             await until(() => js(`document.querySelectorAll('dialog [data-review-included]').length===2`), 'Bulk selection reviews eligible selected shots');
             await click('Cancel');
@@ -377,10 +382,11 @@ if (!process.versions.electron) {
                 (await js('window.desktop.getShots()')).shots.length === 1, 'Successful Commit removes its Import card');
             const publishedId = fs.readdirSync(join(root, 'library')).find(name => name.endsWith('.metadata.json')).split('.')[0];
             assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
-            await js('window.desktop.saveConfigurationLocations({workerMode:true})');
+            await click('Worker Mode');
             await js('window.desktop.refreshCatalogue()');
             await until(() => fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), 'Worker processes a Library original');
-            await js('window.desktop.saveConfigurationLocations({workerMode:false})');
+            await click('Worker Mode');
+            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[aria-label="Refresh Processing"]').disabled`),'Worker off disables Processing refresh');
             const beforeLibraryEdit = Object.fromEntries(['source.mp4', 'thumb.jpg', 'proxy.mov'].map(role => [role, fs.readFileSync(join(root, 'library', `${publishedId}.${role}`))]));
             await js(`document.querySelector('[aria-label^="Filter shots by device:"]').click()`);
             await click('Library');
@@ -452,7 +458,7 @@ if (!process.versions.electron) {
             await js(`(async()=>{ await window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:''}); const r=await window.desktop.reviewLibraryCommit(['${publishedId}']); await window.desktop.startLibraryCommit(r.token,['${publishedId}']); })()`);
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active,'Library reset Commit');
             await until(()=>js(`!document.querySelector('[data-shot-status="changes-pending"]')`),'Reset Library draft settles');
-            assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button')).map(el=>el.getAttribute('aria-label')).join(',')`),'Set current frame as thumbnail,Export,Stop selected shots,Delete','Library icon button order');
+            assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Delete','Library icon button order');
             assert.ok(await js(`document.querySelector('#clip-inspector [aria-label^="Stop selected"]').disabled`),'Library Stop is disabled for idle clips');
             assert.equal(await js(`document.querySelector('#clip-inspector button[aria-label="Delete"]').disabled`),false,'Delete is enabled for editable Library clips');
             await click('Export');
@@ -495,7 +501,7 @@ if (!process.versions.electron) {
             assert.equal(await js(`(() => {
                 const thumbnail = document.querySelector('#shot-${syncSecondId} [data-shot-thumbnail]');
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');
-                return !!thumbnail.querySelector('[data-media-readiness="claimed"]') && bar?.value === 42 && bar.getBoundingClientRect().height === 6;
+                return !!thumbnail.querySelector('[data-media-readiness="claimed"]') && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6;
             })()`),true,'A processing thumbnail shows both the spinner and the Worker progress bar');
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
             await until(()=>js(`document.querySelector('#clip-inspector h2')?.textContent==='2 Selected Shots'`),'Library multi-selection inspector');
@@ -504,8 +510,9 @@ if (!process.versions.electron) {
             assert.equal(await js(`(() => {
                 const row = document.querySelector('dialog [aria-label="Waiting for proxy"]').closest('[data-sync-included]');
                 const name = row.querySelector('p');
+                const ready = document.querySelector('dialog [aria-label="Media ready"]');
                 const style = getComputedStyle(name);
-                return style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && name.scrollWidth > name.clientWidth
+                return ready?.getBoundingClientRect().left === row.querySelector('[aria-label="Waiting for proxy"]').getBoundingClientRect().left && style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && name.scrollWidth > name.clientWidth
                     && name.title.includes(name.textContent) && name.getBoundingClientRect().right <= row.querySelector('button').getBoundingClientRect().left;
             })()`),true,'A long waiting filename truncates on one line and preserves its full name on hover');
             await js("window.desktop.controlQueue('sync', true)");
@@ -539,13 +546,6 @@ if (!process.versions.electron) {
                 fs.readdirSync(join(root, "library")).filter((name) => name.endsWith(".metadata.json")).length,
                 1,
                 "X excludes clip from submission",
-            );
-            assert.equal(
-                await js(
-                    `window.desktop.getShots().then(collection=>collection.shots.filter(shot=>shot.organization.skipped).length)`,
-                ),
-                0,
-                "Review removal preserves Skip",
             );
             let ingested = await js(
                 `window.desktop.getShots().then(collection=>collection.shots.find(shot=>shot.ingestState==='synced'))`,
@@ -867,7 +867,7 @@ if (!process.versions.electron) {
             shotsOverride = { ...shotsOverride, revision: shotsOverride.revision + 1, shots: [...originalQueuedShots, {
                 ...cardCollection.shots[0], id: 'f'.repeat(64), filename: 'Append candidate.mp4',
                 editable: true, available: true, hasThumbnail: true, thumbnailStatus: 'ready', ingestState: undefined,
-                organization: { ...cardCollection.shots[0].organization, skipped: false },
+                organization: { ...cardCollection.shots[0].organization },
             }] };
             backend.emit("message", { type: "shots:changed", change: { revision: shotsOverride.revision, vocabularyRevision: shotsOverride.revision } });
             await until(() => js(`Array.from(document.querySelectorAll('footer button')).some(button=>button.textContent==='Commit'&&!button.disabled)`), 'Commit stays enabled for new candidates during an active transfer');
@@ -949,6 +949,8 @@ if (!process.versions.electron) {
             const beforeStartupRefresh = catalogueRefreshes;
             holdCatalogueRefresh = true;
             await js(`document.querySelector('[aria-label="Confirm clear cache"]').click()`);
+            await until(() => js(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title') && !document.querySelector('[aria-label="Save configuration"]').disabled`), 'Clear Cache keeps Configuration open');
+            await click('Cancel');
             await until(() => rendererLoads > beforeSelectiveClear, "Selective Clear Cache did not reload the renderer");
             await until(
                 () =>
@@ -988,6 +990,8 @@ if (!process.versions.electron) {
             );
             const beforeFullClear = rendererLoads;
             await js(`document.querySelector('[aria-label="Confirm clear cache"]').click()`);
+            await until(() => js(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title') && !document.querySelector('[aria-label="Save configuration"]').disabled`), 'Clear Cache keeps Configuration open');
+            await click('Cancel');
             await until(() => rendererLoads > beforeFullClear, "Full Clear Cache did not reload the renderer");
             await until(() => js(`!document.querySelector('dialog[open]')`), "Second Clear Cache did not finish");
             assert.ok(!fs.existsSync(retainedProxy), "Default Clear Cache deletes proxies");
@@ -1003,6 +1007,8 @@ if (!process.versions.electron) {
             await screenshot("ux-cache");
             const beforeEmptyClear = rendererLoads;
             await js(`document.querySelector('[aria-label="Confirm clear cache"]').click()`);
+            await until(() => js(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title') && !document.querySelector('[aria-label="Save configuration"]').disabled`), 'Clear Cache keeps Configuration open');
+            await click('Cancel');
             await until(() => rendererLoads > beforeEmptyClear, "Empty-workspace Clear Cache did not reload the renderer");
             await until(() => js(`!document.querySelector('dialog[open]') && !!document.querySelector('[data-application-level="ready"]')`), "Empty-workspace Clear Cache did not finish");
             await js("window.desktop.chooseClips()");
@@ -1029,6 +1035,8 @@ if (!process.versions.electron) {
             await until(()=>js(`!!document.querySelector('[aria-label="Confirm clear cache"]')`),'Eject Cache confirmation missing');
             await js(`document.querySelector('[aria-label="Delete metadata"]').click()`);
             await js(`document.querySelector('[aria-label="Confirm clear cache"]').click()`);
+            await until(() => js(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title') && !document.querySelector('[aria-label="Save configuration"]').disabled`), 'Clear Cache keeps Configuration open after Eject');
+            await click('Save configuration');
             await until(()=>rendererLoads>loadsBeforeEjectedClear,'Cache clear after Eject did not reload');
             await until(()=>js(`document.querySelectorAll('[data-shot-card]').length===1`),'Cache clear reintroduced an ejected clip');
             await js(`window.desktop.chooseClips()`);
@@ -1102,6 +1110,40 @@ if (!process.versions.electron) {
                 return record.libraryBaseline===undefined && record.ingestion===undefined;
             }),'Delete clears selected remote references');
             assert.equal(fs.readdirSync(join(root,'source')).length,originalCount,'Delete preserves original source files');
+            await openConfiguration();
+            await click('Clear Cache');
+            await click('Confirm clear cache');
+            await until(() => js(`!!document.querySelector('#configuration-title') && !document.querySelector('#clear-cache-title') && !document.querySelector('[aria-label="Save configuration"]').disabled`), 'Cache cleared before location change');
+            assert.equal((await js('window.desktop.refreshCatalogue()')).libraryPath, null, 'Library polling is suspended while Configuration remains open');
+            await click('Clear Library location');
+            await click('Save configuration');
+            await until(() => js(`!document.querySelector('dialog[open]') && document.querySelector('[aria-label="Library location"]')?.textContent.trim()==='Library Not Configured'`), 'Save applies cleared Library');
+            assert.equal((await js('window.desktop.getLibrary()')).libraryPath, null);
+            backend.emit('message', { type: 'diagnostic', operation: 'Processing', message: 'Synthetic diagnostic', shot: 'example.mov' });
+            backend.emit('message', { type: 'diagnostic', operation: 'Processing', message: 'Synthetic diagnostic', shot: 'example.mov' });
+            for (let attempt = 0; attempt < 2; attempt++) {
+                await click('Session diagnostics');
+                await until(() => window.getChildWindows().length === 1, 'Diagnostics opened');
+                const viewer = window.getChildWindows()[0];
+                await until(() => viewer?.webContents.executeJavaScript(`document.querySelector('main')?.innerText.includes('Synthetic diagnostic')`), 'Floating log retains session errors');
+                const entry = await viewer.webContents.executeJavaScript(`window.desktop.getDiagnostics().then(entries => entries.find(entry => entry.message === 'Synthetic diagnostic'))`);
+                assert.equal(await viewer.webContents.executeJavaScript(`getComputedStyle(document.querySelector('li p')).userSelect`), 'text');
+                assert.equal(entry.count, 2);
+                assert.equal(entry.shot, 'example.mov');
+                if (attempt === 1) {
+                    const evaluate = code => viewer.webContents.executeJavaScript(code);
+                    await evaluate(`Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>{window.testClipboard=text}}});
+                        Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Copy to clipboard').click()`);
+                    await until(() => evaluate(`window.testClipboard?.includes('Processing · example.mov ×2') && window.testClipboard.includes('Synthetic diagnostic')`), 'Copies complete session diagnostics');
+                    await evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Clear').click()`);
+                    await until(() => evaluate(`document.querySelector('main').innerText.includes('No errors this session.') && Array.from(document.querySelectorAll('header button')).every(button=>button.disabled)`), 'Clear empties the session log');
+                    await until(() => js(`document.querySelector('[aria-label="Session diagnostics"]').classList.contains('text-zinc-400')`), 'Clear resets the footer indicator');
+                    backend.emit('message', { type: 'diagnostic', operation: 'Processing', message: 'New diagnostic after clear' });
+                    await until(() => evaluate(`document.querySelector('main').innerText.includes('New diagnostic after clear') && !document.querySelector('main').innerText.includes('Synthetic diagnostic')`), 'Log continues after clearing');
+                }
+                viewer.close();
+                await until(() => window.getChildWindows().length === 0, 'Diagnostics closed independently');
+            }
             await fs.promises.writeFile(join(root, "validated"), "passed");
             clearTimeout(timer);
             console.log(

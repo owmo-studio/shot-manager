@@ -22,13 +22,20 @@ const { build, Platform, Arch } = require('electron-builder');
         } finally { rmSync(temporary, { recursive: true, force: true }); }
     }
     const output = await build({
-        targets: Platform.MAC.createTarget('dir', Arch[process.arch]), publish: 'never',
+        targets: Platform.MAC.createTarget('dmg', Arch[process.arch]), publish: 'never',
         config: {
             appId: workerTest ? 'org.shotmanager.worker-test' : 'org.shotmanager.desktop', productName, extends: null,
             ...(workerTest ? { extraMetadata: { productName } } : {}),
             directories: { output: outputDirectory, buildResources: 'resources/icon' },
             electronDist: join(dirname(require.resolve('electron')), 'dist'),
-            files: ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'package.json', 'LICENSE'],
+            files: ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'resources/icon/menuBarTemplate*.png', 'package.json', 'LICENSE'],
+            dmg: { contents: [{ x: 140, y: 155, type: 'file' }, { x: 420, y: 155, type: 'link', path: '/Applications' }] },
+            afterPack: async ({ appOutDir }) => {
+                const plist = join(appOutDir, productName + '.app', 'Contents', 'Info.plist');
+                for (const key of ['NSMicrophoneUsageDescription', 'NSAudioCaptureUsageDescription']) {
+                    execFileSync('/usr/bin/plutil', ['-remove', key, plist]);
+                }
+            },
             npmRebuild: false,
             mac: { category: 'public.app-category.video', icon: 'resources/icon/AppIcon.icns', identity: '-', hardenedRuntime: false, notarize: false },
         },

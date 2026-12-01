@@ -12,6 +12,7 @@ export type ProxyState = 'missing' | 'queued' | 'encoding' | 'ready' | 'unverifi
 export type WorkQueue = 'proxy' | 'commit' | 'sync';
 export type StoppableTransfer = Exclude<WorkQueue, 'proxy'>;
 export const isWorkQueue = (value: unknown): value is WorkQueue => value === 'proxy' || value === 'commit' || value === 'sync';
+export type StopScope = StoppableTransfer | 'library';
 export interface IngestReview {
     token: string;
     libraryPath: string;
@@ -39,7 +40,7 @@ export interface IngestStatus {
     // Internal refresh signal for metadata-only Library saves. These saves do not
     // get a fourth progress bar.
     metadataRevision?: number;
-    work?: { paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
+    work?: { workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
         current?: { id: string; percent: number } };
     // Independent active transfer lanes; current is the Commit worker.
     current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync' };
@@ -48,7 +49,6 @@ export interface IngestStatus {
     acceptedReviews?: string[];
 }
 
-// Stable descriptive state: Skip and selection deliberately do not contribute.
 export function ingestAttributes(attributes: ClipAttributes): ClipAttributes {
     return { identity: attributes.identity, project: attributes.project, scene: attributes.scene,
         notes: attributes.notes, tags: [...attributes.tags], group: attributes.group ?? '', camera: attributes.camera ?? '', rating: attributes.rating ?? null };

@@ -2,7 +2,7 @@ import { ClipViewProvider } from "./ClipViewContext";
 import type { LibraryCollection } from "../../shared/library";
 import { canStopClip, hasPendingCommit } from "./clipState";
 import { AppError, errorMessage } from '../../shared/errors';
-import type { StoppableTransfer } from '../../shared/ingestion';
+import type { StopScope } from '../../shared/ingestion';
 import type { DragEvent } from "react";
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -18,6 +18,7 @@ import { orderedShots, useShotSelection } from "./shotSelection";
 import { ClipFilterPanel } from './ClipFilterPanel';
 import { useClipWorklist } from './clipWorklist';
 import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
+import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
 import { CommitControls } from "./CommitControls";
 import { useWorkStatus } from "./useWorkStatus";
@@ -38,6 +39,19 @@ function appClosing(error: unknown) {
 function App() {
     const [status, setStatus] = useState<BackendStatus>({ state: "starting", message: "Starting backend…" });
     const workStatus = useWorkStatus(status.state === 'connected');
+    const [hasDiagnostics, setHasDiagnostics] = useState(false);
+    useEffect(() => {
+        let version = 0;
+        const refresh = () => {
+            const current = ++version;
+            void window.desktop.getDiagnostics?.().then(entries => {
+                if (current === version) setHasDiagnostics(entries.length > 0);
+            }).catch(() => undefined);
+        };
+        const unsubscribe = window.desktop.onDiagnosticsChanged?.(refresh);
+        refresh();
+        return () => { version++; unsubscribe?.(); };
+    }, []);
     const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
     const [tab, setTab] = useState<'import' | 'library'>('import');
     const newestFirst = true;
@@ -62,12 +76,8 @@ function App() {
     const displayedShots = orderedShots(visibleCollection.shots, newestFirst);
     const selectableShots = displayedShots
         .filter((shot) => shot.editable);
-    const selectedLocked = selectedShots.some((shot) => !shot.editable);
-    const selectedSkippedCount = selectedShots.filter(shot => shot.organization?.skipped).length;
     const navigationKey = JSON.stringify({ orderedIds: displayedShots.map((shot) => shot.id), selectableIds: selectableShots.map((shot) => shot.id) });
     const keyboardNavigation = useRef(false);
-    const skipPending = useRef(new Set<string>());
-    const [skipError, setSkipError] = useState<string | null>(null);
 
     const clearEditingSelection = useCallback(() => {
         keyboardNavigation.current = false;
@@ -84,16 +94,6 @@ function App() {
         }
         selection.dispatch({ type: "select", id, orderedIds: displayedShots.map((shot) => shot.id),
             additive: modifiers.ctrlKey || modifiers.metaKey, range: modifiers.shiftKey });
-    }
-
-    async function changeSkip(ids: string[], skipped: boolean) {
-        if (!ids.length || ids.some(id => skipPending.current.has(id) || !shotCollection.shots.some(shot => shot.id === id && shot.editable))) return;
-        ids.forEach(id => skipPending.current.add(id));
-        try {
-            const result = await window.desktop.updateOrganization([...new Set(ids)], { field: 'skip', operation: 'set', value: skipped ? 'true' : 'false' });
-            receiveShots(result.collection);
-        } catch (error) { setSkipError(errorMessage(error, 'Could not save Skip.')); }
-        finally { ids.forEach(id => skipPending.current.delete(id)); }
     }
 
     useEffect(() => {
@@ -148,7 +148,6 @@ function App() {
 
     const [addingClips, setAddingClips] = useState(false);
     const [workspaceError, setWorkspaceError] = useState<string | null>(null);
-    const refreshFailed = useRef(false);
     const [communicationError, setCommunicationError] = useState(false);
     const [deleteTargets, setDeleteTargets] = useState<VideoShot[] | null>(null);
     const [reencodeIds, setReencodeIds] = useState<string[] | null>(null);
@@ -162,7 +161,7 @@ function App() {
     }), [reencodeEnabled, selectedShots]);
     const [orphanCleanupOpen, setOrphanCleanupOpen] = useState(false);
     useEffect(() => window.desktop.onOrphanCleanupRequested(() => setOrphanCleanupOpen(true)), []);
-    const [clipAction, setClipAction] = useState<{ kind: 'eject' | StoppableTransfer; shots: VideoShot[] } | null>(null);
+    const [clipAction, setClipAction] = useState<{ kind: 'eject' | StopScope; shots: VideoShot[] } | null>(null);
     const [clipActionError, setClipActionError] = useState<string | null>(null);
     const [clipActionBusy, setClipActionBusy] = useState(false);
     const clipActionMutation = useRef(false);
@@ -280,11 +279,11 @@ function App() {
 
     function requestStop() {
         if (clipActionMutation.current) return;
-        const kind = tab === 'library' ? 'sync' : 'commit';
+        const kind = tab === 'library' ? 'library' : 'commit';
         const shots = selectedShots.filter(shot => canStopClip(shot, kind));
         if (!shots.length) return;
         setClipActionError(null);
-        setClipAction({ kind, shots });
+        setClipAction({ kind: kind === 'library' && shots.every(shot => shot.workKind === 'sync') ? 'sync' : kind, shots });
     }
 
     async function confirmClipAction() {
@@ -295,13 +294,14 @@ function App() {
         const { kind, shots } = clipAction;
         try {
             const ids = shots.map(shot => shot.id);
-            const collection = kind === 'eject' ? await window.desktop.ejectClips(ids) : await window.desktop.cancelClips(ids, kind);
-            if (kind === 'sync') receiveLibrary(collection);
+            const collection = kind === 'eject' ? await window.desktop.ejectClips(ids) : await window.desktop.cancelClips(ids, kind,
+                kind === 'library' ? shots.filter(shot => shot.workKind !== 'sync').map(shot => shot.id) : undefined);
+            if (kind === 'sync' || kind === 'library') receiveLibrary(collection);
             else receiveShots(collection);
             setClipAction(null);
         } catch (error) {
             setClipActionError(errorMessage(error, kind === 'eject' ? "Could not eject the selected shots."
-                : kind === 'sync' ? "Could not stop the selected exports." : "Could not stop the selected commits."));
+                : kind === 'library' ? "Could not stop the selected Library work." : kind === 'sync' ? "Could not stop the selected exports." : "Could not stop the selected commits."));
         } finally { setClipActionBusy(false); clipActionMutation.current = false; }
     }
 
@@ -360,7 +360,6 @@ function App() {
                     try {
                         const currentShots = await window.desktop.getShots();
                         if (!disposed) {
-                            refreshFailed.current = false;
                             setCommunicationError(false);
                             receiveShots(currentShots);
                             setWorkspaceLoaded(true);
@@ -368,10 +367,6 @@ function App() {
                     } catch (error) {
                         if (appClosing(error)) throw error;
                         if (!disposed) setCommunicationError(true);
-                        if (!disposed && !refreshFailed.current) {
-                            refreshFailed.current = true;
-                            setWorkspaceError("Could not refresh the workspace. The app will retry shortly.");
-                        }
                     }
                 }
             } catch (error) {
@@ -436,12 +431,7 @@ function App() {
                     ) : tab === 'library' ? (
                         <div className={`w-full ${libraryCollection.shots.length ? 'self-start' : 'self-stretch flex flex-col'}`} aria-busy={libraryCollection.refreshing}>
                             {libraryCollection.refreshing && <p role="status" className="sr-only">Refreshing Library…</p>}
-                            {libraryCollection.libraryPath && libraryCollection.error && <p role="status" className="px-5 pt-4 text-left text-xs text-red-300">{libraryCollection.error}</p>}
-                            {libraryCollection.warnings.length > 0 && <details className="px-5 pt-4 text-left text-xs text-amber-300">
-                                <summary className="cursor-pointer">{libraryCollection.warnings.length} {libraryCollection.warnings.length === 1 ? 'shot needs' : 'shots need'} attention</summary>
-                                <ul className="mt-2 space-y-1">{libraryCollection.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
-                            </details>}
-                            {libraryCollection.shots.length ? <ShotGrid key="library-grid" collection={visibleCollection} newestFirst={newestFirst}
+                            {libraryCollection.shots.length ? <ShotGrid failures={workStatus.status.errors} key="library-grid" collection={visibleCollection} newestFirst={newestFirst}
                                 selectedShotIds={selection.editingIds} onSelect={selectShot} /> : <div className="flex flex-1 items-center justify-center">
                                 <div className="max-w-md p-10">
                                     <h2 className="text-xl font-medium tracking-tight">{!libraryCollection.libraryPath ? 'Library Not Configured' : libraryCollection.refreshing ? 'Refreshing Library…' : libraryCollection.error ? 'Library Unavailable' : 'Library Empty'}</h2>
@@ -478,9 +468,8 @@ function App() {
                         onOrganizationUpdated={receiveView}
                         onDelete={() => setDeleteTargets([...selectedShots])}
                         onEject={() => requestEject(selectedShots.map(shot => shot.id))} onStop={requestStop} clipActionBusy={clipActionBusy}
-                        shots={orderedShots(selectedShots, newestFirst)} skippedCount={selectedSkippedCount} disabled={selectedLocked}
+                        shots={orderedShots(selectedShots, newestFirst)}
                         width={inspectorWidth} onResize={setInspectorWidth}
-                        onSkipChange={(skipped) => changeSkip(selectedShots.map((shot) => shot.id), skipped)}
                     /> : <ClipInspector
                         onOrganizationUpdated={receiveView}
                         onDelete={() => setDeleteTargets([...selectedShots])}
@@ -489,7 +478,6 @@ function App() {
                         shot={inspectedShot}
                         width={inspectorWidth}
                         onResize={setInspectorWidth}
-                        onSkipChange={(skipped) => changeSkip(selectedShots.map((shot) => shot.id), skipped)}
                     />}
             </main>
             {deleteTargets && <LibraryDeleteDialog shots={deleteTargets} onClose={() => setDeleteTargets(null)} />}
@@ -498,22 +486,32 @@ function App() {
             {clipAction && <ClipActionDialog key={clipAction.kind} action={clipAction.kind} shots={clipAction.shots} busy={clipActionBusy} error={clipActionError}
                 onCancel={() => { if (!clipActionBusy) setClipAction(null); }}
                 onConfirm={() => void confirmClipAction()} />}
-            {!clipAction && skipError && <ErrorDialog title="Skip could not be saved" message={skipError} onDismiss={() => setSkipError(null)} />}
-            {!clipAction && !skipError && workspaceError && <ErrorDialog title="Workspace error" message={workspaceError} onDismiss={() => setWorkspaceError(null)} />}
-            {!clipAction && !skipError && !workspaceError && tab === 'import' && unavailableDirectories.length > 0 && <DirectoryUnavailableDialog
+            {!clipAction && workspaceError && <ErrorDialog title="Workspace error" message={workspaceError} onDismiss={() => setWorkspaceError(null)} />}
+            {!clipAction && !workspaceError && tab === 'import' && unavailableDirectories.length > 0 && <DirectoryUnavailableDialog
                 directories={unavailableDirectories} onDismiss={() => setUnavailableDirectories([])}
                 onEject={ids => { setUnavailableDirectories([]); requestEject(ids); }} />}
             <footer className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-5 border-t border-white/8 px-5 py-2.5 text-xs text-zinc-500">
-                <ApplicationIndicator backend={status} communicationError={communicationError} />
-                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} dismissError={workStatus.dismissError} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
+                <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
+                    <ApplicationIndicator backend={status} communicationError={communicationError} />
+                    <button aria-label="Session diagnostics" title="Session diagnostics" onClick={() => {
+                        void window.desktop.openDiagnostics().catch(error => setWorkspaceError(errorMessage(error, 'Could not open diagnostics.')));
+                    }} className={`grid size-7 shrink-0 place-items-center rounded hover:bg-white/8 ${hasDiagnostics ? 'text-amber-400' : 'text-zinc-400'}`}>
+                        <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+                    </button>
+                </div>
+                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
             </footer>
         </div></ClipViewProvider>
     );
 }
 
 initializeDesktop();
-createRoot(document.getElementById("root")!).render(
-    <StrictMode>
-        <App />
-    </StrictMode>,
-);
+const root = createRoot(document.getElementById("root")!);
+if (window.location.hash === '#diagnostics') {
+    document.title = 'Session diagnostics';
+    root.render(<Diagnostics />);
+} else {
+    const render = () => root.render(<StrictMode><App /></StrictMode>);
+    if (window.desktop.resumeLibraryPolling) void window.desktop.resumeLibraryPolling().then(render, render);
+    else render();
+}

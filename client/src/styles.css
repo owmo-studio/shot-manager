@@ -32,6 +32,12 @@ body {
   -webkit-user-select: none;
 }
 
+.diagnostics-log,
+.diagnostics-log * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 @keyframes shot-card-enter {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
@@ -75,6 +81,7 @@ body {
   background: #facc15;
 }
 
+.shot-work-progress[data-remote="true"]::-webkit-progress-value,
 .shot-work-progress:indeterminate::-webkit-progress-bar {
   background: repeating-linear-gradient(120deg, #facc15 0 5px, #524621 5px 10px);
 }

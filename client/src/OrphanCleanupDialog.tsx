@@ -1,3 +1,4 @@
+import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../shared/errors';
 import type { OrphanDataReview, OrphanDataResult } from '../../shared/library';
@@ -46,21 +47,21 @@ export function OrphanCleanupDialog({ onClose }: { onClose: () => void }) {
                 {files.length ? `Permanently delete ${files.length} orphaned ${files.length === 1 ? 'file' : 'files'} from the Library?`
                     : review.files.length ? 'All files were excluded.' : 'No orphaned files available for cleanup.'}
             </p>
-            {files.length > 0 && <ul aria-label="Orphaned files" className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
-                {files.map(file => <li key={file.id} className="flex items-center gap-3 border-b border-white/8 p-3 last:border-0">
-                    <span className="min-w-0 flex-1 break-all text-sm">{file.filename}</span>
+            {files.length > 0 && <ShotList label="Orphaned files">
+                {files.map(file => <ClipReviewRow key={file.id} filename={file.filename}>
+                    <div className="min-w-0 flex-1"><ShotName name={file.filename} /></div>
                     <button type="button" className={inspectorButton} disabled={busy}
                         aria-label={`Keep ${file.filename}`} title="Keep file"
                         onClick={() => setExcluded(current => new Set(current).add(file.id))}>×</button>
-                </li>)}
-            </ul>}
+                </ClipReviewRow>)}
+            </ShotList>}
         </>}
         {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
         {result && <>
             <p role="status" className="mt-3 text-sm text-zinc-400">{result.deleted} {result.deleted === 1 ? 'file' : 'files'} deleted.</p>
             {result.stopped && <p role="alert" className="mt-3 text-sm text-red-300">{result.stopped}</p>}
             {result.errors.length > 0 && <ul aria-label="File deletion errors" className="mt-3 max-h-[45vh] space-y-2 overflow-y-auto text-sm text-red-300">
-                {result.errors.map(file => <li key={file.filename} className="break-all"><p>{file.filename}</p><p>{file.message}</p></li>)}
+                {result.errors.map(file => <li key={file.filename} className="break-all"><ShotName name={file.filename} /><p>{file.message}</p></li>)}
             </ul>}
         </>}
         <div className="mt-5 flex justify-end gap-3">

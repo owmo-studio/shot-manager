@@ -1,4 +1,4 @@
-import type { IngestReview, IngestStatus, StoppableTransfer, WorkQueue } from './ingestion'
+import type { IngestReview, IngestStatus, StopScope, WorkQueue } from './ingestion'
 import type { DiscoveryRequest, ShotChange, ShotCollection, ShotDetails } from './shots'
 import type { ViewingLut } from './viewing'
 import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
@@ -26,6 +26,7 @@ export interface AppConfiguration {
   version: 1
   libraryPath: string | null
   workerMode?: boolean
+  startHidden?: boolean
   libraryMount?: string
   scratchPath?: string | null
   scratchMount?: string
@@ -33,7 +34,7 @@ export interface AppConfiguration {
 
 // Opaque capability for a directory selected by the native picker; not yet saved.
 export interface LocationChoice { token: string; path: string }
-export interface LocationChanges { workerMode?: boolean; library?: string | null }
+export interface LocationChanges { startHidden?: boolean; workerMode?: boolean; library?: string | null }
 export interface CacheSelection { metadata: boolean; thumbnails: boolean; fingerprints: boolean; proxies: boolean; catalogue?: boolean }
 
 export interface CacheSummary {
@@ -60,11 +61,18 @@ export interface LocalDataSummary extends CacheSummary {
   clips: number
 }
 
+export interface DiagnosticEntry { operation: string; message: string; shot?: string; time: number; count: number }
+
 export interface DesktopAPI {
+  clearDiagnostics: () => Promise<void>
+  openDiagnostics: () => Promise<void>
+  getDiagnostics: () => Promise<DiagnosticEntry[]>
+  onDiagnosticsChanged: (listener: () => void) => () => void
   chooseSyncDestination: () => Promise<LocationChoice | null>
   reviewLibrarySync: (shotIds: string[], destinationToken: string) => Promise<SyncReview>
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
+  resumeLibraryPolling: () => Promise<void>
   refreshCatalogue: () => Promise<LibraryCollection>
   onLibraryChanged: (listener: (change: ShotChange) => void) => () => void
   getLibraryVocabulary: () => Promise<TagVocabulary>
@@ -116,7 +124,7 @@ export interface DesktopAPI {
   chooseClips: () => Promise<DiscoveryRequest | null>
   addDroppedClips: (file: File) => Promise<DiscoveryRequest>
   getShots: () => Promise<ShotCollection>
-  cancelClips: (shotIds: string[], kind?: StoppableTransfer) => Promise<ShotCollection>
+  cancelClips: (shotIds: string[], kind?: StopScope, libraryCommitIds?: string[]) => Promise<ShotCollection>
   ejectClips: (shotIds: string[]) => Promise<ShotCollection>
   onShotsChanged: (listener: (change: ShotChange) => void) => () => void
   getShotThumbnail: (id: string) => Promise<string | null>

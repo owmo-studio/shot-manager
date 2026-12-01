@@ -64,6 +64,7 @@ export class LibraryCatalogue {
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
         entries: { metadata: LibraryMetadata; assets: DeleteAsset[] }[] };
     private orphanReview?: { token: string; location: LibraryLocation; created: number; assets: OrphanAsset[] };
+    onDiagnostic?: (operation: string, message: string, shot?: string) => void;
     onChange?: () => void;
     constructor(private scanner: ShotScanner, private configured: () => Promise<string | null>,
         private inspect: () => Promise<LibraryLocation>, private queue: IngestQueue, private file?: string,
@@ -77,6 +78,7 @@ export class LibraryCatalogue {
                 if (this.state.path !== location.path) return;
                 await this.processing.validate(location);
                 const record = await readProcessing(location, id);
+                if (record?.error) this.onDiagnostic?.('Processing', record.error, this.state.entries.find(entry => entry.metadata.id === id)?.metadata.originalFilename);
                 if (record) this.records.set(id, record);
                 if (published) {
                     const entry = this.state.entries.find(item => item.metadata.id === id);
@@ -160,7 +162,7 @@ export class LibraryCatalogue {
         const shots: VideoShot[] = entries.map(entry => {
             const m = entry.metadata;
             const draft = drafts[organizationKey(m.fingerprint)];
-            const organization = draft?.data ?? { ...ingestAttributes(m), skipped: false };
+            const organization = draft?.data ?? ingestAttributes(m);
             const lock = this.scanner.commitLock(m.id);
             const baselineDigest = entry.thumbnailDigest ?? (receiptMatchesLibrary(draft?.ingestion, path) ? draft?.ingestion?.thumbnailDigest : undefined);
             const pendingThumbnail = thumbnailDraftChanged(draft?.thumbnailDraft?.digest, entry.thumbnail, baselineDigest);
@@ -186,7 +188,7 @@ export class LibraryCatalogue {
                 relativePath: entry.source ?? '', bytes: m.bytes, timestamp: m.recordedAt, dateSource: m.dateSource,
                 dateEvidence: m.dateEvidence, dateConfidence: m.dateConfidence, cameraModel: m.metadata.device.model,
                 durationSeconds: m.durationSeconds, metadata: m.metadata, fingerprint: m.fingerprint,
-                organization: { ...organization, skipped: false },
+                organization,
                 libraryBaseline: draft?.libraryBaseline ?? ingestAttributes(m),
                 libraryCommitRevision: commitRevisions.get(m.id),
                 ingestion: draft?.ingestion,
@@ -198,6 +200,7 @@ export class LibraryCatalogue {
                 ingestState: (replacement ? undefined : lock) ?? (changed ? 'changes-pending' : undefined),
                 workKind, transferPercent: this.scanner.transferPercent(m.id),
                 pendingProxy, proxyState: current || readiness.state === 'claimed' ? 'encoding' : replacement ? 'queued' : pendingProxy || entry.proxy ? 'ready' : 'missing',
+                remoteProxy: !current && readiness.state === 'claimed',
                 proxyPercent: current?.percent ?? (readiness.state === 'claimed' ? record?.claim?.percent : undefined),
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
                 mediaReadiness: readiness,
@@ -251,6 +254,7 @@ export class LibraryCatalogue {
                                 if (!proxy || !Number(proxy.split(':')[2])) throw new Error('Library proxy is empty or unavailable.');
                             } else {
                                 let record = await readProcessing(location, id);
+                                if (record?.error) this.onDiagnostic?.('Processing', record.error, metadata.originalFilename);
                                 if (enabled && sources.length === 1 && thumbIdentity && (!record || record.error || record.claim && record.claim.until <= Date.now())) {
                                     signal.throwIfAborted();
                                     await this.processing.change(location, id, 'queue', randomUUID());
@@ -262,6 +266,7 @@ export class LibraryCatalogue {
                         } catch (error) {
                             if (old.has(id)) entries.set(id, old.get(id)!);
                             verified.set(id, { path: location.path, error: error instanceof Error ? error.message : String(error) });
+                            this.onDiagnostic?.('Library refresh', error instanceof Error ? error.message : String(error), entries.get(id)?.metadata.originalFilename ?? id);
                             if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
                         }
                     }
@@ -300,6 +305,7 @@ export class LibraryCatalogue {
                 }
             } catch (error) {
                 if (!signal.aborted) this.error = error instanceof Error ? error.message : String(error);
+                if (!signal.aborted && this.error && this.error !== 'Library Not Configured') this.onDiagnostic?.('Library refresh', this.error);
                 // A failed scan cannot schedule new work. The current Worker
                 // checks its own Library and claim before renewal and publication.
                 this.proxies?.setLibraryJobs([]);
@@ -555,7 +561,6 @@ export class LibraryCatalogue {
     async update(ids: string[], action: OrganizationAction) {
         await this.load();
         if (await this.configured() !== this.state.path) throw new Error('The Library changed. Refresh it first.');
-        if (action.field === 'skip') throw new Error('Skip is only available in Import.');
         const entries = this.selected(ids);
         await this.scanner.organization.update(entries.map(entry => entry.metadata.fingerprint), action, () => this.scanner.canEditLibrary(ids));
         await this.scanner.reloadOrganizations(); this.changed();

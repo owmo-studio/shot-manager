@@ -17,10 +17,7 @@ export interface ClipAttributes {
     camera: string;
     rating: ClipRating;
 }
-// Skip is a draft status, independent of descriptive attributes and editing selection.
-export interface ShotOrganization extends ClipAttributes {
-    skipped: boolean;
-}
+export type ShotOrganization = ClipAttributes;
 export type TagVocabulary = Record<TagField, string[]>;
 export interface OptionRemovalPlan {
     reviewToken: string;
@@ -31,10 +28,9 @@ export type OrganizationAction =
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
     | { field: 'group' | 'camera' | 'rating'; operation: 'set'; value: string }
-    | { field: 'skip'; operation: 'set'; value: 'true' | 'false' }
     | { field: 'all'; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], group: '', camera: '', rating: null });
-export const emptyOrganization = (): ShotOrganization => ({ ...emptyAttributes(), skipped: false });
+export const emptyOrganization = emptyAttributes;
 export const emptyVocabulary = (): TagVocabulary => ({ identity: [], project: [], tags: [] });
 
 export function validateClipAttributes(value: unknown): ClipAttributes {
@@ -104,7 +100,6 @@ export function validateOrganizationAction(action: OrganizationAction): Organiza
     if ((action.field === 'group' || action.field === 'camera') && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeGroupingText(action.value) };
     if (action.field === 'rating' && action.operation === 'set' && ['', 'preferred', 'usable', 'low'].includes(action.value)) return action;
     if (action.field === 'scene' && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeScene(action.value) };
-    if (action.field === 'skip' && action.operation === 'set' && ['true', 'false'].includes(action.value)) return action;
     if (action.field === 'all' && action.operation === 'clear' && action.value === '') return action;
     if (action.field === 'notes' && action.operation === 'set' && typeof action.value === 'string' && action.value.length <= 10000) return action;
     if (TAG_FIELDS.includes(action.field as TagField) && ['add', 'remove'].includes(action.operation) && typeof action.value === 'string') {

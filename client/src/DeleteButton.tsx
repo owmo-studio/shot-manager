@@ -1,3 +1,4 @@
+import { ClipReviewRow, ShotName, ShotList } from './ClipReviewRow';
 import { useEffect, useRef, useState } from 'react';
 import type { VideoShot } from '../../shared/shots';
 import type { LibraryDeleteReview } from '../../shared/library';
@@ -53,21 +54,14 @@ export function LibraryDeleteDialog({ shots, onClose }: { shots: VideoShot[]; on
     return <><ModalDialog titleId="delete-title" title="Ready to Delete?" busy={busy} onCancel={onClose}>
         <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>
         <p className="mt-2 text-sm text-zinc-500">Delete all associated Library files and their local metadata.</p>
-        <div aria-label="Affected shots" className="mt-4 max-h-[45vh] overflow-y-auto rounded-lg border border-white/10">
-            {clips.map(clip => {
-                const removed = excluded.includes(clip.id);
-                return <div key={clip.id} data-delete-included={!removed}
-                    className={`flex items-start gap-3 border-b border-white/8 p-3 last:border-0 ${removed ? 'bg-white/[0.02]' : ''}`}>
-                    <div className={`flex min-h-7 min-w-0 flex-1 items-center gap-3 ${removed ? 'opacity-40' : ''}`}>
-                        <span className="min-w-16 shrink-0 rounded bg-red-400/10 px-2 py-0.5 text-center text-xs text-red-300">Delete</span>
-                        <p className="min-w-0 break-all text-sm">{clip.filename}</p>
-                    </div>
-                    <button disabled={busy} aria-label={`${removed ? 'Restore' : 'Remove'} ${clip.filename} ${removed ? 'to' : 'from'} Delete`} aria-pressed={removed}
-                        onClick={() => setExcluded(current => removed ? current.filter(id => id !== clip.id) : [...current, clip.id])}
-                        className="grid size-7 shrink-0 place-items-center rounded text-2xl leading-none text-zinc-400 hover:bg-white/8 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40">{removed ? '−' : '×'}</button>
-                </div>;
-            })}
-        </div>
+        <ShotList label="Affected shots">
+            {clips.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} included={!excluded.includes(clip.id)}
+                context="Delete" busy={busy} onToggle={() => setExcluded(current => current.includes(clip.id)
+                    ? current.filter(id => id !== clip.id) : [...current, clip.id])}>
+                <span className="min-w-16 shrink-0 rounded bg-red-400/10 px-2 py-0.5 text-center text-xs text-red-300">Delete</span>
+                <ShotName name={clip.filename} />
+            </ClipReviewRow>)}
+        </ShotList>
         {error && <p role="alert" className="mt-3 text-xs text-red-300">{error}</p>}
         <div className="mt-5 flex justify-end gap-3">
             <button autoFocus disabled={busy} onClick={onClose} className={secondaryButton}>Cancel</button>

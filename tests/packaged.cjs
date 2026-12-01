@@ -7,7 +7,7 @@ if (!process.versions.electron) {
     const root = fs.realpathSync(fs.mkdtempSync(join(require('node:os').tmpdir(), 'shot-manager-package-check-')));
     const bundle = resolve(process.argv[2] || `release/${process.arch === 'arm64' ? 'mac-arm64' : 'mac'}/Shot Manager.app`);
     try {
-        for (const name of ['existing-profile','library','source']) fs.mkdirSync(join(root,name));
+        for (const name of ['existing-profile','library','source','export']) fs.mkdirSync(join(root,name));
         // An existing installation can reuse its profile through a directory symlink.
         fs.symlinkSync('existing-profile', join(root, 'profile'));
         execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','0.3','-c:v','libx264','-pix_fmt','yuv420p',join(root,'source','sample.mp4')]);
@@ -42,7 +42,7 @@ if (!process.versions.electron) {
             backend=fork(path,args,options);return backend;
         }},
         shell:{...electron.shell,openPath:async folder=>{openedFolder=folder;return '';}},
-        dialog:{...electron.dialog,showOpenDialog:async(_window,options)=>({canceled:false,filePaths:[join(root,options.title==='Set Library Location'?'library':'source')]})},
+        dialog:{...electron.dialog,showOpenDialog:async(_window,options)=>({canceled:false,filePaths:[join(root,options.title==='Set Library Location'?'library':options.title==='Choose Export Destination'?'export':'source')]})},
     };
     require('node:module')._load=function(request,parent,isMain){return request==='electron'?wrapped:originalLoad.call(this,request,parent,isMain);};
     const timer=setTimeout(()=>{console.error('Packaged launch timed out');backend?.kill();app.exit(1);},30000);
@@ -53,6 +53,9 @@ if (!process.versions.electron) {
         const js=code=>window.webContents.executeJavaScript(code,true).catch(error=>{console.error('Failed renderer check:',code);throw error;});
         try {
             const plist = join(resources, '..', 'Info.plist');
+            const iconName = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIconFile', plist], { encoding: 'utf8' }).trim();
+            assert.deepEqual(fs.readFileSync(join(resources, iconName)), fs.readFileSync(join(__dirname, '../resources/icon/AppIcon.icns')),
+                'The packaged app uses the Film application icon');
             const manifest = JSON.parse(fs.readFileSync(join(archive, 'package.json'), 'utf8'));
             const workerTest = manifest.productName === 'Shot Manager Worker Test';
             const bundleName = workerTest ? manifest.productName : 'Shot Manager';
@@ -68,6 +71,8 @@ if (!process.versions.electron) {
             await until(()=>window&&!window.webContents.isLoadingMainFrame(),'Renderer did not load');
             assert.equal(require('node:url').fileURLToPath(window.webContents.getURL()), join(archive,'out/renderer/index.html'), 'Packaged app uses its own renderer');
             await until(()=>js(`!!window.desktop && window.desktop.getBackendStatus().then(s=>s.state==='connected')`),'Bundled backend did not start');
+            assert.equal(app.commandLine.hasSwitch('disable-audio-input'), true);
+            assert.equal(await js(`navigator.permissions.query({name:'microphone'}).then(permission => permission.state)`), 'denied');
             const appMenu = electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
             assert.equal(appMenu.getMenuItemById('reencode-proxies').label, 'Re-Encode Proxies');
             appMenu.items.find(item => item.label === 'Open Resources Folder').click();
@@ -100,6 +105,17 @@ if (!process.versions.electron) {
             await sleep(50);
             assert.equal(await js(`window.getSelection().toString()`),'','Dragging Configuration text must not highlight it');
             await js(`document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true}))`);
+            await js(`document.querySelector('[aria-label="Configuration"]').click()`);
+            const startupCheckbox = `Array.from(document.querySelectorAll('label')).find(label => label.textContent.trim() === 'Start with main window hidden')?.querySelector('input')`;
+            await until(() => js(`!!(${startupCheckbox}) && !(${startupCheckbox}).disabled`), 'Startup preference missing');
+            assert.equal(await js(`(${startupCheckbox}).checked`), false);
+            await js(`(${startupCheckbox}).click();document.querySelector('[aria-label="Close configuration"]').click()`);
+            assert.ok(!(await js('window.desktop.getConfiguration()')).startHidden, 'Cancel discards the startup preference');
+            await js(`document.querySelector('[aria-label="Configuration"]').click()`);
+            await until(() => js(`!!(${startupCheckbox}) && !(${startupCheckbox}).disabled`), 'Startup preference did not reopen');
+            await js(`(${startupCheckbox}).click()`);
+            await js(`document.querySelector('[aria-label="Save configuration"]').click()`);
+            await until(() => js('window.desktop.getConfiguration().then(c => c.startHidden === true)'), 'Startup preference did not save');
             await js('window.desktop.chooseClips()');
             await until(()=>js(`window.desktop.getShots().then(s=>s.shots.length===1&&s.shots[0].thumbnailStatus==='ready')`),'Finder PATH must support inspection and thumbnails');
             fs.chmodSync(join(root, 'source', 'sample.mp4'), 0o400);
@@ -118,10 +134,23 @@ if (!process.versions.electron) {
             await until(() => js(`!!document.querySelector('[data-shot-card] > button')`), 'Library card missing');
             const target = join(root, 'library', id + '.proxy.mov');
             assert.equal(fs.existsSync(target), false, 'Offline Worker Mode must leave the card free to eject');
-            await js("window.desktop.saveConfigurationLocations({ workerMode: true })");
+            await js(`(async () => {
+                const destination = await window.desktop.chooseSyncDestination();
+                const review = await window.desktop.reviewLibrarySync(['${id}'], destination.token);
+                await window.desktop.startLibrarySync(review.token, ['${id}']);
+            })()`);
+            assert.ok(!fs.existsSync(join(root, 'export', '_metadata.csv')), 'Export waits for the missing proxy');
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            window.close();
+            assert.ok(!window.isVisible() && !window.isDestroyed(), 'Close preserves the running workspace');
             await js("window.desktop.refreshCatalogue()");
             await until(() => fs.existsSync(target), 'Packaged worker did not generate a Library proxy');
-            await js("window.desktop.saveConfigurationLocations({ workerMode: false })");
+
+            await until(() => fs.existsSync(join(root, 'export', '_metadata.csv')), 'Hidden worker did not finish the waiting Export');
+            await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
+            assert.ok(!window.isVisible());
+            assert.ok(fs.readFileSync(join(root, 'export', `${id}.mp4`)).equals(fs.readFileSync(join(root, 'source', 'sample.mp4'))));
+            assert.ok(fs.readFileSync(join(root, 'export', 'Proxy', `${id}.mov`)).equals(fs.readFileSync(target)));
             fs.writeFileSync(target, 'old proxy');
             const original = join(root, 'library', id + '.source.mp4'), before = fs.statSync(original);
             const menu = appMenu.getMenuItemById('reencode-proxies');

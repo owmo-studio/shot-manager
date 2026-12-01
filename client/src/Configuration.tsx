@@ -17,8 +17,9 @@ function sizeLabel(bytes: number) {
 
 export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDivElement> }) {
     const [configuration, setConfiguration] = useState<AppConfiguration | null>(null);
-    const [workerMode, setWorkerMode] = useState(false);
+    const [cacheCleared, setCacheCleared] = useState(false);
     const [libraryChoice, setLibraryChoice] = useState<LocationChoice | null>(null);
+    const [startHiddenEdit, setStartHiddenEdit] = useState<boolean | null>(null);
     const [clearLibrary, setClearLibrary] = useState(false);
     const [open, setOpen] = useState(false);
     const [libraryError, setLibraryError] = useState<string | null>(null);
@@ -34,10 +35,16 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const mutation = useRef(false);
     const requestVersion = useRef(0);
     const hasOptionChanges = OPTION_FIELDS.some((field) => removals[field].length > 0);
-    const workerChanged = !!configuration && workerMode !== !!configuration.workerMode;
-    const hasChanges = workerChanged || hasOptionChanges || !!libraryChoice || clearLibrary;
+    const startupChanged = startHiddenEdit !== null && startHiddenEdit !== !!configuration?.startHidden;
+    const hasChanges = startupChanged || cacheCleared || hasOptionChanges || !!libraryChoice || clearLibrary;
+
+    function closeConfiguration() {
+        setOpen(false);
+        if (cacheCleared) window.location.reload();
+    }
 
     function showConfiguration() {
+        setStartHiddenEdit(null);
         setLibraryChoice(null);
         setClearLibrary(false);
         setLibraryError(null);
@@ -55,7 +62,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             .then((value) => {
                 if (!disposed) {
                     setConfiguration(value);
-                    setWorkerMode(!!value.workerMode);
                 }
             })
             .catch(() => {
@@ -90,7 +96,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             .then((value) => {
                 if (!disposed) {
                     setConfiguration(value);
-                    setWorkerMode(!!value.workerMode);
                 }
             })
             .catch((error) => {
@@ -167,15 +172,15 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             }
             let warning: string | undefined;
             let workspaceReset = false;
-            if (libraryChoice || clearLibrary || workerChanged) {
+            if (startupChanged || libraryChoice || clearLibrary) {
                 const result = await window.desktop.saveConfigurationLocations({
-                    ...(workerChanged ? { workerMode } : {}),
+                    ...(startupChanged ? { startHidden: startHiddenEdit } : {}),
                     ...(clearLibrary ? { library: null } : libraryChoice ? { library: libraryChoice.token } : {}),
                 });
                 setConfiguration(result.configuration);
                 setLibraryChoice(null);
                 setClearLibrary(false);
-                window.dispatchEvent(new Event("configuration-changed"));
+                if ((libraryChoice || clearLibrary) && !cacheCleared) window.dispatchEvent(new Event("configuration-changed"));
                 warning = result.warning;
                 workspaceReset = !!result.workspaceReset;
             }
@@ -186,7 +191,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             }
             setOpen(false);
             setRemovalPlan(null);
-            if (workspaceReset) window.location.reload();
+            if (workspaceReset || cacheCleared) window.location.reload();
         } catch (error) {
             setRemovalPlan(null);
             setOptionsError(
@@ -214,7 +219,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                 <span
                     title={libraryPath ?? undefined}
                     aria-label="Library location"
-                    className={`max-w-72 truncate px-2 py-1 text-xs ${libraryPath ? "text-zinc-400" : "text-red-400"}`}
+                    className={`min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] px-2 py-1 text-right text-xs ${libraryPath ? "text-zinc-400" : "text-red-400"}`}
                 >
                     {configuration
                         ? (libraryPath ?? "Library Not Configured")
@@ -252,7 +257,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                     aria-labelledby="configuration-title"
                     onCancel={(event) => {
                         event.preventDefault();
-                        if (!mutation.current) setOpen(false);
+                        if (!mutation.current) closeConfiguration();
                     }}
                     className="m-auto max-h-[calc(100vh-48px)] w-[720px] max-w-[calc(100vw-48px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1b2029] p-6 text-zinc-200 shadow-2xl backdrop:bg-black/60"
                 >
@@ -264,7 +269,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                         <button
                             autoFocus
                             disabled={!!busy}
-                            onClick={() => setOpen(false)}
+                            onClick={closeConfiguration}
                             aria-label="Close configuration"
                             className="grid size-8 place-items-center rounded-md text-xl text-zinc-400 hover:bg-white/8 hover:text-white disabled:opacity-40"
                         >
@@ -311,9 +316,11 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                             )}
                         </div>
                     </div>
-                    <label className="mt-4 flex items-center gap-2 text-sm">
-                        <input type="checkbox" checked={workerMode} disabled={!!busy || !configuration}
-                            onChange={event => setWorkerMode(event.target.checked)} /> Worker Mode
+                    <label className="mt-5 flex items-center gap-2 text-sm text-zinc-300">
+                        <input type="checkbox" className="accent-blue-500" disabled={!!busy || !configuration}
+                            checked={startHiddenEdit ?? !!configuration?.startHidden}
+                            onChange={event => setStartHiddenEdit(event.target.checked)} />
+                        Start with main window hidden
                     </label>
                     <div className="mt-6 grid grid-cols-2 gap-4">
                         {OPTION_FIELDS.map((field) => (
@@ -378,8 +385,8 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                                     setBusy(value ? "cache" : null);
                                 }}
                                 onReset={() => {
-                                    setOpen(false);
-                                    window.location.reload();
+                                    setCacheCleared(true);
+                                    void window.desktop.getCacheInventory().then(setCacheInventory).catch(reason => setCacheSummaryError(errorMessage(reason, "Cache summary unavailable.")));
                                 }}
                             />
                             <button
@@ -397,7 +404,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                                 Browse Cache
                             </button>
                         </div>
-                        <button type="button" disabled={!!busy} onClick={() => setOpen(false)} className={buttonStyle}>
+                        <button type="button" disabled={!!busy} onClick={closeConfiguration} className={buttonStyle}>
                             Cancel
                         </button>
                         <button

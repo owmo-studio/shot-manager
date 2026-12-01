@@ -2,22 +2,19 @@ import { useClipView } from "./ClipViewContext";
 import { canStopClip, hasPendingCommit } from "./clipState";
 import { AttributeFields } from "./AttributeFields";
 import { EjectButton, StopClipButton } from "./EjectButton";
-import { SkipSelection } from "./SkipSelection";
-import { SyncButton } from './SyncButton';
 import { DeleteButton } from './DeleteButton';
 import { inspectorButton } from './buttonStyles';
 import { ThumbnailIcon } from './ThumbnailIcon';
 import { ResizableInspector } from "./ResizableInspector";
 import type { ShotCollection, VideoShot } from "../../shared/shots";
 
-export function MultiClipInspector({ shots, onEject, onStop, onDelete, clipActionBusy, skippedCount, disabled, width, onResize, onSkipChange, onOrganizationUpdated }: {
-    shots: VideoShot[]; onEject: () => void; onStop: () => void; onDelete: () => void; clipActionBusy: boolean; skippedCount: number; disabled: boolean; width: number; onResize: (width: number) => void;
-    onSkipChange: (skipped: boolean) => void;
+export function MultiClipInspector({ shots, onEject, onStop, onDelete, clipActionBusy, width, onResize, onOrganizationUpdated }: {
+    shots: VideoShot[]; onEject: () => void; onStop: () => void; onDelete: () => void; clipActionBusy: boolean; width: number; onResize: (width: number) => void;
     onOrganizationUpdated: (collection: ShotCollection) => void;
 }) {
     const { mode } = useClipView();
     const count = shots.length;
-    const stopKind = mode === 'library' ? 'sync' : 'commit';
+    const stopKind = mode === 'library' ? 'library' : 'commit';
     const stopCount = shots.filter(shot => canStopClip(shot, stopKind)).length;
     return <ResizableInspector width={width} onResize={onResize}>
         <div className="multi-clip-inspector flex h-full min-h-0 flex-col">
@@ -25,11 +22,8 @@ export function MultiClipInspector({ shots, onEject, onStop, onDelete, clipActio
             <div><h2 className="text-sm font-medium">{count} Selected Shots</h2>
                 <p className="mt-1 text-xs text-zinc-500">Shared values · Counts mark differences</p></div>
             <div className="flex shrink-0 items-center gap-2">
-                <button disabled aria-label="Set current frame as thumbnail" title="Select one shot to set a thumbnail" className={inspectorButton}><ThumbnailIcon /></button>
-                {mode === 'import' ?
-                    <SkipSelection count={count} skippedCount={skippedCount} disabled={disabled} onChange={onSkipChange} />
-                    : <SyncButton shots={shots} />}
                 <StopClipButton count={stopCount} busy={clipActionBusy} kind={stopKind} onClick={onStop} />
+                <button disabled aria-label="Set current frame as thumbnail" title="Select one shot to set a thumbnail" className={inspectorButton}><ThumbnailIcon /></button>
                 {mode === 'import' ?
                     <EjectButton count={count} disabled={clipActionBusy || shots.some(hasPendingCommit)} onClick={onEject} />
                     : <DeleteButton shots={shots} onClick={onDelete} />}
