@@ -11,7 +11,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
     let queue, catalogue, scanner;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
+        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
@@ -33,6 +33,12 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
                 metadata: emptyVideoMetadata(), warnings: [], identity: null, project: null, scene: '', notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
             await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
             await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
+            const result = loaded.exports.emptyTranscript(id, 100);
+            if (id === ids[0]) Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+                recognition: { transcription: [{ text: 'Hello', tokens: [{ text: ' Hello', t_dtw: 1 }] }] } });
+            else Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+                recognition: { transcription: [{ text: '[BLANK_AUDIO]', tokens: [{ text: ' [BLANK_AUDIO]', t_dtw: 1 }] }] } });
+            await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
             await fs.writeFile(join(library, `${id}.proxy.mov`), `proxy-${id[0]}`);
             await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
         }
@@ -57,7 +63,9 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const review = selected => sync.preview(selected, choice.token);
         const submit = async selected => { const r = await review(selected); return sync.submit(r.token, selected); };
         const idle = () => until(async () => !(await queue.status()).active);
-        await catalogue.refresh();
+        const blankShot = (await catalogue.refresh()).shots.find(shot => shot.id === ids[1]);
+        assert.equal(blankShot.transcriptState, 'empty');
+        assert.equal(blankShot.mediaReadiness.state, 'filled');
         await catalogue.update([ids[1]], { field: 'notes', operation: 'set', value: 'Pending' });
         let r = await review(ids);
         assert.equal(r.clips[0].outputFilename, `${ids[0]}.mp4`);
@@ -66,10 +74,12 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal((await fs.readdir(destination)).length, 0, 'Rejected selection queues nothing');
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.deepEqual((await queue.status()).tasks.sync, { completed: 1, total: 1, percent: 100 }, 'Completed Export progress is retained until the next work session');
-        assert.deepEqual((await fs.readdir(destination)).sort(), [`${ids[0]}.mp4`, '_metadata.csv', 'Proxy'].sort(), 'Source is directly in the chosen folder');
+        assert.deepEqual((await fs.readdir(destination)).sort(), [`${ids[0]}.mp4`, '_metadata.csv', 'Proxy', 'Transcripts'].sort(), 'Source is directly in the chosen folder');
         assert.deepEqual(await fs.readFile(join(destination,`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(join(destination,'Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.equal(await fs.stat(join(destination,'Metadata')).catch(()=>null),null,'No metadata subfolder is created');
+        const subtitleFile = join(destination, 'Transcripts', ids[0] + '.srt');
+        assert.match(await fs.readFile(subtitleFile, 'utf8'), /00:01:00,037 --> 00:01:00,127\nHello/);
         let rows=await parseCSV(metadataFile);
         assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],destination);
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
@@ -134,6 +144,26 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await queue.cancel([ids[0]], 'sync'); gate = undefined; await idle();
         assert.equal(aborts, 1); assert.equal((await catalogue.snapshot()).shots.find(s => s.id === ids[0]).editable, true);
         assert.ok(await fs.stat(join(destination, `${ids[1]}.mp4`)), 'Unrelated appended clip completes');
+        const blankSrt = join(destination,'Transcripts',ids[1]+'.srt');
+        await assert.rejects(fs.stat(blankSrt), {code:'ENOENT'});
+        const oldSrt = '1\n00:00:00,010 --> 00:00:00,100\n[BLANK_AUDIO]\n';
+        await fs.writeFile(blankSrt,oldSrt);
+        const errorsBefore = (await queue.status()).errors.length;
+        await submit([ids[1]]); await idle();
+        assert.equal((await queue.status()).errors.length,errorsBefore);
+        assert.equal(await fs.readFile(blankSrt,'utf8'),oldSrt,'Re-export skips an existing subtitle');
+        const emptyName = ids[1] + '.transcript.json';
+        const noAudio = loaded.exports.emptyTranscript(ids[1], 100);
+        const noWords = {...noAudio, executableSha256:'a'.repeat(64), recognition:{transcription:[]}};
+        for (const result of [noAudio, noWords]) {
+            await fs.writeFile(join(library, emptyName), JSON.stringify(result));
+            const manifestBefore = await fs.stat(metadataFile);
+            await submit([ids[1]]); await idle();
+            assert.equal((await queue.status()).errors.length, errorsBefore);
+            assert.notEqual((await fs.stat(metadataFile)).ino, manifestBefore.ino, 'Re-export publishes its CSV');
+            assert.equal(await fs.readFile(blankSrt, 'utf8'), oldSrt, 'A no-transcript result preserves existing subtitles');
+        }
+        await fs.writeFile(join(library, emptyName), original.get(emptyName));
         const metadataBeforeStop=await fs.readFile(metadataFile);
         let globalStarted; const globalActive = new Promise(resolve => { globalStarted = resolve; }); gate = true; entered = globalStarted;
         await submit(ids); await globalActive; await queue.stop(); gate = undefined; await idle();
@@ -251,11 +281,44 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual((await fs.readdir(destination)).sort(), filesBeforeConflict);
         await fs.unlink(destinationFile);
         r = await review([ids[0]]);
-        assert.match(r.clips[0].issue, /proxy already exists without its source/);
+        assert.match(r.clips[0].issue, /(proxy|transcript) already exists without its source/);
         await assert.rejects(sync.submit(r.token, [ids[0]]), /Exclude/);
         assert.deepEqual(await fs.readFile(proxyFile), original.get(`${ids[0]}.proxy.mov`));
         assert.deepEqual(await fs.readFile(metadataFile), csvBeforeConflict);
         await fs.copyFile(librarySource, destinationFile);
+        // Reproduce the SMB client's post-read ctime change after each transfer.
+        // Both media files already exist on retry when subtitle publication previously failed.
+        const smbDestination = join(root, 'smb-export');
+        await fs.mkdir(join(smbDestination,'Proxy'), {recursive:true});
+        await fs.copyFile(librarySource, join(smbDestination, ids[0]+'.mp4'));
+        const libraryProxy = join(library, ids[0]+'.proxy.mov');
+        await fs.copyFile(libraryProxy, join(smbDestination,'Proxy',ids[0]+'.mov'));
+        const smb = new LibrarySync(catalogue, scanner, queue, async () => ({...await inspect(), mount:'fixture:/share:smbfs'}),
+            async (from, ...args) => {
+                await rsyncFile(from, ...args);
+                const mode = (await fs.stat(from)).mode & 0o777;
+                await fs.chmod(from, mode ^ 0o100);
+                await fs.chmod(from, mode);
+            });
+        const smbChoice = await smb.choose(smbDestination);
+        const smbReview = () => smb.preview([ids[0]], smbChoice.token);
+        const retry = await smbReview();
+        assert.equal(retry.clips[0].mode, 'replace');
+        await smb.submit(retry.token,[ids[0]]);
+        await idle();
+        assert.equal((await parseCSV(join(smbDestination,'_metadata.csv'))).length,1);
+        assert.match(await fs.readFile(join(smbDestination,'Transcripts',ids[0]+'.srt'),'utf8'), /Hello/);
+        const reviewedProxy = await smbReview();
+        const replacedProxy = join(root,'previous-proxy');
+        await fs.rename(libraryProxy,replacedProxy);
+        await fs.copyFile(replacedProxy,libraryProxy);
+        await assert.rejects(smb.submit(reviewedProxy.token,[ids[0]]), /Library media changed/);
+        await fs.rename(replacedProxy,libraryProxy);
+        const reviewedContent = await smbReview();
+        const proxyTime = (await fs.stat(libraryProxy)).mtime;
+        await fs.utimes(libraryProxy, proxyTime, new Date(proxyTime.getTime() + 2000));
+        await assert.rejects(smb.submit(reviewedContent.token,[ids[0]]), /Library media changed/);
+        await fs.utimes(libraryProxy, proxyTime, proxyTime);
         for (const changed of [false, true]) {
             const pausedDestination = join(root, changed ? 'pause-conflict' : 'pause-resume');
             await fs.mkdir(pausedDestination);
@@ -281,6 +344,90 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
                 assert.equal((await parseCSV(csv)).length, 1, 'Resume publishes CSV after the remaining media');
             }
         }
+        // Exercise both forms of unresolved source timing, including an already completed transcript.
+        for (const scenario of ['unreadable', 'conflict', 'absent', 'vfr-untagged', 'vfr-timecode', 'vfr-clockless']) {
+            const variable = scenario.startsWith('vfr-');
+            const extension = scenario === 'absent' || variable ? 'mov' : 'mkv';
+            const movie = join(root, scenario + '.' + extension);
+            const tags = scenario === 'unreadable' ? ['-metadata','timecode=unreadable'] : scenario === 'conflict'
+                ? ['-metadata','timecode=01:00:00:00','-metadata:s:v:0','timecode=02:00:00:00']
+                : scenario === 'vfr-timecode' ? ['-timecode','01:00:00:00']
+                : scenario === 'vfr-clockless' ? ['-metadata','timecode=02:00:00:00','-movflags','use_metadata_tags','-write_tmcd','0'] : [];
+            await execute('ffmpeg',['-v','error','-f','lavfi','-i','color=s=32x32:r=24:d=1','-f','lavfi','-i',
+                'sine=d=1', ...(variable ? ['-vf',"select='lt(t,0.5)+gte(t,0.5)*mod(n,2)'",'-fps_mode','passthrough','-bf','0'] : []),
+                '-c:v','libx264','-c:a','pcm_s16le',...tags,movie]);
+            const signal = new AbortController().signal;
+            const fingerprint = await fingerprints.identify(movie,signal), id = fingerprint.value;
+            const source = join(library,id+'.source.'+extension);
+            const sidecar = join(library,id+'.transcript.json');
+            const shot = { id, durationSeconds:1 };
+            await fs.copyFile(movie,source);
+            const metadata = JSON.parse(original.get(ids[0]+'.metadata.json'));
+            await fs.writeFile(join(library,id+'.metadata.json'),JSON.stringify({...metadata,id,fingerprint,bytes:fingerprint.fileSize,originalFilename:scenario+'.'+extension}));
+            await fs.copyFile(join(library,ids[0]+'.thumb.jpg'),join(library,id+'.thumb.jpg'));
+            await loaded.exports.encodeProxy(source,join(library,id+'.proxy.mov'),shot,signal,()=>{});
+            if (scenario === 'unreadable' || scenario === 'vfr-clockless') {
+                await loaded.exports.transcribe(source,sidecar,shot,signal,()=>{});
+                assert.equal(JSON.parse(await fs.readFile(sidecar)).outcome,'empty');
+            } else {
+                const speech = JSON.parse(original.get(ids[0]+'.transcript.json'));
+                await fs.writeFile(sidecar,JSON.stringify({...speech,fingerprint:id,durationMs:1000}));
+            }
+            const bytes = await fs.readFile(sidecar);
+            assert.equal((await catalogue.refresh()).shots.find(s=>s.id===id).mediaReadiness.state,'filled');
+            await submit([id]); await idle();
+            const row = (await parseCSV(metadataFile)).find(row=>row['File Name']===id+'.'+extension);
+            const path = join(destination,'Transcripts',id+'.srt');
+            if (scenario === 'absent' || scenario === 'vfr-untagged') {
+                assert.equal(row['Start TC'],variable ? '' : '00:00:00:00');
+                assert.match(await fs.readFile(path,'utf8'),/00:00:00,010 --> 00:00:00,410/);
+            } else if (scenario === 'vfr-timecode') {
+                assert.equal(row['Start TC'],'01:00:00:00');
+                assert.equal(row['End TC'],'01:00:01:00');
+                assert.match(await fs.readFile(path,'utf8'),/01:00:00,010 --> 01:00:00,410/);
+            } else {
+                assert.equal(row['Start TC'],''); assert.equal(row['End TC'],'');
+                await assert.rejects(fs.stat(path),{code:'ENOENT'});
+            }
+            assert.deepEqual(await fs.readFile(sidecar),bytes);
+        }
+        // This catalogue has no background scan. Its only new evidence comes
+        // from the waiting Export observing this simulated peer's publications.
+        const remoteId = ids[0];
+        const card = async () => (await catalogue.snapshot()).shots.find(shot => shot.id === remoteId);
+        const remoteFiles = ['proxy.mov', 'transcript.json'].map(suffix => remoteId + '.' + suffix);
+        const remoteClaims = ['processing.json', 'transcribing.json'].map(suffix => join(library, remoteId + '.' + suffix));
+        for (const name of remoteFiles) await fs.unlink(join(library, name));
+        for (const path of remoteClaims) await fs.writeFile(path, JSON.stringify({
+            version:1, requests:{}, claim:{token:require('node:crypto').randomUUID(), until:Date.now()+90000, percent:42}
+        }));
+        await queue.controlQueue('sync', true);
+        await submit([remoteId]);
+        await until(async () => (await card()).remoteProxy && (await card()).remoteTranscript);
+        await fs.writeFile(join(library, remoteFiles[1]), original.get(remoteFiles[1]));
+        await until(async () => (await card()).transcriptState === 'speech');
+        const halfway = await card();
+        assert.equal(halfway.remoteProxy, true);
+        assert.equal(halfway.remoteTranscript, false);
+        assert.equal(halfway.mediaReadiness.state, 'claimed');
+        await fs.writeFile(join(library, remoteFiles[0]), original.get(remoteFiles[0]));
+        await until(async () => (await card()).mediaReadiness.state === 'filled');
+        const readyCard = await card();
+        assert.equal(readyCard.ingestState, 'queued');
+        assert.equal(readyCard.remoteProxy, false);
+        assert.equal(readyCard.proxyPercent, undefined);
+        assert.equal(readyCard.transcriptPercent, undefined);
+        gate = true;
+        await queue.controlQueue('sync', false);
+        await until(() => typeof gate === 'function');
+        const exportingCard = await card();
+        assert.equal(exportingCard.ingestState, 'processing');
+        assert.equal(exportingCard.workKind, 'sync');
+        assert.equal(exportingCard.proxyState, 'ready');
+        gate(); await idle();
+        assert.equal((await card()).mediaReadiness.state, 'filled');
+        assert.equal((await card()).ingestState, undefined);
+        for (const path of remoteClaims) await fs.unlink(path);
         const largeSource=join(root,'large-source.mp4');await fs.writeFile(largeSource,Buffer.alloc(2*1024*1024,37));
         const largeFingerprint=await fingerprints.identify(largeSource,new AbortController().signal);
         assert.equal(await readExportOwner(largeSource),largeFingerprint.value,'Export ownership uses the same sampled fingerprint for large files');

@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdtemp, open, unlink, rmdir, statfs } from 'node:fs/promises';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -15,9 +16,10 @@ const execute = promisify(execFile);
 export const leaseMs = 90_000;
 type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish';
 export interface ProcessingRecord { version: 1; requests: Record<string, number>; claim?: { token: string; until: number; percent?: number }; error?: string }
-const prefix = (id: string) => {
+export type ProcessingKind = 'proxy' | 'transcript';
+const prefix = (id: string, kind: ProcessingKind) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');
-    return id + '.processing';
+    return id + (kind === 'proxy' ? '.processing' : '.transcribing');
 };
 
 // Node can expose a signed inode while Perl's stat uses unsigned ino_t.
@@ -35,19 +37,65 @@ async function processingFileIdentity(path: string) {
     }
 }
 
-async function recordCommand(location: LibraryLocation, id: string, operation: Operation | 'read',
-    token: string, duration: number, details: string[] = []) {
+function recordArgs(location: LibraryLocation, id: string, kind: ProcessingKind, operation: string,
+    token: string, duration: number, details: string[]) {
     const [dev, ino] = location.identity.split(':').map(BigInt);
     const storage = location.mount.endsWith(':smbfs') ? 'smb' : 'local';
-    const result = await execute('/usr/bin/perl', ['-e', script, '--', storage, location.path, inodeKey(dev, ino),
-        id, operation, token, String(duration), ...details], { timeout: 10000, maxBuffer: 65537 }).catch(error => {
+    return ['-e', script, '--', storage, location.path, inodeKey(dev, ino), id, kind, operation, token, String(duration), ...details];
+}
+
+async function recordCommand(location: LibraryLocation, id: string, kind: ProcessingKind, operation: Operation | 'read' | 'review-reset' | 'reset',
+    token: string, duration: number, details: string[] = []) {
+    const result = await execute('/usr/bin/perl', recordArgs(location, id, kind, operation, token, duration, details), { timeout: 10000, maxBuffer: 65537 }).catch(error => {
         throw new Error(String(error.stderr || 'Could not access the Library processing record.').trim());
     });
     return result.stdout;
 }
 
-export async function readProcessing(location: LibraryLocation, id: string): Promise<ProcessingRecord | undefined> {
-    const handle = await open(join(location.path, prefix(id) + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+// Keep the original open for the duration of an active Library transfer. The
+// helper releases its advisory lock on EOF even if the backend is terminated.
+export async function withSourceInUse(location: LibraryLocation, id: string, source: string, signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<void>) {
+    signal.throwIfAborted();
+    const child = spawn('/usr/bin/perl', recordArgs(location, id, 'proxy', 'use-source', randomUUID(), 0, ['', source]));
+    const lost = new AbortController();
+    let errors = '';
+    child.stderr.on('data', data => { errors = (errors + data).slice(-2000); });
+    const closed = new Promise<void>(resolve => child.once('close', () => {
+        lost.abort(new Error(errors.trim() || 'Library transfer lock closed.'));
+        resolve();
+    }));
+    child.once('error', error => lost.abort(error));
+    const active = AbortSignal.any([signal, lost.signal]);
+    const opening = AbortSignal.any([active, AbortSignal.timeout(10000)]);
+    let acquired = false;
+    try {
+        try {
+            await once(child.stdout, 'data', { signal: opening });
+        } catch (error) {
+            if (opening.aborted) throw opening.reason;
+            throw error;
+        }
+        acquired = true;
+        active.throwIfAborted();
+        await operation(active);
+    } finally {
+        if (acquired) child.stdin.end();
+        else child.kill();
+        await closed;
+    }
+}
+
+export function reviewProcessingReset(location: LibraryLocation, id: string, source: string) {
+    return recordCommand(location, id, 'proxy', 'review-reset', randomUUID(), 0, ['', source]);
+}
+
+export function clearProcessingResults(location: LibraryLocation, id: string, source: string, reviewed: string) {
+    return recordCommand(location, id, 'proxy', 'reset', randomUUID(), 0, [reviewed, source]);
+}
+
+export async function readProcessing(location: LibraryLocation, id: string, kind: ProcessingKind = 'proxy'): Promise<ProcessingRecord | undefined> {
+    const handle = await open(join(location.path, prefix(id, kind) + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
         .catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (!handle) return;
     try {
@@ -55,7 +103,7 @@ export async function readProcessing(location: LibraryLocation, id: string): Pro
         if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid processing record.');
         let raw: string;
         if (location.mount.endsWith(':smbfs')) {
-            raw = await recordCommand(location, id, 'read', randomUUID(), 0);
+            raw = await recordCommand(location, id, kind, 'read', randomUUID(), 0);
             if (raw === '') return; // Published between the two opens.
         } else raw = await handle.readFile('utf8');
         const record = JSON.parse(raw);
@@ -66,7 +114,7 @@ export async function readProcessing(location: LibraryLocation, id: string): Pro
 }
 
 export class ProcessingStore {
-    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs) {}
+    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: ProcessingKind = 'proxy') {}
     async validate(location: LibraryLocation) {
         const actual = await this.inspect();
         if (actual.path !== location.path || actual.mount !== location.mount || actual.identity !== location.identity)
@@ -74,18 +122,19 @@ export class ProcessingStore {
     }
     async change(location: LibraryLocation, id: string, operation: Operation, token: string, ...details: string[]) {
         await this.validate(location);
-        return await recordCommand(location, id, operation, token, this.duration, details) === '1';
+        return await recordCommand(location, id, this.kind, operation, token, this.duration, details) === '1';
     }
 
     async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void,
-        claimed: () => void, encode = encodeProxy) {
+        claimed: () => void, encode: typeof encodeProxy) {
         const token = randomUUID();
         const source = join(location.path, shot.relativePath);
-        const target = join(location.path, prefix(shot.id) + '.' + token + '.partial');
+        const target = join(location.path, prefix(shot.id, this.kind) + '.' + token + '.partial');
         const sourceIdentity = await processingFileIdentity(source);
         if (!sourceIdentity || !await this.change(location, shot.id, 'claim', token)) return false;
         const controller = new AbortController();
         const combined = AbortSignal.any([controller.signal, signal]);
+        const filename = this.kind === 'proxy' ? 'proxy.mov' : 'transcript.json';
         let scratch: string | undefined;
         let partialIdentity: string | undefined;
         let expectedBytes = 0;
@@ -103,9 +152,9 @@ export class ProcessingStore {
             combined.throwIfAborted();
             await this.validate(location);
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
-            const local = join(scratch, 'proxy.mov');
+            const local = join(scratch, filename);
             const free = await statfs(scratch);
-            if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Insufficient space for proxy processing.');
+            if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Insufficient space for Library processing.');
             await encode(source, local, shot, combined, value => {
                 percent = value;
                 progress(value);
@@ -142,7 +191,7 @@ export class ProcessingStore {
                 if (part && partialIdentity && part.split(':').slice(0,2).join(':') === partialIdentity) await unlink(target);
             }).catch(() => undefined);
             if (scratch) {
-                await unlink(join(scratch, 'proxy.mov')).catch(() => undefined);
+                await unlink(join(scratch, filename)).catch(() => undefined);
                 await rmdir(scratch).catch(() => undefined);
             }
         }

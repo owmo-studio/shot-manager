@@ -3,7 +3,21 @@ import type { DiagnosticEntry } from '../shared/desktop'
 // Owned by Electron main so renderer reloads and cache resets preserve this session.
 export class SessionDiagnostics {
     private entries = new Map<string, DiagnosticEntry>();
+    private checks = new Map<string, { issue: string | null; reported: boolean }>();
     constructor(private changed: () => void) {}
+    // Polls run again on their own. Confirm a transport failure on the next poll
+    // and record it only once until recovery, even if its low-level wording varies.
+    check(operation: string, message?: string, transient = false) {
+        const previous = this.checks.get(operation);
+        if (!message) { this.checks.delete(operation); return; }
+        const issue = transient ? null : message;
+        if (transient && previous?.issue !== issue) {
+            this.checks.set(operation, { issue, reported: false });
+            return;
+        }
+        if (!previous?.reported || previous.issue !== issue) this.record(operation, message);
+        this.checks.set(operation, { issue, reported: true });
+    }
     record(operation: string, message: string, shot?: string) {
         const key = JSON.stringify([operation, shot, message]);
         const previous = this.entries.get(key);

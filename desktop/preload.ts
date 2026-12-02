@@ -7,6 +7,7 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<IPCResult<T>> {
 }
 
 const desktop: DesktopBridge = {
+  openWorkerRequirements: () => invoke('worker:requirements'),
   clearDiagnostics: () => invoke('diagnostics:clear'),
   openDiagnostics: () => invoke('diagnostics:open'),
   getDiagnostics: () => invoke('diagnostics:list'),
@@ -33,14 +34,14 @@ const desktop: DesktopBridge = {
   startLibraryCommit: (token, ids) => invoke('library:commit', token, ids),
   reviewLibraryDelete: ids => invoke('library:delete-review', ids),
   deleteLibraryClips: (token, ids) => invoke('library:delete', token, ids),
-  setReencodeEnabled: enabled => invoke('library:reencode-enabled', enabled),
-  onReencodeRequested: listener => {
+  setReprocessEnabled: enabled => invoke('library:reprocess-enabled', enabled),
+  onReprocessRequested: listener => {
     const handle = () => listener()
-    ipcRenderer.on('library:open-reencode', handle)
-    return () => ipcRenderer.removeListener('library:open-reencode', handle)
+    ipcRenderer.on('library:open-reprocess', handle)
+    return () => ipcRenderer.removeListener('library:open-reprocess', handle)
   },
-  reviewReencode: ids => invoke('library:reencode-review', ids),
-  startReencode: (token, ids) => invoke('library:reencode', token, ids),
+  reviewReprocess: ids => invoke('library:reprocess-review', ids),
+  startReprocess: (token, ids) => invoke('library:reprocess', token, ids),
   onOrphanCleanupRequested: listener => {
     const handler = () => listener()
     ipcRenderer.on('library:open-orphan-cleanup', handler)

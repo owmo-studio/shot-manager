@@ -40,8 +40,8 @@ export interface IngestStatus {
     // Internal refresh signal for metadata-only Library saves. These saves do not
     // get a fourth progress bar.
     metadataRevision?: number;
-    work?: { workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
-        current?: { id: string; percent: number } };
+    work?: { missingRequirements?: string[]; workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
+        current?: { id: string; percent: number; kind?: 'proxy' | 'transcript' } };
     // Independent active transfer lanes; current is the Commit worker.
     current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync' };
     exportCurrent?: IngestStatus['current'];

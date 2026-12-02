@@ -22,7 +22,7 @@ export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () =
     return { refresh, destroy: () => tray.destroy() };
 }
 
-export function installApplicationMenu(lutDirectory: string, hideWindow: () => void, openOrphanCleanup: () => void, openReencode: () => void) {
+export function installApplicationMenu(lutDirectory: string, hideWindow: () => void, openOrphanCleanup: () => void, openReprocess: () => void) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
         {
             label: app.getName(), submenu: [
@@ -43,7 +43,7 @@ export function installApplicationMenu(lutDirectory: string, hideWindow: () => v
                 } catch (error) { dialog.showErrorBox('Could not open resources folder', String(error)); }
             } },
             { id: 'clean-orphaned-data', label: 'Clean Orphaned Data', click: openOrphanCleanup },
-            { id: 'reencode-proxies', label: 'Re-Encode Proxies', enabled: false, click: openReencode },
+            { id: 'reprocess-shots', label: 'Reprocess Shots', enabled: false, click: openReprocess },
         ] },
         { role: 'windowMenu' },
     ]));

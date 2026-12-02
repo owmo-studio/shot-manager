@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0 - 2026-12-02
+
+### Added
+
+- Workers can transcribe English speech from Library originals alongside proxy generation. Each shot becomes media ready once it has a proxy and a transcript or a completed no-transcript result.
+- Export writes source-aligned SRT files for speech, including supported variable-frame-rate footage. In DaVinci Resolve, attach the SRT to its Media Pool clip with **AI Tools → Audio Transcription → Import from Subtitles**.
+- **Advanced → Reprocess Shots** replaces **Re-Encode Proxies**. Confirm the shots to clear their proxy and transcript results. Any available Worker can rebuild them, including after an offline reset.
+
+### Changed
+
+- The Library card shows separate proxy and caption indicators. The readiness dot turns yellow during processing and green during Export. When another Mac finishes a result for a queued Export, its progress bar clears as soon as the exporting Mac verifies the result.
+- Shots with no audio stream, no recognized words, or only `[BLANK_AUDIO]` can finish processing and export. Marker-only results require no word timing. Re-exporting these shots preserves an existing subtitle in the destination.
+
+### Upgrading from 1.4.0
+
+Update each Mac sharing the Library. Existing proxies are reused. On each Mac that will transcribe, install the Homebrew `whisper.cpp` CLI and the English `small.en` model, then enable Worker Mode. The Worker picks up Library shots missing a transcript, and queued Exports proceed once both results are ready. [Installation instructions](README.md#install)
+
 ## 1.4.0 - 2026-12-01
 
 ### Added

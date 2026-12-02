@@ -12,7 +12,7 @@ async function until(test, label) {
     let scanner, queue, catalogue;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts','server/cacheFiles.ts']
+        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts','server/cacheFiles.ts','server/transcript.ts']
             .map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile:false,logLevel:'silent',build:{ssr:true,write:false,
             rollupOptions:{input:entry,output:{format:'cjs'}}}});
@@ -30,6 +30,7 @@ async function until(test, label) {
             await fs.writeFile(join(library,`${key}.source.mp4`),'data');
             await fs.writeFile(join(library,`${key}.thumb.jpg`),Buffer.from([255,216,255,217]));
             await fs.writeFile(join(library,`${key}.proxy.mov`),'proxy');
+            await fs.writeFile(join(library,key+'.transcript.json'),JSON.stringify(loaded.exports.emptyTranscript(key,1000)));
         }
         const catalogFile=join(cache,'catalogue.json'), draftFile=join(cache,'metadata.json');
         let offline=false;

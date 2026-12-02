@@ -2,22 +2,25 @@
 # record replacements and acquire it only for the short transaction.
 use strict;
 use warnings;
-use Fcntl qw(:DEFAULT :mode O_NOFOLLOW O_EXLOCK);
+use Fcntl qw(:DEFAULT :mode O_NOFOLLOW O_EXLOCK O_SHLOCK);
 use JSON::PP;
 use Cwd qw(realpath);
 use Time::HiRes qw(time sleep clock_gettime CLOCK_MONOTONIC);
 use Errno qw(ENOENT EACCES EAGAIN EBUSY EWOULDBLOCK);
 
-my ($storage, $root, $identity, $id, $operation, $token, $lease, $detail, $source, $source_id, $part_id) = @ARGV;
+my ($storage, $root, $identity, $id, $kind, $operation, $token, $lease, $detail, $source, $source_id, $part_id) = @ARGV;
 die "Invalid processing job" unless $id =~ /^[a-f0-9]{64}$/ && $token =~ /^[a-f0-9-]{36}$/;
 chdir($root) && realpath('.') eq $root or die "Library moved";
 my @root = stat('.');
 die "Library replaced" unless "$root[0]:$root[1]" eq $identity;
-my $prefix = "$id.processing";
+die "Invalid processing kind" unless $kind eq 'proxy' || $kind eq 'transcript';
+my $prefix = $kind eq 'proxy' ? "$id.processing" : "$id.transcribing";
+my $output = $kind eq 'proxy' ? "$id.proxy.mov" : "$id.transcript.json";
 my $path = "$prefix.json";
 sub read_record {
+    my ($name) = @_;
     my $in;
-    unless (sysopen($in, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
+    unless (sysopen($in, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
         return undef if $! == ENOENT;
         die "Read processing record: $!";
     }
@@ -35,23 +38,89 @@ sub read_record {
     return $bytes;
 }
 if ($operation eq 'read') {
-    print read_record() // '';
+    print read_record($path) // '';
     exit;
 }
-my $mutex;
-my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
-while (!sysopen($mutex, ".$prefix.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0600)) {
-    my $reason = "$!";
-    # SMB may report a sharing violation as access denied. Only wait to open
-    # the mutex. Once acquired, execute the requested mutation exactly once.
-    die "Cannot open this shot's processing lock for exclusive access: $reason\n"
-        unless ($! == EACCES || $! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK)
-            && clock_gettime(CLOCK_MONOTONIC) < $deadline;
-    sleep(0.04 + rand(0.06));
+sub processing_lock {
+    my ($name) = @_;
+    my $mutex;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
+    while (!sysopen($mutex, $name, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0600)) {
+        my $reason = "$!";
+        die "Cannot open this shot's processing lock for exclusive access: $reason\n"
+            unless ($! == EACCES || $! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK)
+                && clock_gettime(CLOCK_MONOTONIC) < $deadline;
+        sleep(0.04 + rand(0.06));
+    }
+    die "Invalid processing lock" unless -f $mutex && (stat($mutex))[3] == 1;
+    return $mutex;
 }
-die "Invalid processing lock" unless -f $mutex && (stat($mutex))[3] == 1;
+
+# Transfers share a read-only lock on the Library original. Reprocess holds the
+# exclusive counterpart while checking the reviewed files and clearing results.
+if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 'reset') {
+    die "Invalid Library source" unless $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
+    my $mode = $operation eq 'use-source' ? O_SHLOCK : O_EXLOCK;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
+    my $original;
+    while (!sysopen($original, $source, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | $mode)) {
+        die "Library source is busy or unavailable. Review the shot again.\n"
+            unless $operation eq 'use-source' && ($! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK || $! == EACCES)
+                && clock_gettime(CLOCK_MONOTONIC) < $deadline;
+        sleep(0.05);
+    }
+    my @held = stat($original);
+    my @named = lstat($source);
+    die "Invalid Library original" unless @held && S_ISREG($held[2]) && @named
+        && "$held[0]:$held[1]" eq "$named[0]:$named[1]";
+    die "Invalid Library original" if $operation ne 'use-source' && $held[3] != 1;
+    if ($operation eq 'use-source') {
+        $| = 1;
+        print "ready\n";
+        # Closing stdin (also on parent exit) releases the lock.
+        my $unused;
+        sysread(STDIN, $unused, 1);
+        exit;
+    }
+    my @locks;
+    if ($operation eq 'reset') {
+        @locks = map { processing_lock(".$id.$_.lock") } qw(processing transcribing);
+    }
+    my @results = map { "$id.$_" } qw(proxy.mov transcript.json processing.json transcribing.json);
+    sub reviewed_identity {
+        my ($name) = @_;
+        my @st = Time::HiRes::lstat($name);
+        return undef if !@st && $! == ENOENT;
+        die "Invalid Library file: $name" unless @st && S_ISREG($st[2]) && $st[3] == 1;
+        return join(':', @st[0,1,7], sprintf("%.9f", $st[9]), ($storage eq 'smb' ? () : sprintf("%.9f", $st[10])));
+    }
+    my @snapshot = map { reviewed_identity($_) } ($source, "$id.metadata.json", @results);
+    die "Library shot changed. Review again." unless defined $snapshot[0] && defined $snapshot[1]
+        && index($snapshot[0], "$held[0]:$held[1]:") == 0;
+    for my $name (@results[2,3]) {
+        my $data = read_record($name);
+        next unless defined $data;
+        my $r = decode_json($data);
+        die "Invalid processing record" unless $r->{version} == 1 && ref($r->{requests}) eq 'HASH';
+        my $now = time * 1000;
+        die "Shot is in use. Wait for processing or Export to finish.\n"
+            if ($r->{claim} && $r->{claim}{until} > $now) || grep { $_ > $now } values %{$r->{requests}};
+    }
+    my $snapshot = encode_json(\@snapshot);
+    if ($operation eq 'review-reset') { print $snapshot; exit; }
+    die "Library files changed. Review Reprocess Shots again.\n" unless $snapshot eq $detail;
+    for my $i (0..$#results) {
+        my $expected = $snapshot[$i + 2];
+        next unless defined $expected;
+        die "Library file changed. Review again." unless (reviewed_identity($results[$i]) // '') eq $expected;
+        unlink($results[$i]) or die "Could not clear $results[$i]: $!";
+    }
+    print "1";
+    exit;
+}
+my $mutex = processing_lock(".$prefix.lock");
 my $record = { version => 1, requests => {} };
-my $bytes = read_record();
+my $bytes = read_record($path);
 if (defined $bytes) {
     $record = decode_json($bytes);
     die "Invalid processing record" unless $record->{version} == 1 && ref($record->{requests}) eq 'HASH';
@@ -73,7 +142,7 @@ elsif ($operation eq 'queue') {
     else { delete $record->{error}; delete $record->{claim}; }
 }
 elsif ($operation eq 'claim') {
-    if ($live || lstat("$id.proxy.mov") || !-f "$id.metadata.json") { $ok = $changed = 0; }
+    if ($live || lstat($output) || !-f "$id.metadata.json") { $ok = $changed = 0; }
     else { $record->{claim} = { token => $token, until => $now + $lease }; delete $record->{error}; }
 }
 elsif (!$owns) { $ok = $changed = 0; }
@@ -88,8 +157,8 @@ elsif ($operation eq 'publish') {
         my @st = lstat($file->[0]);
         die "Library media changed" unless @st && S_ISREG($st[2]) && "$st[0]:$st[1]:$st[7]" eq $file->[1];
     }
-    die "Library shot changed" unless -f "$id.metadata.json" && !-l "$id.metadata.json" && !lstat("$id.proxy.mov") && $! == ENOENT;
-    rename($part, "$id.proxy.mov") or die "Publish Library proxy: $!";
+    die "Library shot changed" unless -f "$id.metadata.json" && !-l "$id.metadata.json" && !lstat($output) && $! == ENOENT;
+    rename($part, $output) or die "Publish Library result: $!";
     delete $record->{claim}; delete $record->{error}; $record->{requests} = {};
 }
 elsif ($operation eq 'release' || $operation eq 'fail') {
@@ -98,7 +167,7 @@ elsif ($operation eq 'release' || $operation eq 'fail') {
 } else { die "Unknown processing operation"; }
 
 if ($operation eq 'publish' && $ok) {
-    # A published proxy is the durable completion record.
+    # The published result is the durable completion record.
     unlink($path) or die "Remove completed processing record: $!";
 } elsif ($changed) {
     my $tmp = "$prefix.$token.$$.tmp";

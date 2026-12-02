@@ -6,17 +6,34 @@ const { resolve } = require('node:path');
     const entry = 'communication-fixture';
     const bundle = await build({ configFile: false, logLevel: 'silent', plugins: [{
         name: 'communication-fixture', resolveId(id) { if (id === entry) return '\0' + entry; },
-        load(id) { if (id === '\0' + entry) return ['desktop/backendRequest.ts', 'shared/errors.ts', 'client/src/desktop.ts', 'client/src/collectionUpdates.ts']
+        load(id) { if (id === '\0' + entry) return ['desktop/backendRequest.ts', 'desktop/diagnostics.ts', 'shared/errors.ts', 'client/src/desktop.ts', 'client/src/collectionUpdates.ts']
             .map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'); }
     }], build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
     const loaded = new (require('node:module'))(__filename, module);
     loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-    const { requestBackend, AppError, errorDetails, initializeDesktop, CollectionUpdates } = loaded.exports;
+    const { requestBackend, AppError, errorDetails, initializeDesktop, CollectionUpdates, SessionDiagnostics } = loaded.exports;
     const request = (options, fetcher) => requestBackend('http://127.0.0.1:1234', 'dummy-token', '/fixture', options, fetcher, 5);
     await assert.rejects(request({method:'PATCH'}, async () => new Response(JSON.stringify({code:'STALE_REVIEW',message:'Review changed.'}), {status:409})),
         error => error instanceof AppError && error.status === 409 && error.code === 'STALE_REVIEW' && error.outcome === 'failed' && error.message === 'Review changed.');
-    await assert.rejects(request({method:'PATCH'}, async () => { throw new Error('Connection lost'); }),
+    let writes = 0;
+    await assert.rejects(request({method:'PATCH'}, async () => { writes++; throw new Error('Connection lost'); }),
         error => error.code === 'MUTATION_OUTCOME_UNKNOWN' && error.outcome === 'unknown');
+    assert.equal(writes, 1);
+    let attempts = 0;
+    assert.deepEqual(await request({}, async () => {
+        if (++attempts === 1) throw new TypeError('fetch failed');
+        return new Response('{"ready":true}');
+    }), {ready:true});
+    const log = new SessionDiagnostics(() => {});
+    const check = () => log.check('Backend unavailable', 'Connection lost', true);
+    check(); log.check('Backend unavailable'); check();
+    assert.deepEqual(log.snapshot(), [], 'A successful poll clears an isolated miss');
+    check(); log.check('Backend unavailable', 'Read timed out', true);
+    assert.equal(log.snapshot()[0].count, 1, 'A continuing outage is reported once');
+    log.check('Backend unavailable'); check(); check();
+    assert.equal(log.snapshot()[0].count, 2, 'Another confirmed outage is recorded after recovery');
+    log.check('Application status', 'Invalid backend response');
+    assert.equal(log.snapshot().at(-1).message, 'Invalid backend response');
     await assert.rejects(request({method:'PATCH'}, async () => new Response('{"message":"Disk failure"}', {status:500})),
         error => error.outcome === 'unknown' && error.message.includes('Disk failure'));
     assert.deepEqual(await request({method:'PATCH'}, async (_url, options) => {

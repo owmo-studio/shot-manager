@@ -12,7 +12,7 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
     let scanner, queue, proxies, catalogue, releaseThumbnail;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/proxies.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'server/rsync.ts', 'server/catalogue.ts'].map(file => `export * from ${JSON.stringify(join(__dirname, '..', file))};`).join('\n'));
+        await fs.writeFile(entry, ['server/proxies.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'server/rsync.ts', 'server/catalogue.ts', 'server/transcript.ts'].map(file => `export * from ${JSON.stringify(join(__dirname, '..', file))};`).join('\n'));
         const { build } = await import('vite');
         const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
@@ -77,6 +77,7 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         assert.equal(encodeCount, 0);
         assert.ok((await catalogue.refresh()).shots.every(shot => shot.mediaReadiness.state === 'none'));
         await fs.rename(source, source + '-ejected');
+        for (const id of ids) await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(loaded.exports.emptyTranscript(id, 400)));
         enabled = true;
         await catalogue.refresh();
         await until(async () => (await catalogue.snapshot()).shots.every(shot => shot.mediaReadiness.state === 'filled'), 'Library proxies published');

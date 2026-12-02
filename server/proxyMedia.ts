@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseTimecode } from './sourceTimecode';
 import { readEmbeddedContainer } from './embedded';
 import { rational, sonyMetadata } from './videoMetadata';
 import { proxyColor, verifyProxyColor, type StreamColor } from './proxyColor';
@@ -7,13 +8,14 @@ import { proxyColor, verifyProxyColor, type StreamColor } from './proxyColor';
 const execute = promisify(execFile);
 type Tags = Record<string, string>;
 type Stream = StreamColor & {
-    codec_type: string; codec_tag_string: string; id?: string; tags?: Tags;
-    duration?: string; nb_frames?: string; r_frame_rate: string; avg_frame_rate: string;
+    index: number; codec_type: string; codec_tag_string: string; id?: string; tags?: Tags;
+    time_base: string; start_pts?: number; duration_ts?: number;
+    start_time?: string; duration?: string; nb_frames?: string; r_frame_rate: string; avg_frame_rate: string;
 };
 
 async function probe(path: string, signal: AbortSignal) {
     const entries = [
-        'stream=id,codec_type,codec_tag_string,duration,nb_frames,r_frame_rate,avg_frame_rate,pix_fmt,color_range,color_space,color_primaries,color_transfer',
+        'stream=index,id,codec_type,codec_tag_string,time_base,start_pts,duration_ts,start_time,duration,nb_frames,r_frame_rate,avg_frame_rate,pix_fmt,color_range,color_space,color_primaries,color_transfer',
         'stream_tags=timecode,com.apple.quicktime.colorSpace',
         'format_tags=timecode,com.apple.quicktime.colorSpace,CaptureGammaEquation,CaptureColorPrimaries,CodingEquations',
     ];
@@ -27,7 +29,9 @@ async function probe(path: string, signal: AbortSignal) {
 }
 
 function timecodeTag(tags?: Tags) {
-    return Object.entries(tags ?? {}).find(([name]) => name.toLowerCase() === 'timecode')?.[1];
+    const label = Object.entries(tags ?? {}).find(([name]) => name.toLowerCase() === 'timecode')?.[1];
+    // FFprobe uses a single frame digit at low rates (e.g. 10 fps).
+    return label?.replace(/^([0-9]{2}:[0-9]{2}:[0-9]{2}[:;])([0-9])$/, (_, prefix, frame) => prefix + '0' + frame);
 }
 
 function sameRate(actual: string, expected: string) {
@@ -75,44 +79,50 @@ export async function inspectProxySource(path: string, signal: AbortSignal) {
     // Some demuxers report the nominal rate as the average even for variable-rate material.
     const constantRate = timing && track.timeScale && timing.minimumDelta === timing.maximumDelta
         ? `${track.timeScale}/${timing.minimumDelta}` : undefined;
-    const rate = rational(constantRate) ?? rational(video.r_frame_rate) ?? rational(video.avg_frame_rate);
+    const variable = timing ? timing.minimumDelta !== timing.maximumDelta : !sameRate(video.avg_frame_rate, video.r_frame_rate);
+    const tracks = streams.filter(stream => stream.codec_tag_string === 'tmcd');
+    // A VFR picture has no single counting rate. A QuickTime timecode track declares its own.
+    const timecodeRate = variable ? (tracks.length === 1 ? tracks[0].avg_frame_rate : undefined)
+        : constantRate ?? (rational(video.r_frame_rate) ? video.r_frame_rate : video.avg_frame_rate);
+    const rate = rational(timecodeRate);
     const sony = sonyMetadata(embedded);
     const appleLog = !!track?.logProfiles.includes('com.apple.rec2020.apple-log') ||
         (tags?.['com.apple.quicktime.colorSpace'] ?? video.tags?.['com.apple.quicktime.colorSpace']) === 'apple_log';
-    const cameraStarts = sony?.ltcTables.map(table => sonyStart(table, rate)) ?? [];
-    const cameraStart = cameraStarts.at(0);
-    const starts = new Set(cameraStarts);
-    const rtmd = streams.filter(stream => stream.codec_tag_string === 'rtmd');
-    const tmcd = streams.filter(stream => stream.codec_tag_string === 'tmcd');
-    const addTag = (tag: string | undefined, sonyDisplay: boolean) => {
-        if (!tag) return;
-        // FFprobe can display the Sony rtmd digits with a colon even when the LTC drop bit is set.
-        if (sonyDisplay && cameraStart?.includes(';') && tag === cameraStart.replace(';', ':')) return;
-        starts.add(tag);
-    };
-    for (const stream of rtmd) {
-        const tag = timecodeTag(stream.tags);
-        if (!cameraStart && !tmcd.length && tag && !tag.includes(';') &&
-            (rate === 30000 / 1001 || rate === 60000 / 1001)) {
-            throw new Error('Sony timecode drop-frame mode could not be verified from embedded LTC.');
-        }
-        addTag(tag, true);
+    const starts = new Set<string>();
+    let invalidCamera = false;
+    for (const table of sony?.ltcTables ?? []) {
+        try { starts.add(sonyStart(table, rate)); } catch { invalidCamera = true; }
     }
-    for (const stream of tmcd) addTag(timecodeTag(stream.tags), false);
-    addTag(timecodeTag(video.tags), !tmcd.length);
-    addTag(timecodeTag(tags), !tmcd.length);
-    if (starts.size > 1) throw new Error(`Conflicting source timecodes: ${[...starts].join(', ')}.`);
-    if (!starts.size && tmcd.length) throw new Error('Source timecode track has no readable start label.');
+    const camera = starts.size === 1 ? [...starts][0] : undefined;
+    const labels = new Set([...tracks.map(stream => timecodeTag(stream.tags)), timecodeTag(video.tags), timecodeTag(tags)]
+        .filter((label): label is string => label !== undefined));
+    let uncertainDropMode = false;
+    for (const stream of streams.filter(stream => stream.codec_tag_string === 'rtmd')) {
+        const label = timecodeTag(stream.tags);
+        if (label === undefined) continue;
+        if (!tracks.length && !label.includes(';') && (rate === 30000/1001 || rate === 60000/1001)) uncertainDropMode = true;
+        labels.add(label);
+    }
+    const wrapper = labels.size === 1 ? [...labels][0] : undefined;
+    const timecode = camera ?? (!starts.size && wrapper && rate && !uncertainDropMode && parseTimecode(wrapper, rate) ? wrapper : undefined);
+    const zeroWithoutClock = !rate && !tracks.length && !invalidCamera && /^00:00:00[:;]00$/.test(wrapper ?? '');
+    const unresolvedTimecode = !timecode && !zeroWithoutClock && !!(labels.size || tracks.length || starts.size || invalidCamera);
+    const tickSeconds = rational(video.time_base);
     return {
         color: proxyColor(video, sony ?? {
             gamma: tags?.CaptureGammaEquation, primaries: tags?.CaptureColorPrimaries, matrix: tags?.CodingEquations,
         }, appleLog),
-        timecode: starts.values().next().value,
+        timecode, timecodeRate, unresolvedTimecode,
+        copyTimecodeStream: variable && timecode && tracks.length === 1 && timecodeTag(tracks[0].tags) === timecode
+            ? tracks[0].index : undefined,
+        hasAudio: streams.some(stream => stream.codec_type === 'audio'),
+        pictureStart: tickSeconds && video.start_pts !== undefined ? video.start_pts * tickSeconds : Number(video.start_time),
         constantRate,
         reportedRate: !timing && rational(video.r_frame_rate) && sameRate(video.r_frame_rate, video.avg_frame_rate) ? video.r_frame_rate : undefined,
-        videoRate: video.r_frame_rate, durationSeconds: Number(video.duration),
+        videoRate: video.r_frame_rate,
+        durationSeconds: tickSeconds && video.duration_ts !== undefined ? video.duration_ts * tickSeconds : Number(video.duration),
         frameCount: Number(video.nb_frames) > 0 ? Number(video.nb_frames) : undefined,
-        variable: timing ? timing.minimumDelta !== timing.maximumDelta : video.avg_frame_rate !== video.r_frame_rate,
+        variable,
     };
 }
 
@@ -123,6 +133,8 @@ export async function verifyProxy(path: string, expected: Awaited<ReturnType<typ
         timecodeTag(video.tags) !== expected.timecode) {
         throw new Error(`Proxy timecode verification failed (expected ${expected.timecode ?? 'untagged'}, found ${timecodeTag(tracks[0]?.tags) ?? 'no timecode track'}).`);
     }
+    if (expected.variable && expected.timecode && expected.timecodeRate && !sameRate(tracks[0].avg_frame_rate, expected.timecodeRate))
+        throw new Error('Proxy timecode counting rate differs from the source.');
     // Without a source sample table (e.g. fragmented MP4), compare the reported rate
     // when both files agree internally. VFR averages can differ from their nominal rates.
     const rate = expected.constantRate ?? (sameRate(video.r_frame_rate, video.avg_frame_rate) ? expected.reportedRate : undefined);

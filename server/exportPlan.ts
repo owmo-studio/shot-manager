@@ -1,5 +1,9 @@
 import type { LibraryMetadata } from '../shared/library';
 
+import type { inspectProxySource } from './proxyMedia';
+
+export type SourceTiming = Awaited<ReturnType<typeof inspectProxySource>>;
+
 export interface ExportClipPlan {
     id: string;
     source: string;
@@ -11,6 +15,6 @@ export interface ExportClipPlan {
 export interface ExportFormatter {
     id: 'resolve';
     clip(metadata: LibraryMetadata, extension: string): ExportClipPlan;
-    mediaFields?(source: string, signal: AbortSignal): Promise<Record<string, string>>;
+    mediaFields?(source: string, signal: AbortSignal, timing?: SourceTiming): Promise<Record<string, string>>;
     manifest(clips: ExportClipPlan[], destination: string, existing?: string): string;
 }

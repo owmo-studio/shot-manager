@@ -8,7 +8,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     let scanner, queue, catalogue, release;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts']
+        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts','server/transcript.ts']
             .map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({configFile:false,logLevel:'silent',build:{ssr:true,write:false,rollupOptions:{input:entry,output:{format:'cjs'}}}});
         const loaded = new (require('node:module'))(__filename, module); loaded.paths=module.paths;
@@ -20,7 +20,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
             recordedAt:'2026-11-01T10:00:00Z',dateSource:'camera',dateEvidence:'fixture',dateConfidence:'declared',durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],
             identity:'Example',project:null,scene:'Scene',group:'',camera:'',rating:null,notes:'Original metadata',tags:[],ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'}});
         const create = async id => {
-            for(const [role,contents] of Object.entries({'metadata.json':JSON.stringify(metadata(id)),'source.mp4':'data','proxy.mov':'proxy','thumb.jpg':Buffer.from([255,216,255,217]),'transcript.txt':'derived','encode.partial':'partial'}))
+            for(const [role,contents] of Object.entries({'metadata.json':JSON.stringify(metadata(id)),'source.mp4':'data','proxy.mov':'proxy','thumb.jpg':Buffer.from([255,216,255,217]),'transcript.json':JSON.stringify(loaded.exports.emptyTranscript(id,1000)),'encode.partial':'partial'}))
                 await fs.writeFile(join(library,`${id}.${role}`),contents);
         };
         for (const id of ids) await create(id);

@@ -7,6 +7,14 @@ Every build includes the app icon. Camera LUTs are optional and sourced separate
 | Sony S-Log3 / S-Gamut3.Cine | `sony-s709.cube` | [Sony Cine s709 V200](https://sony-cinematography.com/resources/luts/) |
 | Apple Log / BT.2020 (original Apple Log) | `apple-log-rec709.cube` | [Apple Developer Downloads](https://developer.apple.com/download/all/?q=Apple%20Log) |
 
-**Installed app.** In the macOS menu bar, choose **Advanced → Open Resources Folder**. Copy the file into `LUT/` using the filename above, then reselect the shot. Use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis.
+Run the setup script from the repository root. Use the row for the app you launch.
 
-**Development.** `npm run dev` reads LUTs from `resources/luts/` in the checkout. Run `python3 scripts/setup-resources.py` to fetch the Sony LUT there, or copy the Apple LUT there manually. Packaged apps always use the user-installed files.
+| Resource | Development (`npm run dev`) | Installed app (Applications) |
+| --- | --- | --- |
+| English model for transcription | `python3 scripts/setup-resources.py small.en` | `python3 scripts/setup-resources.py small.en --installed` |
+| Optional Sony LUT | `python3 scripts/setup-resources.py sony-lut` | `python3 scripts/setup-resources.py sony-lut --installed` |
+| Optional Apple LUT | Copy `apple-log-rec709.cube` into `resources/luts/` | Choose **Advanced → Open Resources Folder** and copy `apple-log-rec709.cube` into `LUT/` |
+
+Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. Both read the model from `Whisper/ggml-small.en.bin` within their respective folders. The setup script verifies the 466 MiB model download and reuses an existing verified file. For a custom app profile, use `--destination` with the path to its `Resources/Whisper` directory. [Worker prerequisites](../README.md#requirements) · [Model download](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en.bin)
+
+For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Reselect the shot after installing the file.

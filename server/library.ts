@@ -104,9 +104,9 @@ export async function libraryFileIdentity(path: string): Promise<string | null> 
 }
 
 // Selected Revert assets only; never read source videos or enumerate Library contents.
-export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb', extension: string, limit: number) {
+export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb' | 'transcript', extension: string, limit: number) {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID.');
-    const label = role === 'thumb' ? 'thumbnail' : 'metadata';
+    const label = role === 'thumb' ? 'thumbnail' : role;
     const path = join(location.path, libraryAssetName(id, role, extension));
     const identity = await libraryFileIdentity(path);
     if (!identity) throw new Error(`Library ${label} is missing for shot ${id}.`);
@@ -114,7 +114,7 @@ export async function readLibraryAsset(location: LibraryLocation, id: string, ro
     try {
         const info = await file.stat();
         if (!info.isFile() || info.size > limit) throw new Error(`Library ${label} exceeds the supported size.`);
-        const buffer = Buffer.alloc(limit + 1);
+        const buffer = Buffer.alloc(Math.min(info.size + 1, limit + 1));
         let length = 0;
         while (length < buffer.length) {
             const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);

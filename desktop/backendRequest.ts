@@ -1,5 +1,9 @@
 import { AppError } from '../shared/errors';
 
+export function isConnectionFailure(error: unknown) {
+    return error instanceof AppError && (error.code === 'BACKEND_CONNECTION' || error.code === 'READ_TIMEOUT');
+}
+
 // Reads have a deadline. Mutations wait for a response rather than pretending a client timeout cancels a save.
 export async function requestBackend<T = unknown>(baseURL: string | null, token: string, path: string,
     options: RequestInit = {}, fetcher: typeof fetch = fetch, readTimeoutMs = 15000): Promise<T> {
@@ -10,9 +14,14 @@ export async function requestBackend<T = unknown>(baseURL: string | null, token:
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');
     const deadline = mutation ? undefined : AbortSignal.timeout(readTimeoutMs);
     const signal = deadline && options.signal ? AbortSignal.any([options.signal, deadline]) : deadline ?? options.signal;
+    const send = () => fetcher(`${baseURL}${path}`, { ...options, headers, signal, redirect: 'error' });
     let response: Response;
     try {
-        response = await fetcher(`${baseURL}${path}`, { ...options, headers, signal, redirect: 'error' });
+        response = await send().catch(error => {
+            // A stale loopback connection can fail before a response arrives. Both reads share one deadline.
+            if (mutation || signal?.aborted) throw error;
+            return send();
+        });
     } catch {
         throw new AppError(mutation
             ? 'The backend connection was lost. This operation may already have completed; its outcome is unknown.'

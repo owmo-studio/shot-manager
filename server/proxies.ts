@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { setPriority } from 'node:os';
-import { lstat, mkdir, realpath, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfiguration } from '../shared/desktop';
 import type { IngestStatus } from '../shared/ingestion';
@@ -9,7 +8,8 @@ import type { VideoShot } from '../shared/shots';
 import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
-import type { ProcessingStore } from './libraryProcessing';
+import { transcribe, workerRequirements } from './transcript';
+import type { ProcessingKind, ProcessingStore } from './libraryProcessing';
 import { inspectProxySource, verifyProxy } from './proxyMedia';
 import { listReplacements } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
@@ -19,7 +19,6 @@ export const scratchFolder = 'Shot Manager Cache';
 export const minimumFreeBytes = 512 * 1024 * 1024;
 const pauseInterruption = Symbol('pause proxy queue');
 export type Scratch = { location: LibraryLocation; directory: string; directoryIdentity: string };
-export interface ReplacementJob { taskKey: string; shot: VideoShot; validate: () => Promise<void>; stage: (temporary: string, scratch: Scratch, signal: AbortSignal) => Promise<void> }
 
 export async function inspectScratch(configuration: AppConfiguration, sources: string[], create = true): Promise<Scratch> {
     if (!configuration.scratchPath || !configuration.scratchMount) throw new Error('Managed Cache is unavailable.');
@@ -53,8 +52,13 @@ export async function encodeProxy(input: string, output: string, shot: VideoShot
         '-color_trc', color.transfer ?? 'unknown', '-colorspace', color.matrix ?? 'unknown');
     for (const [key, value] of Object.entries(color.captureTags)) args.push('-metadata', `${key}=${value}`);
     if (source.variable) args.push('-enc_time_base:v', 'demux');
-    if (source.timecode) args.push('-metadata:s:v:0', `timecode=${source.timecode}`, '-timecode', source.timecode);
-    args.push('-write_tmcd', source.timecode ? '1' : '0');
+    if (source.copyTimecodeStream !== undefined) {
+        args.push('-map', `0:${source.copyTimecodeStream}`, '-c:d', 'copy', '-write_tmcd', '0');
+    } else if (source.timecode) {
+        args.push('-metadata:s:v:0', `timecode=${source.timecode}`, '-timecode', source.timecode, '-write_tmcd', '1');
+    } else {
+        args.push('-metadata', 'timecode=', '-metadata:s:v:0', 'timecode=', '-write_tmcd', '0');
+    }
     args.push('-movflags', Object.keys(color.captureTags).length ? '+write_colr+use_metadata_tags' : '+write_colr', '-progress', 'pipe:1', '-nostats', '-f', 'mov', output);
     await new Promise<void>((resolve, reject) => {
         const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -89,17 +93,17 @@ interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: Pro
 
 export class ProxyQueue {
     onChange?: () => void;
-    onError?: (shot: VideoShot, message: string) => void;
-    onReplacementChanged?: () => void;
-    onProcessed?: (location: LibraryLocation, id: string, published: boolean) => Promise<void>;
+    onProgressChanged?: () => void;
+    onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: ProcessingKind) => Promise<void>;
     lastCompletedTask?: string;
-    private replacements = new Map<string, ReplacementJob>();
     private jobs: ProcessingJob[] = [];
     private paused = false;
     private workerEnabled = true;
 
+    private missingRequirements: string[] = [];
     async setWorkerEnabled(enabled: boolean) {
         this.workerEnabled = enabled;
+        this.missingRequirements = enabled ? (await workerRequirements()).missing : [];
         if (!enabled) {
             this.jobs = [];
             this.current?.controller.abort(pauseInterruption);
@@ -109,15 +113,15 @@ export class ProxyQueue {
     }
     private closed = false;
     private error?: string;
-    private current?: { id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
+    private current?: { kind: ProcessingKind; id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
     private timer?: ReturnType<typeof setTimeout>;
 
     constructor(private scanner: ShotScanner, private configuration: () => Promise<AppConfiguration>, private encode = encodeProxy) {}
     status(): NonNullable<IngestStatus['work']> {
         const current = this.current;
-        const queued = this.jobs.length + this.replacements.size;
-        return { workerEnabled: this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
-            current: current?.claimed ? { id: current.id, percent: current.percent } : undefined, queued, scratchPath: null, error: this.error };
+        const queued = this.jobs.length;
+        return { missingRequirements: this.missingRequirements, workerEnabled: this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+            current: current?.claimed ? { id: current.id, percent: current.percent, kind: current.kind } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
         const current = await inspectScratch(await this.configuration(), this.scanner.mediaDirectories(), false);
@@ -130,101 +134,55 @@ export class ProxyQueue {
         return listReplacements(scratch.directory, location);
     }
     async replacementScratch() { return inspectScratch(await this.configuration(), this.scanner.mediaDirectories()); }
-    enqueueReplacements(jobs: ReplacementJob[]) {
-        if (this.closed || jobs.some(job => this.replacements.has(job.shot.id) || this.current?.id === job.shot.id))
-            throw new Error('Selected shots are already encoding or the proxy queue is closing.');
-        this.scanner.lockLibraryCommit(jobs.map(job => job.shot.id), 'proxy');
-        for (const job of jobs) this.replacements.set(job.shot.id, job);
-        this.onReplacementChanged?.(); this.onChange?.(); this.schedule();
-    }
     setLibraryJobs(jobs: ProcessingJob[], { cancelActive = false } = {}) {
-        this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id).sort((a,b) => Number(b.priority) - Number(a.priority));
-        if (cancelActive && this.current?.key.startsWith('library:')) this.current.controller.abort();
+        this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id || job.store.kind !== this.current.kind).sort((a,b) => Number(b.priority) - Number(a.priority));
+        if (cancelActive && this.current) this.current.controller.abort();
         this.onChange?.(); this.schedule();
     }
     processingProgress() {
-        const tasks = [...this.jobs.map(job => ({ key: 'library:' + job.shot.id, percent: 0 })),
-            ...[...this.replacements.values()].map(job => ({ key: job.taskKey, percent: 0 }))];
+        const tasks = this.jobs.map(job => ({ key: 'library:' + job.store.kind + ':' + job.shot.id, percent: 0 }));
         if (this.current) tasks.push({ key: this.current.key, percent: this.current.percent });
         return tasks;
     }
     schedule() {
-        if (this.closed || !this.workerEnabled || this.paused || this.current || this.timer || (!this.jobs.length && !this.replacements.size)) return;
+        if (this.closed || !this.workerEnabled || this.paused || this.current || this.timer || !this.jobs.length) return;
         this.timer = setTimeout(() => { this.timer = undefined; this.start(); }, 0);
     }
     private start() {
         if (this.closed || !this.workerEnabled || this.paused || this.current) return;
-        const replacement = this.replacements.values().next().value;
-        const job = replacement ? undefined : this.jobs.shift();
-        if (!job && !replacement) return;
-        const shot = (replacement ?? job)!.shot;
-        const current = { id: shot.id, key: replacement?.taskKey ?? 'library:' + shot.id, claimed: !!replacement,
+        const job = this.jobs.shift();
+        if (!job) return;
+        const { shot, store, location } = job;
+        const kind = store.kind;
+        const current = { kind, id: shot.id, key: 'library:' + kind + ':' + shot.id, claimed: false,
             percent: 0, controller: new AbortController(), run: Promise.resolve() };
         this.current = current;
-        const notify = () => { this.onChange?.(); this.onReplacementChanged?.(); };
+        const notify = () => { this.onChange?.(); this.onProgressChanged?.(); };
         const progress = (percent: number) => { if (percent !== current.percent) { current.percent = percent; notify(); } };
         current.run = (async () => {
             try {
-                let completed = false;
-                if (replacement) {
-                    await this.generateReplacement(replacement, current.controller, progress);
-                    completed = true;
-                } else if (job) {
-                    completed = await job.store.process(job.location, shot, current.controller.signal, progress,
-                        () => { current.claimed = true; notify(); }, this.encode);
-                    await this.onProcessed?.(job.location, shot.id, completed);
-                }
+                const completed = await store.process(location, shot, current.controller.signal, progress,
+                    () => { current.claimed = true; notify(); }, kind === 'transcript' ? transcribe : this.encode);
+                await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;
                 this.error = undefined;
             } catch (error) {
                 if (!current.controller.signal.aborted) {
                     this.error = error instanceof Error ? error.message : String(error);
-                    if (replacement) this.onError?.(shot, this.error);
                 }
             } finally {
-                if (replacement && current.controller.signal.reason !== pauseInterruption) this.releaseReplacement(shot.id);
                 this.current = undefined; notify(); this.schedule();
             }
         })();
         notify();
-    }
-    private async generateReplacement(job: ReplacementJob, controller: AbortController, progress: (n: number) => void) {
-        const scratch = await this.replacementScratch();
-        const part = join(scratch.directory, job.shot.id + '.proxy.' + randomUUID() + '.partial');
-        const check = async () => {
-            const free = await statfs(scratch.directory);
-            if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Cache drive is low on free space.');
-        };
-        await check(); await job.validate();
-        const monitor = setInterval(() => { void check().catch(error => controller.abort(error)); }, 1000);
-        try {
-            await this.encode(job.shot.filePath, part, job.shot, controller.signal, progress);
-            await job.stage(part, scratch, controller.signal);
-        } finally {
-            clearInterval(monitor);
-            await this.validateScratch(scratch).then(() => unlink(part)).catch(() => undefined);
-        }
-    }
-    private releaseReplacement(id: string) {
-        if (this.replacements.delete(id)) this.scanner.unlockIngest([id]);
     }
     refresh() { this.schedule(); }
     async stop(retainPending = false) {
         this.paused = true;
         this.current?.controller.abort(retainPending ? pauseInterruption : undefined);
         await this.current?.run;
-        if (!retainPending) {
-            this.jobs = [];
-            for (const id of this.replacements.keys()) this.releaseReplacement(id);
-        }
+        if (!retainPending) this.jobs = [];
         this.onChange?.();
-    }
-    async cancel(ids: string[]) {
-        // Eject only concerns the Import source. Library processing reads its own copy.
-        for (const id of ids) if (this.replacements.has(id)) {
-            if (this.current?.id === id) { this.current.controller.abort(); await this.current.run; }
-            this.releaseReplacement(id);
-        }
     }
     resume() { this.paused = false; this.error = undefined; this.schedule(); this.onChange?.(); }
     async close() { this.closed = true; clearTimeout(this.timer); await this.stop(); }

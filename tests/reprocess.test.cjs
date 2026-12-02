@@ -1,4 +1,4 @@
-// Library-only jobs with synthetic media, isolated roots, and a controllable encoder.
+// Reprocess reviewed Library results and recover previously staged replacements.
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
@@ -11,13 +11,13 @@ async function until(test, message) {
 }
 
 (async () => {
-    const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'shot-reencode-')));
+    const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'shot-reprocess-')));
     let catalogue, queue, proxies, scanner;
     async function close() { await queue?.close(); await proxies?.close(); await catalogue?.close(); await scanner?.close(); }
     try {
         const entry = join(root, 'entry.ts');
         await fs.writeFile(entry, ['server/proxies', 'server/catalogue', 'server/scanner', 'server/ingestion', 'server/library',
-            'server/fingerprints', 'shared/shots', 'server/sync', 'server/rsync', 'server/proxyReplacements'].map(f => `export * from ${JSON.stringify(resolve(f + '.ts'))}`).join('\n'));
+            'server/fingerprints', 'shared/shots', 'server/sync', 'server/rsync', 'server/proxyReplacements','server/transcript','server/libraryProcessing'].map(f => `export * from ${JSON.stringify(resolve(f + '.ts'))}`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const mod = new (require('node:module'))(__filename, module); mod.paths = module.paths;
@@ -34,18 +34,12 @@ async function until(test, message) {
         const metadata = { id, fingerprint, originalFilename: 'Camera.mp4', bytes: original.length, recordedAt: '2026-01-02T00:00:00Z',
             dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1, metadata: emptyVideoMetadata(),
             warnings: [], identity: null, project: 'Test', scene: '', notes: '', tags: [], ingestion: { completedAt: '2026-01-03T00:00:00Z', transfer: 'rsync' } };
+        await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(mod.exports.emptyTranscript(id, 1000)));
         await fs.writeFile(source, original); await fs.writeFile(target, 'old');
         await fs.writeFile(join(library, id + '.metadata.json'), JSON.stringify(metadata));
         await fs.writeFile(join(library, id + '.thumb.jpg'), Buffer.from([255,216,255,217]));
         const before = await fs.stat(source);
-        let hold = false, entered = false, calls = 0, fail = false;
-        const encode = async (path, out, shot, signal, progress) => {
-            entered = true; calls++;
-            assert.equal(path, join(library, shot.id + '.source.mp4'));
-            await fs.writeFile(out, 'replacement-' + calls); progress(50);
-            while (hold) { signal.throwIfAborted(); await wait(5); }
-            if (fail) throw Error('Synthetic encode failed');
-        };
+        let calls = 0;
         let afterPublish, offline = false, smbLocation;
         const inspect = async () => {
             if (offline) throw Error('The Library volume is not mounted.');
@@ -56,36 +50,57 @@ async function until(test, message) {
         let sync;
         function start() {
             scanner = new ShotScanner(join(cache, 'thumbs'), undefined, join(cache, 'drafts.json'));
-            proxies = new ProxyQueue(scanner, async () => config, encode);
+            proxies = new ProxyQueue(scanner, async () => config);
             queue = new IngestQueue(scanner, async () => library, inspect, rsyncFile, proxies);
             catalogue = new LibraryCatalogue(scanner, async () => library, inspect, queue, join(cache, 'catalogue.json'),
                 join(cache, 'thumbs'), undefined, async () => 0, undefined, proxies);
             sync = new LibrarySync(catalogue, scanner, queue, inspect);
         }
         start();
-        const shot = async () => (await catalogue.snapshot()).shots[0];
-        const review = () => catalogue.previewReencode([id]);
-        const submit = async () => catalogue.submitReencode((await review()).token, [id]);
-        const staged = () => until(async () => (await shot())?.editable && (await shot()).pendingProxy, 'No staged replacement');
+        const shot = async () => (await catalogue.snapshot()).shots.find(item => item.id === id);
+        const review = () => catalogue.previewReprocess([id]);
+        const confirm = token => catalogue.submitReprocess(token, [id]);
+        const transcript = join(library, id + '.transcript.json');
+        const originalTranscript = await fs.readFile(transcript);
         await catalogue.refresh();
         const staleSource = await review();
         await fs.writeFile(source, 'different footage');
-        await assert.rejects(catalogue.submitReencode(staleSource.token, [id]), /source|changed/i);
+        await assert.rejects(confirm(staleSource.token), /changed/i);
         await fs.writeFile(source, original);
         const restored = await fs.stat(source);
         assert.equal(restored.ino, before.ino);
         const staleStop = await review(); await queue.stop();
-        await assert.rejects(catalogue.submitReencode(staleStop.token, [id]), /review/i);
-        hold = true; await submit(); await until(() => entered, 'Encoder did not start');
-        assert.equal((await shot()).editable, false);
-        assert.equal((await shot()).proxyState, 'encoding');
-        await assert.rejects(review(), /available|locked|queued/);
-        await queue.stop(); hold = false;
-        assert.equal((await shot()).editable, true); assert.equal((await shot()).pendingProxy, false);
+        await assert.rejects(confirm(staleStop.token), /review/i);
+        const staleTranscript = await review();
+        await fs.unlink(transcript);
+        await fs.symlink(source, transcript);
+        await assert.rejects(confirm(staleTranscript.token), /invalid library file/i);
         assert.equal(await fs.readFile(target, 'utf8'), 'old');
-        fail = true; await submit();
-        await until(async () => (await queue.status()).errors.some(e => e.message.includes('Synthetic encode failed')), 'Missing encoder failure');
-        fail = false; await submit(); await staged();
+        await fs.unlink(transcript); await fs.writeFile(transcript, originalTranscript);
+        const remote = await review();
+        await mod.exports.withSourceInUse(await inspect(), id, id + '.source.mp4', new AbortController().signal,
+            () => assert.rejects(confirm(remote.token), /busy/i));
+        const record = join(library, id + '.transcribing.json');
+        await fs.writeFile(record, JSON.stringify({version:1, requests:{}, error:'Previous attempt failed'}));
+        const claim = await review();
+        await fs.writeFile(record, JSON.stringify({version:1, requests:{}, claim:{until:Date.now()+90000,token:require('node:crypto').randomUUID()}}));
+        await assert.rejects(confirm(claim.token), /in use/i);
+        assert.deepEqual(await fs.readFile(transcript), originalTranscript);
+        await fs.writeFile(record, JSON.stringify({version:1, requests:{}, error:'Previous attempt failed'}));
+
+        // Seed a verified Cache file from the retired encoder to exercise upgrade compatibility.
+        const stageOldProxy = async () => {
+            const { directory } = await proxies.replacementScratch();
+            const path = join(directory, 'fixture.partial');
+            await fs.writeFile(path, 'replacement-' + ++calls);
+            const location = await inspect();
+            const name = mod.exports.replacementName(id, location, id + '.source.mp4',
+                await mod.exports.regularIdentity(source), await mod.exports.regularIdentity(path));
+            await fs.rename(path, join(directory, name));
+            await catalogue.refresh();
+        };
+        await stageOldProxy();
+        await assert.rejects(review(), /staged proxy/);
         assert.equal((await shot()).ingestState, 'changes-pending');
         assert.equal(await fs.readFile(target, 'utf8'), 'old');
         assert.equal(scanner.snapshot().shots.length, 0);
@@ -99,7 +114,7 @@ async function until(test, message) {
         await assert.rejects(catalogue.submit(stale.token, [id]), /changed/);
         await catalogue.revert([id]); assert.equal((await shot()).pendingProxy, false);
         assert.equal(await fs.readFile(target, 'utf8'), 'external change');
-        await submit(); await staged();
+        await stageOldProxy();
         await catalogue.update([id], { field: 'notes', operation: 'set', value: 'also commit notes' });
         let plan = await catalogue.preview([id]);
         assert.equal(plan.metadataOnly, false); assert.ok(plan.clips[0].files.some(file => file.from === 'Replace proxy'));
@@ -138,36 +153,37 @@ async function until(test, message) {
         assert.deepEqual(await fs.readFile(source), original);
         assert.deepEqual(await fs.readdir(join(cache, 'Shot Manager Cache', 'proxies')), []);
         assert.ok(!(await fs.readdir(library)).some(name => name.endsWith('.partial')));
-        // Two selected shots share the normal proxy worker. Pause preserves the batch and Stop releases it.
+        // Include one shot from a batch and leave the other untouched.
         const secondFile = join(root, 'second.mp4');
         await fs.writeFile(secondFile, 'another synthetic original');
         const second = await new VideoFingerprintStore().identify(secondFile, new AbortController().signal);
+        await fs.writeFile(join(library, second.value + '.transcript.json'), JSON.stringify(mod.exports.emptyTranscript(second.value, 1000)));
         await fs.copyFile(secondFile, join(library, second.value + '.source.mp4'));
         await fs.writeFile(join(library, second.value + '.metadata.json'), JSON.stringify({ ...metadata, id: second.value,
             fingerprint: second, originalFilename: 'Second.mp4', bytes: (await fs.stat(secondFile)).size }));
         await fs.copyFile(join(library, id + '.thumb.jpg'), join(library, second.value + '.thumb.jpg'));
         smbLocation = { mount: '//fixture/share:/Volumes/fixture:smbfs' };
         const ids = [id, second.value];
-        const batch = await catalogue.previewReencode(ids);
+        await fs.writeFile(join(library, second.value + '.proxy.mov'), 'second proxy');
+        await catalogue.refresh();
+        const batch = await catalogue.previewReprocess(ids);
         assert.deepEqual(batch.clips.map(clip => clip.filename), ['Camera.mp4', 'Second.mp4']);
-        await queue.controlQueue('proxy', true);
-        const initial = calls;
-        await catalogue.submitReencode(batch.token, ids);
-        assert.equal(calls, initial);
-        assert.ok((await catalogue.snapshot()).shots.every(clip => !clip.editable && clip.proxyState === 'queued'));
-        hold = true;
-        await queue.controlQueue('proxy', false);
-        await until(() => calls === initial + 1, 'Batch did not start');
-        await queue.controlQueue('proxy', true);
-        assert.ok((await catalogue.snapshot()).shots.every(clip => !clip.editable && !clip.pendingProxy));
-        hold = false;
-        await queue.controlQueue('proxy', false);
-        await until(async () => (await catalogue.snapshot()).shots.every(clip => clip.editable && clip.pendingProxy), 'Batch did not resume');
-        const batchCommit = await catalogue.preview([second.value]);
-        await catalogue.submit(batchCommit.token, [second.value]);
-        await until(async () => !(await queue.status()).active, 'Missing original proxy was not repaired');
-        assert.match(await fs.readFile(join(library, second.value + '.proxy.mov'), 'utf8'), /^replacement-/);
-        assert.equal((await catalogue.snapshot()).shots.find(clip => clip.id === id).pendingProxy, true);
+        await fs.writeFile(join(library, second.value + '.proxy.mov'), 'changed after review');
+        await assert.rejects(catalogue.submitReprocess(batch.token, ids), /changed/i);
+        assert.ok(await fs.stat(target));
+        const subset = await catalogue.previewReprocess(ids);
+        for (const invalid of [[], [id, id], [id, '0'.repeat(64)]]) {
+            await assert.rejects(catalogue.submitReprocess(subset.token, invalid), /review/i);
+        }
+        await catalogue.update([id], {field:'scene', operation:'set', value:'pending local edit'});
+        assert.deepEqual(await confirm(subset.token), {cleared:1});
+        await assert.rejects(confirm(subset.token), /review/i);
+        for (const name of [target, transcript, record]) await assert.rejects(fs.stat(name), {code:'ENOENT'});
+        assert.equal(await fs.readFile(join(library, second.value + '.proxy.mov'), 'utf8'), 'changed after review');
+        assert.equal((await shot()).organization.scene, 'pending local edit');
+        assert.deepEqual(await fs.readFile(source), original);
+        await fs.writeFile(target,'old proxy'); await fs.writeFile(transcript,originalTranscript);
+        await stageOldProxy();
         const beforeDisconnect = await catalogue.preview([id]);
         const location = await inspect();
         const [device, inode] = location.identity.split(':');
@@ -215,20 +231,6 @@ async function until(test, message) {
         assert.deepEqual(await fs.readFile(target), recoveredBytes);
         assert.deepEqual(await fs.readdir(proxyDirectory), []);
         assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'filled');
-        const subset = await catalogue.previewReencode(ids);
-        for (const invalid of [[], [id, id], [id, '0'.repeat(64)]]) {
-            await assert.rejects(catalogue.submitReencode(subset.token, invalid), /review/i);
-        }
-        const beforeSubset = calls;
-        assert.deepEqual(await catalogue.submitReencode(subset.token, [second.value]), { queued: 1 });
-        await until(async () => (await catalogue.snapshot()).shots.some(clip => clip.id === second.value && clip.editable && clip.pendingProxy), 'Included clip was not encoded');
-        assert.equal(calls, beforeSubset + 1);
-        const excluded = (await catalogue.snapshot()).shots.find(clip => clip.id === id);
-        assert.equal(excluded.pendingProxy, false);
-        assert.equal(excluded.editable, true);
-        await fs.writeFile(join(library, second.value + '.source.mp4'), 'changed after encoding');
-        await assert.rejects(catalogue.preview([second.value]), /source changed/);
-        assert.equal((await fs.readdir(proxyDirectory)).length, 1);
-        console.log('PASS: reviewed Library proxy encoding, Stop/failure, restart, SMB remount and legacy recovery, Revert, Export gating, guarded Commit and source preservation.');
+        console.log('PASS: reviewed subset, stale inputs, peer transfers and claims, offline reset, local edits and legacy staged proxy recovery.');
     } finally { await close(); await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

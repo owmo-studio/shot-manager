@@ -2,10 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants } from 'node:fs';
-import { libraryFileIdentity, within } from './library';
+import type { BigIntStats } from 'node:fs';
+import { within } from './library';
+import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 
-const exportDirectories = ['Proxy'] as const;
+const exportDirectories = ['Proxy', 'Transcripts'] as const;
 export const exportMetadataFilename = '_metadata.csv';
 export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
 export function exportPath(root: string, name: string) {
@@ -22,33 +24,46 @@ async function directoryIdentity(path: string) {
 export async function inspectExportDirectories(root: string): Promise<ExportDirectories> {
     return Object.fromEntries(await Promise.all(exportDirectories.map(async name => [name, await directoryIdentity(join(root, name))]))) as ExportDirectories;
 }
-export async function checkExportDirectories(root: string, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>) {
+export async function checkExportDirectories(root: string, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>, subtitles = false) {
     for (const name of exportDirectories) {
         const path = join(root, name);
         let identity = await directoryIdentity(path);
         if (expected[name] && identity !== expected[name]) throw new Error('Export folder changed. Review Export again.');
-        if (!identity && create) {
+        const createDirectory = create && (name === 'Proxy' || subtitles);
+        if (!identity && createDirectory) {
             await beforeCreate?.();
             try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
             identity = await directoryIdentity(path);
         }
-        if (create && !identity) throw new Error('Export folder is unavailable.');
+        if (createDirectory && !identity) throw new Error('Export folder is unavailable.');
         if (identity) expected[name] = identity;
     }
 }
-export async function exportFileIdentity(path: string) {
-    const identity = await libraryFileIdentity(path);
-    if (identity && (await lstat(path)).nlink !== 1) throw new Error('Destination is a linked file. Choose another destination.');
-    return identity;
+function fileIdentity(info: BigIntStats, smbMedia = false) {
+    const fields = [info.dev, info.ino, info.size, info.mtimeNs, info.birthtimeNs];
+    // macOS SMB can temporarily report a new ctime after rsync only reads a file.
+    if (!smbMedia) fields.push(info.ctimeNs);
+    return fields.join(':');
+}
+export async function exportFileIdentity(path: string, sourceLibrary?: LibraryLocation) {
+    try {
+        const info = await lstat(path, { bigint: true });
+        if (!info.isFile()) throw new Error(`Export requires a regular file: ${path}`);
+        if (!sourceLibrary && info.nlink !== 1n) throw new Error('Destination is a linked file. Choose another destination.');
+        return fileIdentity(info, sourceLibrary?.mount.endsWith(':smbfs'));
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+    }
 }
 export async function readExportDocument(root: string, name: string) {
     const path = exportPath(root, name), identity = await exportFileIdentity(path);
     if (!identity) return { identity, content: undefined };
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-        const info = await file.stat();
-        if (!info.isFile() || info.nlink !== 1 || info.size > 16 * 1024 * 1024 ||
-            [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':') !== identity) throw new Error('Invalid export metadata file.');
+        const info = await file.stat({ bigint: true });
+        if (!info.isFile() || info.nlink !== 1n || info.size > 16 * 1024 * 1024 ||
+            fileIdentity(info) !== identity) throw new Error('Invalid export metadata file.');
         const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile());
         if (await exportFileIdentity(path) !== identity) throw new Error('Export metadata changed while reading.');
         return { identity, content };
@@ -59,11 +74,12 @@ export async function readExportOwner(path: string) {
     // Match the app's sampled clip ID; this is filename ownership, not transfer verification.
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-        const info = await file.stat();
-        if (!info.isFile() || info.nlink !== 1) throw new Error('Invalid exported source.');
-        const identity = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
-        const ranges = videoSampleRanges(info.size);
-        const hash = createHash('sha256').update(JSON.stringify({ scheme: VIDEO_SAMPLE_SCHEME, fileSize: info.size, ranges }));
+        const info = await file.stat({ bigint: true });
+        if (!info.isFile() || info.nlink !== 1n) throw new Error('Invalid exported source.');
+        const identity = fileIdentity(info);
+        const fileSize = Number(info.size);
+        const ranges = videoSampleRanges(fileSize);
+        const hash = createHash('sha256').update(JSON.stringify({ scheme: VIDEO_SAMPLE_SCHEME, fileSize, ranges }));
         const bytes = Buffer.alloc(VIDEO_SAMPLE_BYTES);
         for (const range of ranges) {
             let consumed = 0;
@@ -74,7 +90,7 @@ export async function readExportOwner(path: string) {
                 consumed += next.bytesRead;
             }
         }
-        if (identity !== await libraryFileIdentity(path)) throw new Error('Exported source changed while reading.');
+        if (identity !== await exportFileIdentity(path)) throw new Error('Exported source changed while reading.');
         return hash.digest('hex');
     } catch (cause) { throw new Error('Existing exported source is unreadable. It has been preserved.', { cause }); }
     finally { await file.close(); }

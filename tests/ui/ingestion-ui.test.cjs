@@ -36,7 +36,9 @@ if (!process.versions.electron) {
             ]);
             if (video.status !== 0) throw new Error("Could not generate synthetic video");
         }
-        const env = { ...process.env, SHOT_MANAGER_INGEST_UI_ROOT: root };
+        const { provisionWorker, workerEnv } = require('../worker-fixture.cjs');
+        provisionWorker(root);
+        const env = { ...process.env, ...workerEnv(root, process.env.PATH), SHOT_MANAGER_INGEST_UI_ROOT: root };
         delete env.ELECTRON_RUN_AS_NODE;
         const result = spawnSync(require("electron"), [__filename], { env, stdio: "inherit", timeout: 90000 });
         if (result.error) console.error(result.error);
@@ -385,6 +387,7 @@ if (!process.versions.electron) {
             await click('Worker Mode');
             await js('window.desktop.refreshCatalogue()');
             await until(() => fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), 'Worker processes a Library original');
+            await until(() => fs.existsSync(join(root, 'library', publishedId + '.transcript.json')), 'Worker publishes the no-audio result');
             await click('Worker Mode');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[aria-label="Refresh Processing"]').disabled`),'Worker off disables Processing refresh');
             const beforeLibraryEdit = Object.fromEntries(['source.mp4', 'thumb.jpg', 'proxy.mov'].map(role => [role, fs.readFileSync(join(root, 'library', `${publishedId}.${role}`))]));
@@ -501,23 +504,27 @@ if (!process.versions.electron) {
             assert.equal(await js(`(() => {
                 const thumbnail = document.querySelector('#shot-${syncSecondId} [data-shot-thumbnail]');
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');
-                return !!thumbnail.querySelector('[data-media-readiness="claimed"]') && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6;
-            })()`),true,'A processing thumbnail shows both the spinner and the Worker progress bar');
+                const dot = thumbnail.querySelector('[data-media-readiness="claimed"]');
+                const proxy = thumbnail.querySelector('[aria-label="Proxy: Processing"] svg');
+                return dot?.classList.contains('bg-yellow-400') && getComputedStyle(dot).animationName === 'none' && !!proxy
+                    && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6;
+            })()`),true,'A processing thumbnail has a solid readiness dot, a proxy indicator, and a Worker progress bar');
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
             await until(()=>js(`document.querySelector('#clip-inspector h2')?.textContent==='2 Selected Shots'`),'Library multi-selection inspector');
             await click('Export');
             await until(()=>js(`document.querySelectorAll('dialog [data-sync-included]').length===2 && Array.from(document.querySelectorAll('dialog button')).find(el=>el.textContent.trim()==='Export')?.disabled===false`),'Export includes the full explicit multi-selection');
             assert.equal(await js(`(() => {
-                const row = document.querySelector('dialog [aria-label="Waiting for proxy"]').closest('[data-sync-included]');
+                const row = document.querySelector('dialog [aria-label="Waiting for media"]').closest('[data-sync-included]');
                 const name = row.querySelector('p');
                 const ready = document.querySelector('dialog [aria-label="Media ready"]');
                 const style = getComputedStyle(name);
-                return ready?.getBoundingClientRect().left === row.querySelector('[aria-label="Waiting for proxy"]').getBoundingClientRect().left && style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && name.scrollWidth > name.clientWidth
+                return ready?.getBoundingClientRect().left === row.querySelector('[aria-label="Waiting for media"]').getBoundingClientRect().left && style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && name.scrollWidth > name.clientWidth
                     && name.title.includes(name.textContent) && name.getBoundingClientRect().right <= row.querySelector('button').getBoundingClientRect().left;
             })()`),true,'A long waiting filename truncates on one line and preserves its full name on hover');
             await js("window.desktop.controlQueue('sync', true)");
             await click('Export');
             await until(()=>js(`!document.querySelector('dialog[open]') && !!document.querySelector('#clip-inspector [aria-label="Stop selected shots"]:enabled')`),'Bulk Stop is available for queued Exports');
+            assert.equal(await js(`!!document.querySelector('[data-media-readiness="exporting"]')`),false,'Waiting Exports do not turn the readiness dot green');
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await click('Stop selected shot');
@@ -525,13 +532,23 @@ if (!process.versions.electron) {
             await click('Confirm stop shots');
             await until(()=>js(`!document.querySelector('dialog[open]') && document.querySelector('#clip-inspector [aria-label^="Stop selected"]').disabled`),'Stopped Export stays selected and unlocks');
             assert.equal((await js('window.desktop.getIngestStatus()')).tasks.syncsRemaining, 1,'Stopping one Export leaves the other queued');
+            // The peer publishes while this Mac's Export lane is paused.
+            fs.copyFileSync(join(root,'library',publishedId+'.proxy.mov'), join(root,'library',syncSecondId+'.proxy.mov'));
+            const emptyResult = JSON.parse(fs.readFileSync(join(root,'library',publishedId+'.transcript.json')));
+            fs.writeFileSync(join(root,'library',syncSecondId+'.transcript.json'), JSON.stringify({...emptyResult,fingerprint:syncSecondId}));
+            await until(()=>js(`(() => {
+                const card = document.getElementById('shot-${syncSecondId}');
+                return card.dataset.shotStatus === 'queued' && card.querySelector('[data-media-readiness="filled"]')
+                    && card.querySelector('[aria-label="Proxy: Ready"]') && card.querySelector('[aria-label="Transcript: No transcript"]')
+                    && !card.querySelector('[data-shot-progress]');
+            })()`), 'Remote progress clears as soon as the queued Export sees both results');
             await js(`document.getElementById('shot-${syncSecondId}').click()`);
             await click('Stop selected shot');
             await click('Confirm stop shots');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active,'Removing the last paused Export clears active status');
             await js("window.desktop.controlQueue('sync', false)");
             assert.equal(await js(`document.querySelectorAll('[data-shot-card]').length`),2,'Inspector Stop keeps Library clips');
-            for(const role of ['source.mp4','processing.json','thumb.jpg','metadata.json']) fs.unlinkSync(join(root,'library',`${syncSecondId}.${role}`));
+            for(const role of ['source.mp4','processing.json','thumb.jpg','metadata.json','proxy.mov','transcript.json']) fs.unlinkSync(join(root,'library',`${syncSecondId}.${role}`));
             await js('window.desktop.refreshCatalogue()');
             await until(()=>js(`document.querySelectorAll('[data-shot-card]').length===1`),'Temporary Library row removed');
             await click('Import');
@@ -834,7 +851,7 @@ if (!process.versions.electron) {
             await until(
                 () =>
                     js(
-                        `document.querySelector('[data-ingest-progress]')?.getAttribute('aria-label')==='1 proxy, 2 commits, 0 exports'`,
+                        `document.querySelector('[data-ingest-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports'`,
                     ),
                 "Active footer summary missing",
             );
@@ -843,23 +860,23 @@ if (!process.versions.electron) {
                 null,
                 "Footer uses task counts without an aggregate progress bar",
             );
-            assert.equal(await js(`document.querySelector('[aria-label="Proxy progress"]').getAttribute('aria-valuenow')`),'61','Proxy bar shows the active encode');
+            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'61','Proxy bar shows the active encode');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit bar shows the active clip');
             const commitOnlyStatus = statusOverride;
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...statusOverride.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 proxy, 2 commits, 2 exports' && document.querySelector('[aria-label="Export progress"]')?.getAttribute('aria-valuenow')==='73'`),'Export progress coexists with proxy/Commit counts');
+            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 2 exports' && document.querySelector('[aria-label="Export progress"]')?.getAttribute('aria-valuenow')==='73'`),'Export progress coexists with proxy/Commit counts');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit and Export report separate simultaneous percentages');
-            assert.equal(await js(`document.querySelector('[aria-label="Proxy progress"]').getAttribute('aria-valuenow')`),'61','Encoding remains independent of both transfers');
+            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'61','Encoding remains independent of both transfers');
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1, tasks: { ...statusOverride.tasks, proxiesRemaining: 0, transfersRemaining: 0 } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='0 proxies, 0 commits, 2 exports'`),'Export-only work stays visible');
+            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='0 processing jobs, 0 commits, 2 exports'`),'Export-only work stays visible');
             statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1 };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(()=>js(`document.querySelector('[data-work-kind="commit"]').getAttribute('data-active')==='true' && document.querySelector('[aria-label="Commit progress"]')?.getAttribute('aria-valuenow')==='42' && document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 proxy, 2 commits, 0 exports'`),'Commit progress stays independent after Export work finishes');
+            await until(()=>js(`document.querySelector('[data-work-kind="commit"]').getAttribute('data-active')==='true' && document.querySelector('[aria-label="Commit progress"]')?.getAttribute('aria-valuenow')==='42' && document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports'`),'Commit progress stays independent after Export work finishes');
             const sharedQueueReads=ingestReads;
             await click('Library');
-            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 proxy, 2 commits, 0 exports' && document.querySelector('[aria-label="Proxy progress"]')?.getAttribute('aria-valuenow')==='61'`),'Library keeps shared queue progress');
+            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports' && document.querySelector('[aria-label="Processing progress"]')?.getAttribute('aria-valuenow')==='61'`),'Library keeps shared queue progress');
             await click('Import');
             await until(()=>js(`document.querySelector('[aria-label="Commit progress"]')?.getAttribute('aria-valuenow')==='42'`),'Import keeps shared transfer progress');
             assert.equal(ingestReads,sharedQueueReads,'Switching tabs never reloads queue status');
@@ -887,7 +904,7 @@ if (!process.versions.electron) {
             assert.equal(ingestReads, activeReads, "Progress notifications do not poll ingestion status");
             assert.equal(
                 await js(`document.querySelector('[data-ingest-progress]').getAttribute('aria-label')`),
-                "1 proxy, 2 commits, 0 exports",
+                "1 processing job, 2 commits, 0 exports",
                 "Stale snapshots cannot regress the sync summary",
             );
             const checkProgressLayout = async (label) => {
@@ -914,7 +931,7 @@ if (!process.versions.electron) {
                 && !!document.querySelector('[data-work-kind="proxy"] [aria-label="Stop Processing"]')
                 && !document.querySelector('dialog[open]')`),'Commit Stop acts on its own queue without a confirmation');
             assert.equal(await js(`document.querySelector('[data-work-progress]').getAttribute('aria-label')`),
-                '1 proxy, 2 commits, 0 exports','Pausing retains the pending count');
+                '1 processing job, 2 commits, 0 exports','Pausing retains the pending count');
             const beforeManualRefresh = catalogueRefreshes;
             await click('Refresh Library');
             await until(()=>catalogueRefreshes > beforeManualRefresh,'Toolbar refresh checks the catalogue from Import');

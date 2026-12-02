@@ -7,17 +7,39 @@ import { cardDuration, deviceLabel } from "./mediaInfo";
 import { orderedShots } from "./shotSelection";
 
 const readinessLabels = {
-    none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing proxy', filled: 'Media ready', unavailable: 'Unavailable',
+    none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
 };
 const readinessColors = {
-    none: '', empty: 'border border-white/65', claimed: 'border-2 border-yellow-300/25 border-t-yellow-300 motion-safe:animate-spin',
-    filled: 'bg-blue-500', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
+    none: '', empty: 'border border-white/65', claimed: 'bg-yellow-400', filled: 'bg-blue-500',
+    exporting: 'bg-emerald-400', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
 };
 const qualityIndicators = {
     preferred: { symbol: '★', label: 'Preferred', color: 'text-yellow-300' },
     usable: { symbol: '✓', label: 'Usable', color: 'text-blue-300' },
     low: { symbol: '▼', label: 'Low', color: 'text-red-400' },
 };
+
+const progressLabels = {
+    proxy: 'Generating proxy', transcript: 'Transcribing audio', export: 'Exporting to destination', commit: 'Committing to Library',
+};
+type ShotProgress = { kind: keyof typeof progressLabels; percent?: number; remote?: boolean };
+
+function ProcessingIcon({ job, state }: { job: 'Proxy' | 'Transcript'; state: 'processing' | 'ready' | 'missing' | 'empty' }) {
+    const label = job + ': ' + ({ processing: 'Processing', ready: 'Ready', missing: 'Not ready', empty: 'No transcript' })[state];
+    return <span role="img" aria-label={label} title={label} className={state === 'missing' ? 'text-white/40' : 'text-white'}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+            className={`size-4 ${state === 'processing' ? 'motion-safe:animate-spin' : ''}`}>
+            {state === 'processing' ? <path d="M10 2a8 8 0 1 1-8 8" />
+                : job === 'Proxy' ? <path fill="currentColor" fillRule="evenodd" stroke="none"
+                    d="M1 2h18v16H1z M3 4v2h2V4z M3 9v2h2V9z M3 14v2h2v-2z M15 4v2h2V4z M15 9v2h2V9z M15 14v2h2v-2z M7 5v4h6V5z M7 11v4h6v-4z" />
+                : <>
+                    <rect x="1.5" y="4" width="17" height="12" rx="2.5" />
+                    <path d="M5 8h5m-5 4h10" />
+                    {state === 'empty' && <path d="M2 2l16 16" strokeWidth="2.5" />}
+                </>}
+        </svg>
+    </span>;
+}
 
 function ShotCard({
     shot, failure,
@@ -56,27 +78,25 @@ function ShotCard({
                   : shot.ingestState === "changes-pending" && !inactive
                     ? "ingest-card-needs-sync"
                     : "";
-    const proxyLocal = shot.proxyState === "ready" && shot.proxyLocation === "cache";
     const proxyLibrary = shot.proxyState === "ready" && shot.proxyLocation === "library";
     const proxyEncoding = shot.proxyState === "encoding";
+    const transcribing = shot.transcriptState === 'processing';
+    const processing = proxyEncoding || transcribing;
     const readiness = shot.mediaReadiness ?? { state: 'none' as const };
-    const readinessLabel = `Media readiness: ${readinessLabels[readiness.state]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
+    const exporting = shot.workKind === 'sync' && shot.ingestState === 'processing';
+    const indicatorState = readiness.state === 'unavailable' ? 'unavailable'
+        : exporting ? 'exporting' : readiness.state;
+    const readinessLabel = `Media readiness: ${readinessLabels[indicatorState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
     const transferring = shot.ingestState === "processing" && !metadataSaving;
     const working = transferring || metadataSaving;
-    const indicatorBusy = readiness.state === 'claimed';
-    const indicatorStyle = readinessColors[readiness.state];
-    const progressLabel = transferring ? shot.workKind === 'sync' ? 'Exporting to destination' : 'Committing to Library' : 'Generating proxy';
-    const reportedPercent = transferring ? shot.transferPercent ?? 0 : shot.proxyPercent;
-    const progressPercent = reportedPercent === undefined ? undefined : Math.max(0, Math.min(100, reportedPercent));
-    const proxyLabel = proxyLibrary
-        ? "Proxy in Library"
-        : proxyLocal
-          ? "Proxy ready in Cache"
-          : proxyEncoding
-            ? shot.proxyPercent === undefined ? 'Generating proxy' : `Generating proxy: ${shot.proxyPercent}%`
-            : (shot.proxyError ??
-              (shot.proxyState === "unverified" ? "Proxy not verified in Library" : "Proxy missing or queued"));
+    const jobs: ShotProgress[] = [];
+    if (transferring) jobs.push({kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0});
+    if (proxyEncoding) jobs.push({kind: 'proxy', percent: shot.proxyPercent, remote: shot.remoteProxy});
+    if (transcribing) jobs.push({kind: 'transcript', percent: shot.transcriptPercent, remote: shot.remoteTranscript});
+    const local = jobs.find(job => !job.remote);
+    const remote = jobs.find(job => job.remote);
+    const primary = local ?? remote;
     const activity =
         metadataSaving
             ? "Saving metadata"
@@ -87,7 +107,7 @@ function ShotCard({
                     ? "Queued to save metadata"
                     : shot.workKind !== 'sync' || readiness.state === 'filled'
                       ? "Queued for transfer"
-                      : "Queued: waiting for proxy"
+                      : "Queued: waiting for media"
                 : shot.ingestState === "synced"
                   ? "Synced"
                   : shot.ingestState === "changes-pending"
@@ -165,24 +185,28 @@ function ShotCard({
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
                     {failure && <span role="img" aria-label={failure} title={failure} className="absolute right-1.5 top-1.5 z-20 grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
-                    {mode === "library" && readiness.state !== "none" && <span
-                        data-media-readiness={readiness.state}
+                    {mode === "library" && indicatorState !== "none" && <span
+                        data-media-readiness={indicatorState}
                         data-proxy-state={shot.proxyState}
                         data-proxy-location={shot.proxyLocation}
-                        data-readiness-working={indicatorBusy ? 'true' : undefined}
+                        data-readiness-working={indicatorState === 'claimed' ? 'true' : undefined}
                         role="img"
                         aria-label={readinessLabel}
                         title={readinessLabel}
-                        className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${indicatorStyle}`}
-                    >{readiness.state === 'unavailable' ? '!' : null}</span>}
-                    {(working || proxyEncoding) && (
-                        <span data-shot-activity={working ? 'transfer' : 'proxy'} role="status" className="sr-only">
-                            {working ? activity : proxyLabel}
+                        className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${readinessColors[indicatorState]}`}
+                    >{indicatorState === 'unavailable' ? '!' : null}</span>}
+                    {mode === 'library' && <span className="absolute left-7 top-1 z-10 flex items-center gap-2 drop-shadow-sm">
+                        <ProcessingIcon job="Proxy" state={(shot.libraryProxyReady ?? proxyLibrary) ? 'ready' : proxyEncoding ? 'processing' : 'missing'} />
+                        <ProcessingIcon job="Transcript" state={shot.transcriptState === 'speech' ? 'ready' : shot.transcriptState ?? 'missing'} />
+                    </span>}
+                    {(working || primary) && (
+                        <span data-shot-activity={working ? 'transfer' : primary?.kind} role="status" className="sr-only">
+                            {working ? activity : primary && `${progressLabels[primary.kind]}${primary.percent === undefined ? '' : `: ${primary.percent}%`}`}
                         </span>
                     )}
                     <span
                         data-shot-preview
-                        data-shot-working={(working || proxyEncoding) ? "true" : undefined}
+                        data-shot-working={(working || processing) ? "true" : undefined}
                         aria-hidden="true"
                         className="absolute inset-0"
                     >
@@ -217,18 +241,20 @@ function ShotCard({
                                 {value}
                             </span> : null;
                     })}
-                    {(transferring || proxyEncoding) && (
+                    {[local, remote].map(job => job && (
                         <progress
-                            data-remote={proxyEncoding && !transferring && shot.remoteProxy || undefined}
+                            key={job.kind}
+                            data-remote={job.remote || undefined}
+                            data-overlay={job === local && !!remote || undefined}
                             data-shot-progress
-                            data-work-type={transferring ? shot.workKind === 'sync' ? "export" : "commit" : "proxy"}
-                            aria-label={progressLabel ?? "Transfer progress"}
-                            title={progressLabel ?? "Transfer progress"}
+                            data-work-type={job.kind}
+                            aria-label={progressLabels[job.kind]}
+                            title={progressLabels[job.kind]}
                             max={100}
-                            value={progressPercent}
+                            value={job.percent === undefined ? (job.remote ? undefined : 0) : Math.max(0, Math.min(100, job.percent))}
                             className="shot-work-progress absolute bottom-0 left-0 z-20 block h-[6px] w-full"
                         />
-                    )}
+                    ))}
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">
                     <span

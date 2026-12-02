@@ -59,7 +59,7 @@ async function sonySource(root, name, frames, seconds, value) {
     const root = await fs.mkdtemp(join(tmpdir(), 'shot-manager-proxy-timecode-'));
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['proxies', 'proxyMedia'].map(file =>
+        await fs.writeFile(entry, ['proxies', 'proxyMedia', 'resolveTimecode', 'transcript'].map(file =>
             `export * from ${JSON.stringify(join(__dirname, '..', 'server', file + '.ts'))};`).join('\n'));
         const { build } = await import('vite');
         const bundle = await build({ configFile: false, logLevel: 'silent', build: {
@@ -118,9 +118,15 @@ async function sonySource(root, name, frames, seconds, value) {
         await assert.rejects(verifyProxy(join(root, 'df.mp4.partial'), { ...expected, constantRate: '30/1' }, signal), /frame rate/);
         const conflicting = join(root, 'ndf.mp4');
         await fs.appendFile(conflicting, ltcXml('69582007'));
-        await assert.rejects(inspectProxySource(conflicting, signal), /Conflicting source timecodes/);
+        assert.equal((await inspectProxySource(conflicting, signal)).timecode, '07:20:58;29');
         const wrongStart = await sonySource(root, 'wrong-start', 40, 49, '69582007');
-        await assert.rejects(encodeProxy(wrongStart, wrongStart + '.partial', shot, signal, () => {}), /Conflicting source timecodes/);
+        await check(wrongStart, '07:20:58;29', 40, rate);
+        assert.equal((await loaded.exports.readResolveTimecode(wrongStart, signal))['Start TC'], '07:20:58;29');
+        const unresolved = join(root, 'unreadable.mkv');
+        await source(unresolved, 40, ['-metadata', 'timecode=unknown'], '25/1');
+        assert.equal((await inspectProxySource(unresolved, signal)).unresolvedTimecode, true);
+        await check(unresolved, undefined, 40, '25/1');
+        assert.deepEqual(await loaded.exports.readResolveTimecode(unresolved, signal), {});
 
         const paired = join(root, 'paired.mp4');
         await source(paired, 20, [], '60000/1001');
@@ -130,6 +136,10 @@ async function sonySource(root, name, frames, seconds, value) {
         const variable = join(root, 'variable.mp4');
         await source(variable, 20, ['-vf', "setpts='N+floor(N/3)'", '-fps_mode', 'vfr', '-bf', '0']);
         const variableOutput = await check(variable, undefined, 20);
+        await loaded.exports.transcribe(variable, variable + '.json', {id:'a'.repeat(64)}, signal, () => {});
+        const result = JSON.parse(await fs.readFile(variable + '.json'));
+        assert.equal(result.outcome, 'empty');
+        assert.equal(result.durationMs, Math.round(26 * 1001 / 30));
         async function timestamps(path) {
             const { stdout } = await execute('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
                 'packet=pts_time', '-of', 'csv=p=0', path]);
@@ -138,6 +148,23 @@ async function sonySource(root, name, frames, seconds, value) {
         const originalPts = await timestamps(variable);
         assert.ok(originalPts[3] - originalPts[2] > 0.06);
         assert.deepEqual(await timestamps(variableOutput), originalPts);
+        // Give the timecode track its own 24 fps clock while retaining the variable video timestamps.
+        const tagged = join(root, 'variable-clock.mov');
+        await source(tagged, 20, ['-vf', "setpts='N+floor(N/3)'", '-fps_mode', 'vfr', '-bf', '0', '-timecode', '01:00:00:00']);
+        const bytes = await fs.readFile(tagged);
+        const tmcd = bytes.lastIndexOf('tmcd');
+        assert.equal(bytes.toString('ascii', tmcd-16, tmcd-12), 'stsd');
+        bytes.writeUInt32BE(24000, tmcd+20);
+        bytes.writeUInt32BE(1000, tmcd+24);
+        bytes[tmcd+28] = 24;
+        await fs.writeFile(tagged, bytes);
+        const clock = await inspectProxySource(tagged, signal);
+        assert.ok(clock.variable);
+        assert.equal(clock.timecode, '01:15:00:00');
+        await check(tagged, clock.timecode, 20);
+        assert.deepEqual(await loaded.exports.readResolveTimecode(tagged, signal), {'Start TC':'01:15:00:00','End TC':'01:15:00:21'});
+        assert.match(loaded.exports.formatTranscript([{text:'test', start:200, end:600}], clock.timecode, clock.timecodeRate),
+            /01:15:00,200 --> 01:15:00,600/);
         console.log('PASS: Sony LTC and rtmd, standard DF/NDF, untagged and VFR sources, and pre-publication timing checks.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

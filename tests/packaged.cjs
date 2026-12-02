@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { join, resolve } = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const version = require('../package.json').version;
+const testSpeech = process.env.SHOT_MANAGER_TEST_WHISPER === '1';
 if (!process.versions.electron) {
     const root = fs.realpathSync(fs.mkdtempSync(join(require('node:os').tmpdir(), 'shot-manager-package-check-')));
     const bundle = resolve(process.argv[2] || `release/${process.arch === 'arm64' ? 'mac-arm64' : 'mac'}/Shot Manager.app`);
@@ -10,8 +11,16 @@ if (!process.versions.electron) {
         for (const name of ['existing-profile','library','source','export']) fs.mkdirSync(join(root,name));
         // An existing installation can reuse its profile through a directory symlink.
         fs.symlinkSync('existing-profile', join(root, 'profile'));
-        execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','0.3','-c:v','libx264','-pix_fmt','yuv420p',join(root,'source','sample.mp4')]);
-        const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,PATH:'/usr/bin:/bin:/usr/sbin:/sbin'};
+        const audio = join(root,'speech.aiff');
+        if (testSpeech) {
+            execFileSync('/usr/bin/say',['-v','Samantha','-o',audio,'The blue camera records a clear picture.']);
+            fs.copyFileSync(process.env.SHOT_MANAGER_WHISPER_MODEL,join(root,'fixture-model.bin'));
+        }
+        execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=24',
+            ...(testSpeech ? ['-itsoffset','2','-i',audio,'-vf',"select='lt(t,1)+gte(t,1)*mod(n,2)'",'-fps_mode','passthrough','-bf','0'] : []),
+            '-t',testSpeech ? '8' : '0.3','-c:v','libx264','-pix_fmt','yuv420p',join(root,'source','sample.mp4')]);
+        const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,...require('./worker-fixture.cjs').workerEnv(root, '/usr/bin:/bin:/usr/sbin:/sbin')};
+        delete env.SHOT_MANAGER_WHISPER_MODEL;
         delete env.ELECTRON_RUN_AS_NODE; env.ELECTRON_RENDERER_URL='about:blank';
         const result=spawnSync(require('electron'),[__filename],{env,stdio:'inherit',timeout:35000});
         if(result.error)console.error(result.error);
@@ -29,7 +38,7 @@ if (!process.versions.electron) {
     Object.defineProperty(app,'isPackaged',{value:true});
     Object.defineProperty(process,'resourcesPath',{value:resources});
     const userResources = join(root, 'profile', 'Resources');
-    let window, backend, openedFolder;
+    let window, backend, openedFolder, openedUrl;
     const originalLoad=require('node:module')._load;
     const fork=electron.utilityProcess.fork.bind(electron.utilityProcess);
     const wrapped={...electron,
@@ -39,9 +48,10 @@ if (!process.versions.electron) {
         utilityProcess:{...electron.utilityProcess,fork(path,args,options){
             assert.ok(options.env.PATH.split(':').includes('/opt/homebrew/bin'));
             assert.equal(options.env.SHOT_MANAGER_LUT_DIRECTORY,join(userResources,'LUT'));
+            assert.equal(options.env.SHOT_MANAGER_WHISPER_MODEL,join(userResources,'Whisper','ggml-small.en.bin'));
             backend=fork(path,args,options);return backend;
         }},
-        shell:{...electron.shell,openPath:async folder=>{openedFolder=folder;return '';}},
+        shell:{...electron.shell,openExternal:async url=>{openedUrl=url;},openPath:async folder=>{openedFolder=folder;return '';}},
         dialog:{...electron.dialog,showOpenDialog:async(_window,options)=>({canceled:false,filePaths:[join(root,options.title==='Set Library Location'?'library':options.title==='Choose Export Destination'?'export':'source')]})},
     };
     require('node:module')._load=function(request,parent,isMain){return request==='electron'?wrapped:originalLoad.call(this,request,parent,isMain);};
@@ -74,10 +84,13 @@ if (!process.versions.electron) {
             assert.equal(app.commandLine.hasSwitch('disable-audio-input'), true);
             assert.equal(await js(`navigator.permissions.query({name:'microphone'}).then(permission => permission.state)`), 'denied');
             const appMenu = electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
-            assert.equal(appMenu.getMenuItemById('reencode-proxies').label, 'Re-Encode Proxies');
+            assert.equal(appMenu.getMenuItemById('reprocess-shots').label, 'Reprocess Shots');
             appMenu.items.find(item => item.label === 'Open Resources Folder').click();
             await until(() => openedFolder === userResources, 'Resources menu did not open the profile Resources folder');
             assert.deepEqual(fs.readdirSync(join(userResources, 'LUT')), []);
+            assert.equal(fs.existsSync(join(userResources,'install-small-en.command')),false);
+            assert.equal(fs.existsSync(join(archive,'resources','install-small-en.command')),false);
+            assert.equal(fs.existsSync(join(archive,'resources','Whisper','ggml-small.en.bin')),false);
             assert.equal((await js('window.desktop.getConfiguration()')).libraryPath,null,'Never load real configuration');
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Not Configured'`),'Import must use the unconfigured Library wording');
             await js(`Array.from(document.querySelectorAll('header button')).find(button=>button.textContent==='Library').click()`);
@@ -126,7 +139,7 @@ if (!process.versions.electron) {
             assert.equal(await js(`getComputedStyle(document.querySelector('input[aria-label="Scene"]')).userSelect`),'text','Editable text fields still allow selection');
             assert.equal(fs.existsSync(join(archive,'out/resources/luts')),false,'Development LUT output must never leak into the archive');
             assert.equal(fs.existsSync(join(resources,'luts')),false,'Packages must exclude camera LUTs');
-            // Run an actual Library repair through the menu and both confirmation dialogs.
+            // Exercise Commit, Export, and the Reprocess Shots confirmation with isolated media.
             const id = await js('window.desktop.getShots().then(s => s.shots[0].id)');
             await js(`window.desktop.reviewIngest(['${id}']).then(r => window.desktop.startIngest(r.token, ['${id}']))`);
             await until(() => js('window.desktop.getLibrary().then(s => s.shots.length === 1)'), 'Import Commit did not publish');
@@ -141,6 +154,18 @@ if (!process.versions.electron) {
             })()`);
             assert.ok(!fs.existsSync(join(root, 'export', '_metadata.csv')), 'Export waits for the missing proxy');
             await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            const installLink = "Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Read the installation requirements')";
+            await until(() => js(`!!(${installLink}) && document.body.innerText.includes('ggml-small.en.bin')`), 'Missing model was not identified');
+            await js(`(${installLink}).click()`);
+            await until(() => openedUrl === 'https://github.com/owmo-studio/shot-manager/blob/main/README.md#requirements', 'Wrong installation link');
+            await until(() => fs.existsSync(target), 'Missing Whisper must still allow proxy encoding');
+            assert.ok(!fs.existsSync(join(root, 'library', id + '.transcript.json')));
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            await until(() => js(`!((${installLink}))`), 'Worker did not turn off');
+            if (!testSpeech) require('./worker-fixture.cjs').provisionWorker(root);
+            fs.mkdirSync(join(userResources,'Whisper'));
+            fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
             window.close();
             assert.ok(!window.isVisible() && !window.isDestroyed(), 'Close preserves the running workspace');
             await js("window.desktop.refreshCatalogue()");
@@ -149,39 +174,46 @@ if (!process.versions.electron) {
             await until(() => fs.existsSync(join(root, 'export', '_metadata.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
+            assert.equal(await js(`!!(${installLink})`), false);
+            const result = JSON.parse(fs.readFileSync(join(root, 'library', id + '.transcript.json')));
+            assert.equal(result.outcome, testSpeech ? 'speech' : 'empty');
+            if (testSpeech) {
+                assert.match(result.recognizerVersion, /^\d+\.\d+\.\d+/);
+                assert.equal(result.durationMs,8000);
+                const srt = fs.readFileSync(join(root,'export','Transcripts',id+'.srt'),'utf8');
+                assert.match(srt, /camera/i);
+                assert.match(srt, /00:00:0[2-4],\d{3} --> /);
+            }
             assert.ok(fs.readFileSync(join(root, 'export', `${id}.mp4`)).equals(fs.readFileSync(join(root, 'source', 'sample.mp4'))));
             assert.ok(fs.readFileSync(join(root, 'export', 'Proxy', `${id}.mov`)).equals(fs.readFileSync(target)));
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            await until(() => js('window.desktop.getIngestStatus().then(s => !s.work.workerEnabled)'), 'Worker did not turn off');
             fs.writeFileSync(target, 'old proxy');
             const original = join(root, 'library', id + '.source.mp4'), before = fs.statSync(original);
-            const menu = appMenu.getMenuItemById('reencode-proxies');
+            const menu = appMenu.getMenuItemById('reprocess-shots');
             await js(`document.querySelector('[data-shot-card] > button').click()`);
-            await until(() => menu.enabled, 'Explicit selection did not enable Re-Encode');
+            await until(() => menu.enabled, 'Explicit selection did not enable Reprocess Shots');
             menu.click(menu, window);
             const button = label => `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.trim() === '${label}')`;
-            await until(() => js(`!!(${button('Re-Encode')})`), 'Re-encode review missing');
+            await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess review missing');
             await js(`(${button('Cancel')}).click()`);
             assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy');
-            await until(() => menu.enabled, 'Re-encode menu did not reopen');
+            await until(() => menu.enabled, 'Reprocess menu did not reopen');
             menu.click(menu, window);
-            await until(() => js(`!!(${button('Re-Encode')})`), 'Re-encode confirmation missing');
+            await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess confirmation missing');
             await js(`(${button('×')}).click()`);
-            assert.equal(await js(`(${button('Re-Encode')}).disabled`), true, 'Cannot confirm an empty review');
+            assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), true, 'Cannot confirm an empty review');
             assert.equal(await js(`document.querySelector('dialog [data-review-included="false"] button').getAttribute('aria-pressed')`), 'true');
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '0 shots');
             await js(`(${button('−')}).click()`);
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
-            assert.equal(await js(`(${button('Re-Encode')}).disabled`), false);
-            await js(`(${button('Re-Encode')}).click()`);
-            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.pendingProxy && s.shots[0]?.editable)'), 'No staged proxy');
-            assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy');
-            const commitButton = `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Commit' && !b.disabled)`;
-            await until(() => js(`!!(${commitButton})`), 'A staged replacement did not enable Commit');
-            assert.equal(await js(`document.getElementById('shot-${id}').classList.contains('ingest-card-needs-sync')`), true);
-            assert.equal(await js(`document.querySelector('[data-shot-thumbnail]').innerText.includes('Update')`), false);
-            await js(`(${commitButton}).click()`);
-            await until(() => js(`document.querySelector('dialog[open]')?.textContent.includes('Replace Library proxy')`), 'Commit did not review the proxy');
-            await js(`(${button('Commit')}).click()`);
-            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.editable && !s.shots[0]?.pendingProxy)'), 'Proxy Commit failed');
+            assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), false);
+            await js(`(${button('Reprocess Shots')}).click()`);
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Results did not clear');
+            assert.ok(!fs.existsSync(target));
+            assert.ok(!fs.existsSync(join(root, 'library', id + '.transcript.json')));
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state === "filled" && !s.shots[0]?.pendingProxy)'), 'Worker did not rebuild both results');
             assert.equal(execFileSync('ffprobe', ['-v','error','-select_streams','v:0','-show_entries','stream=codec_name','-of','csv=p=0',target],
                 { encoding: 'utf8', env: { ...process.env, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin' } }).trim(), 'prores');
             assert.equal(fs.statSync(original).ino, before.ino);

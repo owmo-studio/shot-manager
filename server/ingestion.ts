@@ -10,6 +10,7 @@ import { inspectLibrary, libraryAssetName, libraryFileIdentity, listLibrary, rea
 import type { LibraryListing, LibraryLocation } from './library';
 import { parseLibraryAssetName } from '../shared/library';
 import type { LibraryMetadata } from '../shared/library';
+import { withSourceInUse } from './libraryProcessing';
 import { rsyncFile } from './rsync';
 import { AppError } from '../shared/errors';
 import type { ProxyQueue } from './proxies';
@@ -63,13 +64,7 @@ export class IngestQueue {
         private inspect = inspectLibrary, private transfer = rsyncFile, private proxies?: ProxyQueue,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined) {
-        if (proxies) {
-            proxies.onChange = () => this.backgroundChanged();
-            proxies.onError = (shot, message) => {
-                if (!this.queuedIds.includes(shot.id) && !this.scanner.isEjecting(shot.id)) this.state.errors.push({ id: shot.id, filename: shot.filename, message, eventId: randomUUID(), kind: 'proxy' });
-                this.publish();
-            };
-        }
+        if (proxies) proxies.onChange = () => this.backgroundChanged();
     }
 
     backgroundChanged() { this.wakeWorkers(); this.state.work = this.proxies?.status(); this.publish(); }
@@ -484,7 +479,14 @@ export class IngestQueue {
                         current.percent = Math.max(0, Math.min(99, percent));
                         this.scanner.setTransferProgress(shot.id, current.percent); this.publish(true);
                     });
-                    else await this.execute(item!.entry, item!.location, clipSignal, item!.storageWaitSeconds);
+                    else if (item) {
+                        const { entry, location, storageWaitSeconds } = item;
+                        const commit = (active: AbortSignal) => this.execute(entry, location, active, storageWaitSeconds);
+                        if (entry.existing[entry.names[0]]) {
+                            await this.location(location, clipSignal, storageWaitSeconds);
+                            await withSourceInUse(location, shot.id, entry.names[0], clipSignal, commit);
+                        } else await commit(clipSignal);
+                    }
                     this.state.errors = this.state.errors.filter(failure => failure.id !== shot.id || failure.kind !== (kind === 'sync' ? 'sync' : 'commit'));
                     if (current) current.percent = 100;
                     if (stateKey) this.state.completed = (this.state.completed ?? 0) + 1;
@@ -601,7 +603,7 @@ export class IngestQueue {
         this.scanner.beginEject(unique);
         try {
             if (this.review?.entries.some(entry => unique.includes(entry.capture.shot.id))) this.review = undefined;
-            await Promise.all([this.proxies?.cancel(unique), this.scanner.settleEject(unique)]);
+            await this.scanner.settleEject(unique);
             this.state.errors = this.state.errors.filter(error => !unique.includes(error.id));
             const collection = this.scanner.finishEject(unique);
             this.publish();

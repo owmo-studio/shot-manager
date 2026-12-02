@@ -64,6 +64,7 @@ export interface LocalDataSummary extends CacheSummary {
 export interface DiagnosticEntry { operation: string; message: string; shot?: string; time: number; count: number }
 
 export interface DesktopAPI {
+  openWorkerRequirements: () => Promise<void>
   clearDiagnostics: () => Promise<void>
   openDiagnostics: () => Promise<void>
   getDiagnostics: () => Promise<DiagnosticEntry[]>
@@ -82,10 +83,10 @@ export interface DesktopAPI {
   startLibraryCommit: DesktopAPI['startIngest']
   reviewLibraryDelete: (shotIds: string[]) => Promise<LibraryDeleteReview>
   deleteLibraryClips: (token: string, shotIds: string[]) => Promise<LibraryDeleteResult>
-  setReencodeEnabled: (enabled: boolean) => Promise<void>
-  onReencodeRequested: (listener: () => void) => () => void
-  reviewReencode: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>
-  startReencode: (token: string, ids: string[]) => Promise<{ queued: number }>
+  setReprocessEnabled: (enabled: boolean) => Promise<void>
+  onReprocessRequested: (listener: () => void) => () => void
+  reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>
+  startReprocess: (token: string, ids: string[]) => Promise<{ cleared: number }>
   onOrphanCleanupRequested: (listener: () => void) => () => void
   reviewOrphanedData: () => Promise<OrphanDataReview>
   deleteOrphanedData: (token: string, fileIds: number[]) => Promise<OrphanDataResult>

@@ -61,8 +61,8 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
                             <span className={`min-w-16 shrink-0 rounded px-2 py-0.5 text-center text-xs ${review ? 'bg-blue-400/10 text-blue-300' : 'bg-white/5 text-zinc-500'}`}>
                                 {review ? clip.mode === 'replace' ? 'Update' : 'New' : 'Pending'}
                             </span>
-                            <span role="img" aria-label={clip.waiting ? 'Waiting for proxy' : review && !clip.issue ? 'Media ready' : 'Readiness unavailable'}
-                                title={clip.waiting ? 'Waiting for proxy' : review && !clip.issue ? 'Media ready' : 'Readiness unavailable'}
+                            <span role="img" aria-label={clip.waiting ? 'Waiting for media' : review && !clip.issue ? 'Media ready' : 'Readiness unavailable'}
+                                title={clip.waiting ? 'Waiting for media' : review && !clip.issue ? 'Media ready' : 'Readiness unavailable'}
                                 className={`size-3 shrink-0 rounded-full ${clip.waiting ? 'border border-yellow-400' : review && !clip.issue ? 'bg-blue-500' : 'border border-zinc-500'}`} />
                             <ShotName name={clip.filename} title={'outputFilename' in clip && clip.outputFilename && clip.outputFilename !== clip.filename
                                 ? `${clip.filename}\nExport as ${clip.outputFilename}` : clip.filename} />

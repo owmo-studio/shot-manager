@@ -15,7 +15,7 @@ import { validateOptionRemovals, validateOrganizationAction } from '../shared/or
 import type { OrganizationAction } from '../shared/organization'
 import { DebouncedWrites, RetainedWrites, WriteQueue } from './writeQueue'
 import { createMenuBarIcon, installApplicationMenu } from './menu'
-import { requestBackend } from './backendRequest'
+import { isConnectionFailure, requestBackend } from './backendRequest'
 import { AppError, errorDetails } from '../shared/errors'
 import type { ApplicationStatus, BackendHealth, BackendStatus } from '../shared/desktop'
 import type { ShotCollection, WorkspaceRestore } from '../shared/shots'
@@ -46,6 +46,7 @@ let lastStatusIssue = ''
 let backend: UtilityProcess | null = null
 let backendURL: string | null = null
 let backendState: 'starting' | 'unavailable' = 'starting'
+let restartingBackend = false
 let quitting = false
 let shutdownComplete = false
 const token = randomBytes(32).toString('hex')
@@ -88,10 +89,15 @@ function handle(channel: string, listener: Parameters<typeof ipcMain.handle>[1])
     if (quitting) return { ok: false, error: errorDetails(new AppError('The app is closing.', 'APP_CLOSING')) }
     const request = Promise.resolve().then(() => listener(event, ...args))
     pendingIPC.add(request)
-    return request.then(value => ({ ok: true, value }), error => {
+    return request.then(value => {
+      if (channel === 'shots:list') diagnostics.check(channel)
+      return { ok: true, value }
+    }, error => {
       const details = errorDetails(error)
-      if (!quitting && details.code !== 'APP_CLOSING' && event.sender === mainWindow?.webContents)
-        diagnostics.record(channel, details.message)
+      if (!quitting && details.code !== 'APP_CLOSING' && details.code !== 'BACKEND_STARTING' && event.sender === mainWindow?.webContents) {
+        if (channel === 'shots:list') diagnostics.check(channel, details.message, isConnectionFailure(error))
+        else diagnostics.record(channel, details.message)
+      }
       return { ok: false, error: details }
     })
       .finally(() => pendingIPC.delete(request))
@@ -102,8 +108,15 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'shot-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }
 ])
 
-function backendRequest<T = unknown>(path: string, options: RequestInit = {}) {
-  return requestBackend<T>(backendURL, token, path, options)
+async function backendRequest<T = unknown>(path: string, options: RequestInit = {}) {
+  if (restartingBackend || (!backendURL && backendState === 'starting')) throw new AppError('Starting backend…', 'BACKEND_STARTING')
+  const url = backendURL
+  try { return await requestBackend<T>(url, token, path, options) }
+  catch (error) {
+    if (isConnectionFailure(error) && (restartingBackend || (backendURL && url !== backendURL)))
+      throw new AppError('Backend restarted during the read.', 'BACKEND_STARTING')
+    throw error
+  }
 }
 
 // Only renderer reads and refreshes may be abandoned. Accepted writes still drain on quit.
@@ -139,7 +152,8 @@ async function startBackend(): Promise<void> {
       SHOT_MANAGER_THUMBNAIL_CACHE: storage.thumbnails, SHOT_MANAGER_FINGERPRINT_DIRECTORY: storage.fingerprints,
       SHOT_MANAGER_ORGANIZATION_FILE: storage.metadata, SHOT_MANAGER_CACHE_ROOT: storage.root,
       SHOT_MANAGER_CACHE_PARENT: cache.parent, SHOT_MANAGER_CACHE_MOUNT: cache.mount,
-      SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory }
+      SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory,
+      SHOT_MANAGER_WHISPER_MODEL: process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(dirname(lutDirectory), 'Whisper', 'ggml-small.en.bin') }
   })
   const started = new Promise<void>((resolve, reject) => {
     backend!.on('message', (message: unknown) => { if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'ready') resolve() })
@@ -169,10 +183,15 @@ async function startBackend(): Promise<void> {
     if (typeof message === 'object' && message !== null && 'type' in message &&
         message.type === 'ready' && 'url' in message && typeof message.url === 'string') {
       backendURL = message.url
+      diagnostics.check('Backend unavailable')
+      diagnostics.check('Application status')
+      diagnostics.check('shots:list')
       console.info(`Backend ready at ${backendURL}`)
     }
   })
   backend.on('exit', (code) => {
+    if (backendURL && !backendStopping && !restartingBackend && !quitting)
+      diagnostics.record('Backend unavailable', `Backend exited unexpectedly (code ${code}). Relaunch Shot Manager to reconnect.`)
     backend = null
     backendURL = null
     backendState = 'unavailable'
@@ -260,7 +279,7 @@ if (!app.requestSingleInstanceLock()) {
     installApplicationMenu(lutDirectory, hideMainWindow, () => {
       if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-orphan-cleanup')
     }, () => {
-      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-reencode')
+      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-reprocess')
     })
     const validateIngestIds = (value: unknown): string[] => {
       if (!Array.isArray(value) || !value.length || value.length > 1000 || value.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid commit selection')
@@ -325,21 +344,21 @@ if (!app.requestSingleInstanceLock()) {
       // Serialize with Cache clearing and location changes, as well as draft writes.
       return organizationWrites.run(() => backendRequest('/api/library/delete', { method: 'POST', body: JSON.stringify({ token, shotIds }) }))
     })
-    handle('library:reencode-enabled', (event, enabled: unknown) => {
+    handle('library:reprocess-enabled', (event, enabled: unknown) => {
       requireMainWindow(event)
-      const item = Menu.getApplicationMenu()?.getMenuItemById('reencode-proxies')
+      const item = Menu.getApplicationMenu()?.getMenuItemById('reprocess-shots')
       if (item) item.enabled = enabled === true
     })
-    handle('library:reencode-review', (event, value: unknown) => {
+    handle('library:reprocess-review', (event, value: unknown) => {
       requireMainWindow(event)
-      return backendRequest('/api/library/reencode/review', { method: 'POST', body: JSON.stringify({ shotIds: validateIngestIds(value) }) })
+      return backendRequest('/api/library/reprocess/review', { method: 'POST', body: JSON.stringify({ shotIds: validateIngestIds(value) }) })
     })
-    handle('library:reencode', async (event, token: unknown, value: unknown) => {
+    handle('library:reprocess', async (event, token: unknown, value: unknown) => {
       requireMainWindow(event)
       if (typeof token !== 'string' || !token || token.length > 64) throw new Error('Review the selected shots again.')
       const shotIds = validateIngestIds(value)
       await flushDrafts()
-      return organizationWrites.run(() => backendRequest('/api/library/reencode', { method: 'POST', body: JSON.stringify({ token, shotIds }) }))
+      return organizationWrites.run(() => backendRequest('/api/library/reprocess', { method: 'POST', body: JSON.stringify({ token, shotIds }) }))
     })
     handle('library:orphans-review', event => {
       requireMainWindow(event)
@@ -450,6 +469,7 @@ if (!app.requestSingleInstanceLock()) {
         const restore = await backendRequest<WorkspaceRestore>('/api/workspace/restore-plan')
         let clearError: unknown
         let cleared = false
+        restartingBackend = true
         try {
           if (backend) {
             const previous = backend
@@ -461,7 +481,12 @@ if (!app.requestSingleInstanceLock()) {
           await clearSelectedCache(storage.root, value as CacheSelection, configuration.libraryPath)
           cleared = true
         } catch (error) { clearError = error }
-        finally { cacheRefreshDeferred ||= cleared; await startBackend() }
+        finally {
+          cacheRefreshDeferred ||= cleared
+          try { await startBackend() }
+          catch (error) { backendState = 'unavailable'; throw error }
+          finally { restartingBackend = false }
+        }
         await backendRequest('/api/workspace/restore', { method: 'POST', body: JSON.stringify(restore) })
         if (clearError) throw clearError
         return { configuration, collection: await backendRequest('/api/shots'), workspaceReset: true }
@@ -531,6 +556,10 @@ if (!app.requestSingleInstanceLock()) {
     handle('configuration:get', (event) => {
       requireMainWindow(event)
       return readConfiguration(configurationPath)
+    })
+    handle('worker:requirements', async event => {
+      requireMainWindow(event)
+      await shell.openExternal('https://github.com/owmo-studio/shot-manager/blob/main/README.md#requirements')
     })
     const locationChoices = new Map<string, { token: string; location: LibraryLocation; baseline: string }>()
     for (const kind of ['library'] as const) handle(`configuration:choose-${kind}`, async event => {
@@ -708,21 +737,23 @@ if (!app.requestSingleInstanceLock()) {
     })
     handle('backend:status', async (event): Promise<BackendStatus> => {
       requireMainWindow(event)
+      if (restartingBackend) return { state: 'starting', message: 'Restarting backend…' }
       if (!backendURL) return { state: backendState, message: backendState === 'starting' ? 'Starting backend…' : 'Backend stopped. Relaunch the app to reconnect.' }
+      const url = backendURL
       const { signal } = viewShutdown
       try {
-        const response = await fetch(`${backendURL}/api/health`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(2000)])
-        })
-        if (!response.ok) throw new Error(`Health check failed (${response.status})`)
-        const health = await response.json() as BackendHealth
+        const health = await requestBackend<BackendHealth>(url, token, '/api/health', { signal }, fetch, 2000)
+        diagnostics.check('Backend unavailable')
         let application: ApplicationStatus
         try {
           application = await viewRequest<ApplicationStatus>('/api/application-status')
-        } catch {
+          diagnostics.check('Application status')
+        } catch (error) {
           signal.throwIfAborted()
+          if (restartingBackend || url !== backendURL) throw error
+          diagnostics.check('Application status', errorDetails(error).message, isConnectionFailure(error))
           application = { level: 'error', message: 'Status Unavailable', detail: 'Could not check application status. The app will retry shortly.' }
+          return { state: 'connected', health, application }
         }
         const issue = application.level !== 'ready' && application.detail && application.message !== 'Library Not Configured' ? application.detail : ''
         if (issue && issue !== lastStatusIssue) diagnostics.record(application.message, issue)
@@ -730,9 +761,8 @@ if (!app.requestSingleInstanceLock()) {
         return { state: 'connected', health, application }
       } catch (error) {
         signal.throwIfAborted()
-        const detail = error instanceof Error ? error.message : String(error)
-        if (detail !== lastStatusIssue) diagnostics.record('Backend unavailable', detail)
-        lastStatusIssue = detail
+        if (restartingBackend || (backendURL && url !== backendURL)) return { state: 'starting', message: 'Restarting backend…' }
+        if (backendURL) diagnostics.check('Backend unavailable', errorDetails(error).message, isConnectionFailure(error))
         return { state: 'unavailable', message: 'Backend is not responding.' }
       }
     })

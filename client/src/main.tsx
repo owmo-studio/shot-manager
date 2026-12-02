@@ -27,7 +27,7 @@ import { scrollShotIntoView } from "./scrollShotIntoView";
 import { ErrorDialog } from "./ErrorDialog";
 import { ClipActionDialog } from "./ClipActionDialog";
 import { LibraryDeleteDialog } from "./DeleteButton";
-import { ReencodeDialog } from "./ReencodeDialog";
+import { ReprocessDialog } from "./ReprocessDialog";
 import { OrphanCleanupDialog } from "./OrphanCleanupDialog";
 import { DirectoryUnavailableDialog } from "./DirectoryUnavailableDialog";
 import "./styles.css";
@@ -150,15 +150,16 @@ function App() {
     const [workspaceError, setWorkspaceError] = useState<string | null>(null);
     const [communicationError, setCommunicationError] = useState(false);
     const [deleteTargets, setDeleteTargets] = useState<VideoShot[] | null>(null);
-    const [reencodeIds, setReencodeIds] = useState<string[] | null>(null);
-    const reencodeEnabled = tab === 'library' && selectedShots.length > 0 && !reencodeIds &&
-        selectedShots.every(shot => shot.available && shot.editable && !shot.pendingProxy);
+    const [reprocessIds, setReprocessIds] = useState<string[] | null>(null);
+    const reprocessEnabled = tab === 'library' && selectedShots.length > 0 && !reprocessIds &&
+        selectedShots.every(shot => shot.available && shot.editable && !shot.pendingProxy &&
+            shot.proxyState !== 'encoding' && shot.transcriptState !== 'processing');
     useEffect(() => {
-        void window.desktop.setReencodeEnabled(reencodeEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));
-    }, [reencodeEnabled]);
-    useEffect(() => window.desktop.onReencodeRequested(() => {
-        if (reencodeEnabled && !document.querySelector('dialog[open]')) setReencodeIds(selectedShots.map(shot => shot.id));
-    }), [reencodeEnabled, selectedShots]);
+        void window.desktop.setReprocessEnabled(reprocessEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));
+    }, [reprocessEnabled]);
+    useEffect(() => window.desktop.onReprocessRequested(() => {
+        if (reprocessEnabled && !document.querySelector('dialog[open]')) setReprocessIds(selectedShots.map(shot => shot.id));
+    }), [reprocessEnabled, selectedShots]);
     const [orphanCleanupOpen, setOrphanCleanupOpen] = useState(false);
     useEffect(() => window.desktop.onOrphanCleanupRequested(() => setOrphanCleanupOpen(true)), []);
     const [clipAction, setClipAction] = useState<{ kind: 'eject' | StopScope; shots: VideoShot[] } | null>(null);
@@ -481,7 +482,7 @@ function App() {
                     />}
             </main>
             {deleteTargets && <LibraryDeleteDialog shots={deleteTargets} onClose={() => setDeleteTargets(null)} />}
-            {reencodeIds && <ReencodeDialog ids={reencodeIds} onClose={() => setReencodeIds(null)} />}
+            {reprocessIds && <ReprocessDialog ids={reprocessIds} onClose={() => setReprocessIds(null)} />}
             {orphanCleanupOpen && <OrphanCleanupDialog onClose={() => setOrphanCleanupOpen(false)} />}
             {clipAction && <ClipActionDialog key={clipAction.kind} action={clipAction.kind} shots={clipAction.shots} busy={clipActionBusy} error={clipActionError}
                 onCancel={() => { if (!clipActionBusy) setClipAction(null); }}
@@ -492,12 +493,12 @@ function App() {
                 onEject={ids => { setUnavailableDirectories([]); requestEject(ids); }} />}
             <footer className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-5 border-t border-white/8 px-5 py-2.5 text-xs text-zinc-500">
                 <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
-                    <ApplicationIndicator backend={status} communicationError={communicationError} />
                     <button aria-label="Session diagnostics" title="Session diagnostics" onClick={() => {
                         void window.desktop.openDiagnostics().catch(error => setWorkspaceError(errorMessage(error, 'Could not open diagnostics.')));
                     }} className={`grid size-7 shrink-0 place-items-center rounded hover:bg-white/8 ${hasDiagnostics ? 'text-amber-400' : 'text-zinc-400'}`}>
                         <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
                     </button>
+                    <ApplicationIndicator backend={status} communicationError={communicationError} />
                 </div>
                 <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
             </footer>

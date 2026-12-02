@@ -34,7 +34,7 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
     const commits = (status.tasks?.transfersRemaining ?? 0) + (status.metadataPending ?? 0);
     const exports = status.tasks?.syncsRemaining ?? 0;
     const queues = [
-        { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Proxy progress', count: proxies,
+        { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Processing progress', count: proxies,
             current: status.work?.current, paused: status.work?.paused || status.pausedQueues?.proxy,
             working: status.work?.encoding, color: 'bg-yellow-400' },
         { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,
@@ -42,7 +42,7 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
         { queue: 'sync', kind: 'export', label: 'Exports', progressLabel: 'Export progress', count: exports,
             current: status.exportCurrent, paused: status.pausedQueues?.sync, working: !!status.exportCurrent, color: 'bg-emerald-400' },
     ] as const;
-    const summary = `${proxies} ${proxies === 1 ? 'proxy' : 'proxies'}, ${commits} ${commits === 1 ? 'commit' : 'commits'}, ${exports} ${exports === 1 ? 'export' : 'exports'}`;
+    const summary = `${proxies} ${proxies === 1 ? 'processing job' : 'processing jobs'}, ${commits} ${commits === 1 ? 'commit' : 'commits'}, ${exports} ${exports === 1 ? 'export' : 'exports'}`;
     return <div data-work-progress data-work-active={queues.some(queue => queue.working)} data-ingest-progress={status.active ? '' : undefined}
         role="status" aria-label={summary} className="col-start-2 row-start-1 text-xs tabular-nums">
         <div className="grid w-[min(560px,46vw)] grid-cols-3 gap-6">
@@ -87,6 +87,10 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                 </div>;
             })}
         </div>
+        {worker && !!status.work?.missingRequirements?.length && <div role="status" className="mt-1 text-xs text-amber-200">
+            Missing: {status.work.missingRequirements.join(', ')}.{' '}
+            <button type="button" className="underline" onClick={() => void window.desktop.openWorkerRequirements()}>Read the installation requirements</button>
+        </div>}
         {controlTarget && createPortal(<button type="button" aria-label="Refresh Library" title="Refresh Library"
             aria-busy={checking} disabled={disabled || !status.libraryPath || checking}
             onClick={onRefresh} className={`${controlStyle} enabled:hover:bg-white/8 enabled:hover:text-zinc-100`}>

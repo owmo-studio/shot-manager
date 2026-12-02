@@ -18,7 +18,8 @@ import type { IngestQueue } from './ingestion';
 import { isJpeg } from './thumbnails';
 import { rsyncFile } from './rsync';
 import type { MediaReadiness } from '../shared/mediaReadiness';
-import { ProcessingStore, readProcessing, type ProcessingRecord } from './libraryProcessing';
+import { transcriptSizeLimit, validateTranscript } from './transcript';
+import { ProcessingStore, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
 import { hasLibraryMetadata, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
 import type { DeleteAsset, OrphanAsset } from './libraryDeletion';
@@ -26,16 +27,16 @@ import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageReco
 import type { StorageRetryInfo } from './storageRecovery';
 
 import type { ProxyQueue, Scratch } from './proxies';
-import { checkReplacement, renamedFileKey, regularIdentity, replacementName, verifyPublishedProxy } from './proxyReplacements';
+import { checkReplacement, renamedFileKey, regularIdentity, verifyPublishedProxy } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
-import { readExportOwner } from './exportFiles';
+import { exportFileIdentity, readExportOwner } from './exportFiles';
 import { AppError } from '../shared/errors';
 
 interface ReplacementCapture {
     name: string; source: string; sourceIdentity: string; targetIdentity: string | null;
     scratch: Scratch; path: string; identity: string; bytes: number;
 }
-interface CatalogueEntry { thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
+interface CatalogueEntry { transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
 
@@ -55,10 +56,12 @@ export class LibraryCatalogue {
     private pulledIdentities = new Map<string, string>();
     private metadataIdentities = new Map<string, string>();
     private records = new Map<string, ProcessingRecord>();
+    private transcriptRecords = new Map<string, ProcessingRecord>();
     readonly processing: ProcessingStore;
+    readonly transcribing: ProcessingStore;
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
-    private reencodeReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { shot: VideoShot; sourceIdentity: string }[] };
+    private reprocessReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] };
     private transfer = rsyncFile;
     private removeAsset = unlink;
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
@@ -72,21 +75,54 @@ export class LibraryCatalogue {
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue, private workerEnabled = async () => false) {
         this.processing = new ProcessingStore(inspect);
+        this.transcribing = new ProcessingStore(inspect, undefined, 'transcript');
         if (proxies) {
-            proxies.onReplacementChanged = () => this.changed();
-            proxies.onProcessed = (location, id, published) => this.serialize(async () => {
+            proxies.onProgressChanged = () => this.changed();
+            proxies.onProcessed = (location, id, published, kind) => this.serialize(async () => {
                 if (this.state.path !== location.path) return;
                 await this.processing.validate(location);
-                const record = await readProcessing(location, id);
+                const record = await readProcessing(location, id, kind);
+                const records = kind === 'transcript' ? this.transcriptRecords : this.records;
                 if (record?.error) this.onDiagnostic?.('Processing', record.error, this.state.entries.find(entry => entry.metadata.id === id)?.metadata.originalFilename);
-                if (record) this.records.set(id, record);
+                if (record) records.set(id, record);
+                else records.delete(id);
                 if (published) {
                     const entry = this.state.entries.find(item => item.metadata.id === id);
-                    if (entry) entry.proxy = true;
+                    if (entry && kind === 'proxy') entry.proxy = true;
+                    if (entry && kind === 'transcript') entry.transcript = await this.transcriptResult(location, id);
                 }
                 this.changed();
             });
         }
+    }
+
+    private async transcriptResult(location: LibraryLocation, id: string) {
+        const file = await readLibraryAsset(location, id, 'transcript', 'json', transcriptSizeLimit);
+        const data = JSON.parse(file.bytes.toString('utf8'));
+        const cues = validateTranscript(data, id);
+        return { identity: file.identity, outcome: cues.length ? 'speech' as const : 'empty' as const };
+    }
+
+    // A waiting Export can discover a remote publication before the next Library scan.
+    // Serialize with scans and Reprocess so an older observation cannot restore a cleared result.
+    observeExportResults(location: LibraryLocation, id: string, proxy: string | null, transcript: string | null) {
+        return this.serialize(async () => {
+            if (this.state.path !== location.path || this.stagedLibrary?.identity !== location.identity ||
+                this.stagedLibrary.mount !== location.mount) return;
+            const entry = this.state.entries.find(item => item.metadata.id === id);
+            if (!entry) return;
+            const updateProxy = !!proxy && !entry.proxy;
+            const updateTranscript = !!transcript && entry.transcript?.identity !== transcript;
+            if (!updateProxy && !updateTranscript) return;
+            await this.processing.validate(location);
+            if (updateProxy && await exportFileIdentity(join(location.path, libraryAssetName(id, 'proxy', 'mov')), location) !== proxy)
+                throw new Error('Library proxy changed after review.');
+            const result = updateTranscript ? await this.transcriptResult(location, id) : undefined;
+            if (result && result.identity !== transcript) throw new Error('Transcript changed after review.');
+            if (updateProxy) { entry.proxy = true; this.records.delete(id); }
+            if (result) { entry.transcript = result; this.transcriptRecords.delete(id); }
+            this.changed();
+        });
     }
 
     changed() { this.revision++; this.onChange?.(); }
@@ -168,21 +204,25 @@ export class LibraryCatalogue {
             const pendingThumbnail = thumbnailDraftChanged(draft?.thumbnailDraft?.digest, entry.thumbnail, baselineDigest);
             const pendingProxy = this.stagedLibrary?.path === path && this.staged.has(m.id);
             const workKind = this.scanner.workKind(m.id);
-            const replacement = workKind === 'proxy';
             const current = currentProxy?.id === m.id ? currentProxy : undefined;
             const changed = attributesChanged(organization, m) || pendingThumbnail || pendingProxy;
             const verification = this.verified.get(m.id);
             const checked = verification?.path === path;
-            const record = this.records.get(m.id);
+            const record = entry.proxy ? undefined : this.records.get(m.id);
+            const transcriptRecord = entry.transcript ? undefined : this.transcriptRecords.get(m.id);
+            const now = Date.now();
+            const processingTranscript = (!entry.transcript && current?.kind === 'transcript') || (transcriptRecord?.claim?.until ?? 0) > now;
+            const localProxy = !entry.proxy && !!current && current.kind !== 'transcript';
+            const processingProxy = localProxy || (record?.claim?.until ?? 0) > now;
+            const jobError = record?.error || transcriptRecord?.error;
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
-            const processing = !!current || (record?.claim?.until ?? 0) > Date.now();
             let readiness: MediaReadiness;
             if (problem) readiness = { state: 'unavailable', detail: problem };
             else if (!checked) readiness = { state: 'none' };
-            else if (entry.proxy) readiness = { state: 'filled' };
-            else if (processing) readiness = { state: 'claimed' };
-            else if (record?.error) readiness = { state: 'unavailable', detail: record.error };
-            else readiness = { state: record ? 'empty' : 'none' };
+            else if (entry.proxy && entry.transcript) readiness = { state: 'filled' };
+            else if (jobError) readiness = { state: 'unavailable', detail: jobError };
+            else if (processingProxy || processingTranscript) readiness = { state: 'claimed' };
+            else readiness = { state: record || transcriptRecord || entry.proxy || entry.transcript ? 'empty' : 'none' };
             return {
                 id: m.id, filePath: entry.source && path ? join(path, entry.source) : '', filename: m.originalFilename,
                 relativePath: entry.source ?? '', bytes: m.bytes, timestamp: m.recordedAt, dateSource: m.dateSource,
@@ -197,11 +237,15 @@ export class LibraryCatalogue {
                 thumbnailStatus: entry.thumbnail || draft?.thumbnailDraft ? 'ready' : 'failed', thumbnailDigest: draft?.thumbnailDraft?.digest ?? baselineDigest,
                 thumbnailRevision: draft?.thumbnailDraft?.revision ?? entry.thumbnailRevision ?? (Date.parse(this.state.refreshedAt ?? '') || 0),
                 editable: !lock, available: !!entry.source && !this.error, warnings: m.warnings,
-                ingestState: (replacement ? undefined : lock) ?? (changed ? 'changes-pending' : undefined),
+                ingestState: lock ?? (changed ? 'changes-pending' : undefined),
                 workKind, transferPercent: this.scanner.transferPercent(m.id),
-                pendingProxy, proxyState: current || readiness.state === 'claimed' ? 'encoding' : replacement ? 'queued' : pendingProxy || entry.proxy ? 'ready' : 'missing',
-                remoteProxy: !current && readiness.state === 'claimed',
-                proxyPercent: current?.percent ?? (readiness.state === 'claimed' ? record?.claim?.percent : undefined),
+                pendingProxy, proxyState: processingProxy ? 'encoding' : pendingProxy || entry.proxy ? 'ready' : 'missing',
+                libraryProxyReady: entry.proxy,
+                transcriptState: entry.transcript?.outcome ?? (processingTranscript ? 'processing' : 'missing'),
+                remoteTranscript: processingTranscript && current?.kind !== 'transcript',
+                transcriptPercent: processingTranscript ? (current?.kind === 'transcript' ? current.percent : transcriptRecord?.claim?.percent) : undefined,
+                remoteProxy: processingProxy && !localProxy,
+                proxyPercent: processingProxy ? (localProxy ? current.percent : record?.claim?.percent) : undefined,
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
                 mediaReadiness: readiness,
             };
@@ -227,7 +271,11 @@ export class LibraryCatalogue {
                 const old = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
                 const metadataIdentities = new Map<string, string>();
                 const records = new Map<string, ProcessingRecord>();
-                const enabled = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
+                const transcriptRecords = new Map<string, ProcessingRecord>();
+                const requirements = this.proxies?.status().missingRequirements ?? [];
+                const enabled = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused &&
+                    !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
+                const canTranscribe = enabled && !requirements.length;
                 const warnings: string[] = [];
                 let next = 0;
                 // Small fixed pool: hundreds of JSON opens must not swamp an SMB share.
@@ -248,19 +296,31 @@ export class LibraryCatalogue {
                             entries.set(id, { metadata, source: sources.length === 1 && listing.regularAssets.has(sources[0]) ? sources[0] : null,
                                 thumbnail: listing.regularAssets.has(libraryAssetName(id, 'thumb', 'jpg')), proxy: listing.proxies.has(id), thumbnailRevision: sameThumb ? previous.thumbnailRevision : Date.now(),
                                 thumbnailIdentity: thumbIdentity ?? undefined, thumbnailDigest: sameThumb ? previous.thumbnailDigest : undefined });
+                            const entry = entries.get(id)!;
                             const proxyName = libraryAssetName(id, 'proxy', 'mov');
                             if (names.includes(proxyName)) {
                                 const proxy = await libraryFileIdentity(join(location.path, proxyName));
                                 if (!proxy || !Number(proxy.split(':')[2])) throw new Error('Library proxy is empty or unavailable.');
-                            } else {
-                                let record = await readProcessing(location, id);
+                            }
+                            const transcriptName = libraryAssetName(id, 'transcript', 'json');
+                            if (names.includes(transcriptName)) {
+                                const key = await libraryFileIdentity(join(location.path, transcriptName));
+                                entry.transcript = previous?.transcript && key === previous.transcript.identity && this.verified.get(id)?.path === location.path
+                                    ? previous.transcript : await this.transcriptResult(location, id);
+                            }
+                            for (const store of [this.processing, this.transcribing]) {
+                                const transcript = store.kind === 'transcript';
+                                if (transcript ? entry.transcript : entry.proxy) continue;
+                                let record = await readProcessing(location, id, store.kind);
                                 if (record?.error) this.onDiagnostic?.('Processing', record.error, metadata.originalFilename);
-                                if (enabled && sources.length === 1 && thumbIdentity && (!record || record.error || record.claim && record.claim.until <= Date.now())) {
+                                const retry = record?.error && (!background || !transcript);
+                                if ((transcript ? canTranscribe : enabled) && entry.source && thumbIdentity &&
+                                    (!record || retry || record.claim && record.claim.until <= Date.now())) {
                                     signal.throwIfAborted();
-                                    await this.processing.change(location, id, 'queue', randomUUID());
-                                    record = await readProcessing(location, id);
+                                    await store.change(location, id, 'queue', randomUUID());
+                                    record = await readProcessing(location, id, store.kind);
                                 }
-                                if (record) records.set(id, record);
+                                if (record) (transcript ? transcriptRecords : records).set(id, record);
                             }
                             verified.set(id, { path: location.path });
                         } catch (error) {
@@ -294,14 +354,22 @@ export class LibraryCatalogue {
                 this.pulledIdentities = pulled;
                 if (renew || JSON.stringify(state.entries) !== JSON.stringify(this.state.entries)) await this.save(state);
                 this.staged = staged; this.stagedLibrary = location;
-                this.metadataIdentities = metadataIdentities; this.records = records; this.verified = verified;
+                this.metadataIdentities = metadataIdentities; this.records = records; this.transcriptRecords = transcriptRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
                 if (this.proxies) {
                     const shots = enabled ? (await this.snapshot()).shots : [];
-                    this.proxies.setLibraryJobs(shots.filter(s => s.mediaReadiness?.state === 'empty').map(shot => ({
-                        shot, location, store: this.processing,
-                        priority: Object.values(records.get(shot.id)?.requests ?? {}).some(until => until > Date.now())
-                    })), { cancelActive: !enabled });
+                    const jobs = shots.flatMap(shot => {
+                        const readyToClaim = (record?: ProcessingRecord) => record && !record.error && !record.claim;
+                        if (verified.get(shot.id)?.error || !shot.available) return [];
+                        const jobs = [];
+                        const proxy = records.get(shot.id);
+                        if (readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
+                            priority: Object.values(proxy!.requests).some(until => until > Date.now()) });
+                        if (canTranscribe && readyToClaim(transcriptRecords.get(shot.id)))
+                            jobs.push({ shot, location, store: this.transcribing, priority: false });
+                        return jobs;
+                    });
+                    this.proxies.setLibraryJobs(jobs, { cancelActive: !enabled });
                 }
             } catch (error) {
                 if (!signal.aborted) this.error = error instanceof Error ? error.message : String(error);
@@ -322,63 +390,69 @@ export class LibraryCatalogue {
         if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The Library folder or mounted volume changed.');
     }
 
-    async previewReencode(ids: string[]) {
-        if (!this.proxies || !ids.length || new Set(ids).size !== ids.length) throw new Error('Select Library shots to re-encode.');
+    async previewReprocess(ids: string[]) {
+        if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Select Library shots to reprocess.');
         const generation = this.queue.workRevision;
-        const collection = await this.refresh();
-        if (collection.error) throw new Error(collection.error);
+        const collection = await this.snapshot();
         const location = await this.inspect();
-        if (collection.libraryPath !== location.path || JSON.stringify(this.stagedLibrary) !== JSON.stringify(location)) throw new Error('The Library changed. Review again.');
-        const scratch = await this.proxies.replacementScratch();
-        if (scratch.directory === location.path) throw new Error('Choose a Cache proxy directory separate from the Library.');
-        const selected = new Map(collection.shots.map(shot => [shot.id, shot]));
+        if (collection.error || collection.libraryPath !== location.path || JSON.stringify(this.stagedLibrary) !== JSON.stringify(location))
+            throw new Error('Refresh the Library before reprocessing shots.');
+        const shots = new Map(collection.shots.map(shot => [shot.id, shot]));
         const entries = [];
         for (const id of ids) {
-            const shot = selected.get(id);
-            if (!shot?.available || !shot.editable || !shot.relativePath || shot.filePath !== join(location.path, shot.relativePath) || shot.pendingProxy) throw new Error('Select available Library shots without a queued or staged proxy replacement.');
-            const sourceIdentity = await regularIdentity(shot.filePath);
-            if (!sourceIdentity || await readExportOwner(shot.filePath) !== id) throw new Error('The Library source does not match the selected shot.');
-            entries.push({ shot, sourceIdentity });
+            const shot = shots.get(id);
+            if (!shot?.available || !shot.editable || !shot.relativePath || shot.pendingProxy)
+                throw new Error('Select available shots. Finish active work and Commit or Revert any staged proxy first.');
+            const reviewed = await reviewProcessingReset(location, id, shot.relativePath);
+            if (await readExportOwner(shot.filePath) !== id) throw new Error('The Library source does not match the selected shot.');
+            const { metadata } = await readLibraryMetadata(location, id);
+            entries.push({ id, filename: metadata.originalFilename, source: shot.relativePath, reviewed });
         }
         await this.validateLocation(location);
+        if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Reprocess Shots again.');
         const token = randomUUID();
-        this.reencodeReview = { token, location, entries, generation, created: Date.now() };
-        return { token, clips: entries.map(({ shot }) => ({ id: shot.id, filename: shot.filename })) };
+        this.reprocessReview = { token, location, entries, generation, created: Date.now() };
+        return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
-    async submitReencode(token: string, ids: string[]) {
-        const review = this.reencodeReview;
+    async submitReprocess(token: string, ids: string[]) {
+        const review = this.reprocessReview;
+        if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
+            !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Reprocess Shots again.');
         const selected = new Set(ids);
-        if (!this.proxies || !review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
-            !ids.length || selected.size !== ids.length) throw new Error('Review the proxy selection again.');
-        const entries = review.entries.filter(entry => selected.has(entry.shot.id));
-        if (entries.length !== selected.size) throw new Error('Review the proxy selection again.');
-        const jobs = entries.map(({ shot, sourceIdentity }) => {
-            const validateSource = async () => {
-                if (this.state.path !== review.location.path || this.staged.has(shot.id) || await regularIdentity(shot.filePath) !== sourceIdentity) {
-                    throw new Error('The Library source or staged proxy changed. Review again.');
-                }
-            };
-            const validate = async () => { await this.validateLocation(review.location); await validateSource(); };
-            return { validateSource, taskKey: `replacement:${review.token}:${shot.id}`, shot, validate, stage: (temporary: string, scratch: Scratch, signal: AbortSignal) => this.serialize(async () => {
-                await validate(); await this.proxies!.validateScratch(scratch);
-                const identity = await regularIdentity(temporary);
-                if (!identity) throw new Error('Encoded proxy is missing.');
-                const name = replacementName(shot.id, review.location, shot.relativePath, sourceIdentity, identity);
-                const target = join(scratch.directory, name);
-                if (await libraryFileIdentity(target)) throw new Error('A staged proxy appeared while encoding.');
-                signal.throwIfAborted();
-                await rename(temporary, target);
-                this.staged.set(shot.id, { name }); this.changed();
-            }) };
-        });
-        await this.validateLocation(review.location);
-        for (const job of jobs) await job.validateSource();
-        const status = await this.queue.status();
-        if (status.stopping || this.reencodeReview !== review || this.queue.workRevision !== review.generation) throw new Error('Review the proxy selection again.');
-        this.proxies.enqueueReplacements(jobs);
-        this.reencodeReview = undefined;
-        if (this.proxies.status().paused && !status.pausedQueues?.proxy) this.proxies.resume();
-        return { queued: jobs.length };
+        const entries = review.entries.filter(entry => selected.has(entry.id));
+        if (entries.length !== selected.size) throw new Error('Invalid reviewed shot selection.');
+        this.reprocessReview = undefined;
+        let attempted = false;
+        try {
+            return await this.serialize(async () => {
+                if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
+                    review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
+                    throw new Error('Shots changed or are in use. Review Reprocess Shots again.');
+                this.scanner.lockLibraryCommit(ids);
+                let cleared = 0;
+                try {
+                    // Preflight every included shot before changing the first one.
+                    for (const { id, source, reviewed } of entries) {
+                        await this.validateLocation(review.location);
+                        if (await reviewProcessingReset(review.location, id, source) !== reviewed)
+                            throw new Error('Library files changed. Review Reprocess Shots again.');
+                    }
+                    for (const entry of entries) {
+                        await this.validateLocation(review.location);
+                        if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Reprocess Shots again.');
+                        attempted = true;
+                        await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed);
+                        cleared++;
+                    }
+                    return { cleared };
+                } catch (error) {
+                    if (!attempted) throw error;
+                    throw new AppError(`Cleared ${cleared} of ${entries.length} shots. Check the Library before trying again. ${error instanceof Error ? error.message : error}`, 'REPROCESS_INCOMPLETE', 'unknown');
+                } finally { this.scanner.unlockIngest(ids); }
+            });
+        } finally {
+            if (attempted) await this.refresh(true);
+        }
     }
     private async captureReplacement(shot: VideoShot, location: LibraryLocation): Promise<ReplacementCapture | undefined> {
         const staged = this.staged.get(shot.id);
@@ -683,7 +757,7 @@ export class LibraryCatalogue {
                 (shot.hasCustomThumbnail ? shot.thumbnailDigest : undefined) !== entry.thumbnailDigest) throw new Error('Local edits changed. Review again.');
             const thumbnail = entry.thumbnailDigest ? await this.scanner.cachedThumbnail(id, shot.metadata) : null;
             if (entry.thumbnailDigest && (!thumbnail || createHash('sha256').update(thumbnail).digest('hex') !== entry.thumbnailDigest)) throw new Error('Pending thumbnail is missing or changed. Set Thumb again.');
-            return { id, filename: shot.filename, proxy: entry.proxy, attributes: structuredClone(entry.attributes), thumbnail: thumbnail ? Buffer.from(thumbnail) : undefined };
+            return { id, filename: shot.filename, source: shot.relativePath, proxy: entry.proxy, attributes: structuredClone(entry.attributes), thumbnail: thumbnail ? Buffer.from(thumbnail) : undefined };
         }));
         await this.queue.status();
         if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Commit again when ready.');
@@ -691,7 +765,12 @@ export class LibraryCatalogue {
         const result = this.queue.enqueueLibrary(captures.map(capture => {
             const attempt: CommitAttempt = {};
             return { ...capture, kind: capture.thumbnail || capture.proxy ? 'commit' as const : 'metadata' as const,
-                execute: (signal, progress) => this.commit(capture, review.location, signal, progress, storageWait, attempt) };
+                execute: async (signal, progress) => {
+                    const commit = (active: AbortSignal) => this.commit(capture, review.location, active, progress, storageWait, attempt);
+                    await this.validateLocation(review.location, signal, storageWait);
+                    if (capture.source) await withSourceInUse(review.location, capture.id, capture.source, signal, commit);
+                    else await commit(signal);
+                } };
         }), token);
         this.review = undefined; this.changed(); return result;
     }

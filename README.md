@@ -9,11 +9,39 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 - To run Shot Manager: macOS, FFmpeg, and FFprobe. Proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
-After cloning the repository, run `npm ci` to install its dependencies.
+Install the media tools on each Mac with Homebrew:
+
+```sh
+brew install ffmpeg
+```
+
+On each Mac that will transcribe footage, install the Homebrew CLI. The Apple silicon formula v1.9.6 passed the [issue #3 timing checks](https://github.com/owmo-studio/shot-manager/issues/3#issuecomment-7293820918).
+
+```sh
+brew install whisper.cpp
+```
+
+Both builds use the same Homebrew tools on a Mac. Each build reads its own resource folder. If you use both builds, follow both sets of resource instructions below. The setup commands use Python 3 and run from the repository root (the folder containing `scripts/`). [Development](#development) · [Installed app](#install)
 
 ## Development
 
-`npm run dev`
+After cloning the repository, run `npm ci` from its root. Install the Homebrew tools listed under [Requirements](#requirements).
+
+**For transcription**, install the English model into `resources/Whisper/ggml-small.en.bin` in the checkout:
+
+```sh
+python3 scripts/setup-resources.py small.en
+```
+
+**For optional camera previews**, install the Sony LUT into `resources/luts/`:
+
+```sh
+python3 scripts/setup-resources.py sony-lut
+```
+
+For Apple Log previews, place the Apple LUT in `resources/luts/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
+
+Launch the app with `npm run dev`. Enable Worker Mode to transcribe. If it was already on when you installed the model, turn it off and back on.
 
 ## Package
 
@@ -21,7 +49,23 @@ After cloning the repository, run `npm ci` to install its dependencies.
 
 ## Install
 
-Open the DMG in `release/` and drag Shot Manager onto the Applications shortcut.
+Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools listed under [Requirements](#requirements). To run the resource setup commands, open Terminal at the root of a [Shot Manager source checkout](https://github.com/owmo-studio/shot-manager). The `--installed` flag targets the standard app’s `~/Library/Application Support/shot-manager/Resources/` folder.
+
+**For transcription**, install the English model into `Whisper/ggml-small.en.bin` in that folder:
+
+```sh
+python3 scripts/setup-resources.py small.en --installed
+```
+
+**For optional camera previews**, install the Sony LUT into `LUT/`:
+
+```sh
+python3 scripts/setup-resources.py sony-lut --installed
+```
+
+For Apple Log previews, choose **Advanced → Open Resources Folder** in Shot Manager and place the Apple LUT in `LUT/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
+
+Launch Shot Manager from Applications and enable Worker Mode to transcribe. If it was already on when you installed the model, turn it off and back on.
 
 ## Usage
 
@@ -36,6 +80,7 @@ Commit copies the full-resolution video as-is and leaves the original in place. 
 ```text
 <id>.source.<ext>     Original video in its recorded format
 <id>.proxy.mov        Worker-generated ProRes 422 Proxy, up to 1280 pixels on the long edge
+<id>.transcript.json  Completed transcription or no-transcript result
 <id>.thumb.jpg        Selected thumbnail
 <id>.metadata.json    Original filename, technical details, and your shot attributes
 ```
@@ -48,15 +93,17 @@ Close the main window or press **Command–Q** to hide it. Processing, Commits, 
 
 ### Worker Mode
 
-Enable **Worker Mode** using the switch beside Processing on each Mac you want to encode proxies. Leave Shot Manager running on the worker with the same Library selected. Each instance checks the Library every ten seconds. A worker picks up missing proxies, including footage committed while it was offline. A shared claim expires after 90 seconds without renewal, allowing another worker to take over.
+Enable **Worker Mode** using the switch beside Processing on each Mac you want to process Library footage. Leave Shot Manager running on the worker with the same Library selected. Each instance checks the Library every ten seconds. A worker picks up missing proxies and transcripts independently, including footage committed while it was offline. A shared claim expires after 90 seconds without renewal, allowing another worker to take over.
 
-Turn Worker Mode off to stop this Mac’s encode and release its claim. Remote progress has a striped fill. Open **Session diagnostics** beside the application status to inspect, copy, or clear errors from this launch.
+Turn Worker Mode off to stop this Mac’s current job and release its claim. Remote progress has a striped fill. Open **Session diagnostics** beside the application status to inspect, copy, or clear errors from this launch.
 
-Library cards show no icon before processing is queued, an empty ring while waiting, a spinning ring while claimed, and a filled ring when the proxy is published. Hover over a red exclamation for the error. Processing resumes on a subsequent scan when the problem clears. You can edit metadata during processing.
+The filmstrip shows proxy status and the caption box shows transcript status. A white slashed caption box means the shot has a completed no-transcript result, including when Whisper returned only `[BLANK_AUDIO]`. The readiness indicator is an empty ring while queued, solid yellow during processing, blue when ready, and green during an active Export. For any completed no-transcript result, Export skips the SRT and preserves any subtitle already in the destination. Hover over a red exclamation for the error and refresh the Library after correcting the problem. You can edit metadata during processing.
 
-### Re-encode Library proxies
+Transcription uses the first audio stream from the Library original. For both constant- and variable-frame-rate footage, the Worker pads or trims audio to the playable picture. On variable-frame-rate footage, subtitles start from media zero when the original has no timecode. A nonzero start uses the counting rate from the original’s timecode track. If the source timecode cannot be resolved, the Worker records a no-transcript result and the media can still export. To retry clips rejected for variable frame rate by an earlier build, enable Worker Mode and refresh the Library.
 
-Select one or more shots in **Library**, choose **Advanced → Re-Encode Proxies**, and review the filenames. Use **×** to exclude a shot or **−** to restore it, then click **Re-Encode**. Shot Manager reads each Library original and encodes a replacement in the managed Cache. The shot card turns yellow when the replacement is ready to commit. Choose **Commit** to replace the published proxy, or **Revert** to discard the replacement and restore the shot’s Library edits.
+### Reprocess Library shots
+
+Select shots in **Library**, then choose **Advanced → Reprocess Shots**. Review the filenames, use **×** to exclude a shot or **−** to include it again, and confirm with **Reprocess Shots**. This clears the included shots’ published proxies and transcript records, including “no transcript” results. You can confirm with Workers offline. The next available Worker rebuilds missing results from the Library originals, and Export waits for both. No additional Commit is needed.
 
 ### Camera recognition
 
@@ -66,11 +113,11 @@ Shot Manager reads device information embedded in each original. Import scans MP
 - Sony ZV-E10 II
 - Apple iPhone
 
-Optional Sony S-Log3 and Apple Log viewing LUTs apply to previews and thumbnails. To install one, choose **Advanced → Open Resources Folder** in the macOS menu bar, copy the file into `LUT/`, then reselect the shot. [Supported LUTs and required filenames](resources/README.md)
+Optional Sony S-Log3 and Apple Log viewing LUTs apply to previews and thumbnails. After installing a LUT, reselect the shot to use it. [Supported LUTs and required filenames](resources/README.md)
 
 ### Export
 
-Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row indicates a pending proxy. Ready shots go first, and waiting shots receive processing priority. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
+Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or transcript result. Ready shots export first. Speech produces a source-aligned subtitle file in `Transcripts/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
 
 When importing `_metadata.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 

@@ -8,7 +8,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
     const root = await fs.realpath(await fs.mkdtemp(join(require('node:os').tmpdir(), 'shot-worker-lease-')));
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/libraryProcessing.ts', 'server/library.ts'].map(file =>
+        await fs.writeFile(entry, ['server/libraryProcessing.ts', 'server/library.ts','server/transcript.ts'].map(file =>
             'export * from ' + JSON.stringify(resolve(file)) + ';').join('\n'));
         const built = await (await import('vite')).build({ configFile: false, logLevel: 'silent',
             build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
@@ -58,6 +58,37 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         assert.equal((await record()).error, 'Fixture failure');
         await change(0, 'queue', a);
         assert.equal((await record()).error, undefined);
+        const transcript = new ProcessingStore(inspect, 500, 'transcript');
+        assert.ok(await transcript.change(location,id,'claim',a));
+        assert.ok(await change(1,'claim',b), 'Transcript and proxy can have different owners concurrently');
+        await sleep(550);
+        assert.ok(await transcript.change(location,id,'claim',b));
+        for (const action of ['renew','publish','fail','release']) assert.equal(await transcript.change(location,id,action,a), false);
+        assert.ok(await transcript.change(location,id,'release',b));
+        assert.equal((await readProcessing(location,id,'transcript')).claim, undefined);
+        const shot = {id,relativePath:id+'.source.mp4'};
+        await fs.writeFile(join(library,shot.relativePath),'original bytes');
+        await fs.writeFile(join(library,id+'.proxy.mov'),'completed proxy');
+        const controller = new AbortController();
+        let entered;
+        const started = new Promise(resolve => {entered = resolve;});
+        const interrupted = transcript.process(location,shot,controller.signal,()=>{},()=>{},async (_source,output,_shot,signal) => {
+            await fs.writeFile(output,'unfinished');
+            entered();
+            await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+            signal.throwIfAborted();
+        });
+        await started;
+        controller.abort();
+        assert.equal(await interrupted,false);
+        await assert.rejects(fs.stat(join(library,id+'.transcript.json')),{code:'ENOENT'});
+        const takeover = new ProcessingStore(inspect,500,'transcript');
+        const result = JSON.stringify(loaded.exports.emptyTranscript(id,1000));
+        assert.equal(await takeover.process(location,shot,new AbortController().signal,()=>{},()=>{},
+            async (_source,output) => fs.writeFile(output,result)),true);
+        assert.equal(await fs.readFile(join(library,id+'.proxy.mov'),'utf8'),'completed proxy');
+        assert.equal(await fs.readFile(join(library,id+'.transcript.json'),'utf8'),result);
+        assert.equal(await takeover.change(location,id,'claim',a),false);
         const smb = { ...location, mount: 'test:smbfs' };
         assert.deepEqual(await readProcessing(smb, id), await record(), 'SMB reader returns the complete shared record');
         const recordPath = join(library, id + '.processing.json');

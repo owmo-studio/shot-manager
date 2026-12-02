@@ -70,7 +70,7 @@ export interface VideoShot {
     editable: boolean;
     ingestion?: IngestionReceipt;
     ingestState?: IngestState;
-    workKind?: 'commit' | 'metadata' | 'sync' | 'proxy';
+    workKind?: 'commit' | 'metadata' | 'sync';
     thumbnailDigest?: string;
     pendingProxy?: boolean;
     proxyState?: ProxyState;
@@ -79,6 +79,10 @@ export interface VideoShot {
     proxyPercent?: number;
     proxyError?: string;
     transferPercent?: number;
+    libraryProxyReady?: boolean;
+    transcriptPercent?: number;
+    remoteTranscript?: boolean;
+    transcriptState?: 'missing' | 'processing' | 'speech' | 'empty';
     mediaReadiness?: MediaReadiness;
 }
 
