@@ -308,16 +308,36 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await idle();
         assert.equal((await parseCSV(join(smbDestination,'_metadata.csv'))).length,1);
         assert.match(await fs.readFile(join(smbDestination,'Transcripts',ids[0]+'.srt'),'utf8'), /Hello/);
+        // A name lookup can carry attributes from the previous proxy generation.
+        // Make just that lookup stale during review, then export the unchanged current file.
+        const cachedAttributes = await fs.lstat(libraryProxy, {bigint:true});
+        const lstat = fs.lstat;
+        let afterPublication;
+        try {
+            fs.lstat = async (file, options) => {
+                if (file !== libraryProxy || !options?.bigint) return lstat(file, options);
+                const stale = Object.create(cachedAttributes);
+                stale.mtimeNs = cachedAttributes.mtimeNs - 2_000_000_000n;
+                return stale;
+            };
+            afterPublication = await smbReview();
+            assert.equal(afterPublication.clips[0].mode, 'replace');
+            assert.equal(afterPublication.clips[0].issue, undefined);
+        } finally { fs.lstat = lstat; }
+        await smb.submit(afterPublication.token,[ids[0]]);
+        await idle();
+        assert.ok(!(await queue.status()).errors.some(item => item.id === ids[0] && item.kind === 'sync'));
         const reviewedProxy = await smbReview();
         const replacedProxy = join(root,'previous-proxy');
         await fs.rename(libraryProxy,replacedProxy);
+        await assert.rejects(smb.submit(reviewedProxy.token,[ids[0]]), /Library proxy is no longer present/);
         await fs.copyFile(replacedProxy,libraryProxy);
-        await assert.rejects(smb.submit(reviewedProxy.token,[ids[0]]), /Library media changed/);
+        await assert.rejects(smb.submit(reviewedProxy.token,[ids[0]]), /Library proxy changed \(.*file ID/);
         await fs.rename(replacedProxy,libraryProxy);
         const reviewedContent = await smbReview();
         const proxyTime = (await fs.stat(libraryProxy)).mtime;
         await fs.utimes(libraryProxy, proxyTime, new Date(proxyTime.getTime() + 2000));
-        await assert.rejects(smb.submit(reviewedContent.token,[ids[0]]), /Library media changed/);
+        await assert.rejects(smb.submit(reviewedContent.token,[ids[0]]), /Library proxy changed \(.*modification time/);
         await fs.utimes(libraryProxy, proxyTime, proxyTime);
         for (const changed of [false, true]) {
             const pausedDestination = join(root, changed ? 'pause-conflict' : 'pause-resume');

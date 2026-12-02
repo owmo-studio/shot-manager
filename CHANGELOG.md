@@ -12,6 +12,7 @@
 
 - The Library card shows separate proxy and caption indicators. The readiness dot turns yellow during processing and green during Export. When another Mac finishes a result for a queued Export, its progress bar clears as soon as the exporting Mac verifies the result.
 - Shots with no audio stream, no recognized words, or only `[BLANK_AUDIO]` can finish processing and export. Marker-only results require no word timing. Re-exporting these shots preserves an existing subtitle in the destination.
+- Export checks the original and proxy directly on SMB Libraries. If either changes after review, the error identifies the affected file and what changed.
 
 ### Upgrading from 1.4.0
 

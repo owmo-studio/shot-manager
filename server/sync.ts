@@ -9,7 +9,7 @@ import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
 import type { ExportClipPlan, ExportFormatter } from './exportPlan';
-import { checkExportDirectories, exportMetadataFilename, exportFileIdentity, exportPath, inspectExportDirectories, publishExportFile, readExportDocument, readExportOwner } from './exportFiles';
+import { checkExportDirectories, checkReviewedMedia, exportMetadataFilename, exportFileIdentity, exportPath, inspectExportDirectories, publishExportFile, readExportDocument, readExportOwner } from './exportFiles';
 import type { ExportDirectories } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
@@ -155,7 +155,7 @@ export class LibrarySync {
         if (!subtitle || subtitle.source && await libraryFileIdentity(subtitle.from) !== subtitle.source ||
             await exportFileIdentity(subtitle.to) !== subtitle.target) throw new Error('Transcript changed after review. Review Export again.');
         for (const file of capture.files) {
-            if (file.sourceIdentity && await exportFileIdentity(file.from, library) !== file.sourceIdentity) throw new Error('Library media changed or is unavailable. Review Export again.');
+            if (file.sourceIdentity) checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, library));
             const target = await exportFileIdentity(file.to);
             this.protectOriginal(file.to, target, file.sourceIdentity);
             if (target !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
@@ -211,9 +211,8 @@ export class LibrarySync {
                 const subtitle = capture.subtitle!;
                 const [identity, result] = await Promise.all([exportFileIdentity(proxy.from, library), libraryFileIdentity(subtitle.from)]);
                 if (!this.waiting.has(job)) return;
-                if (proxy.sourceIdentity && !identity) throw new Error('Library proxy disappeared after review.');
+                if (proxy.sourceIdentity) checkReviewedMedia(proxy.from, proxy.sourceIdentity, identity);
                 if (identity && !Number(identity.split(':')[2])) throw new Error('Library proxy is empty.');
-                if (proxy.sourceIdentity && proxy.sourceIdentity !== identity) throw new Error('Library proxy changed after review.');
                 if (subtitle.source && subtitle.source !== result) throw new Error('Transcript changed after review.');
                 if ((identity && !proxy.sourceIdentity) || (result && !subtitle.source)) {
                     await this.catalogue.observeExportResults(library, capture.id, identity, result);
@@ -318,7 +317,8 @@ export class LibrarySync {
                         let completed = 0;
                         for (const file of capture.files) {
                             signal.throwIfAborted(); await guard(signal);
-                            if (await exportFileIdentity(file.from, review.library) !== file.sourceIdentity || await exportFileIdentity(file.to) !== file.targetIdentity) throw new Error('Export files changed after review. Review Export again.');
+                            checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, review.library));
+                            if (await exportFileIdentity(file.to) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
                             this.protectOriginal(file.to, file.targetIdentity, file.sourceIdentity);
                             if (!file.transferred) {
                                 await this.transfer(file.from, file.to, signal, percent => progress((completed + file.bytes * percent / 100) / total * 99));

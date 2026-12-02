@@ -46,16 +46,38 @@ function fileIdentity(info: BigIntStats, smbMedia = false) {
     return fields.join(':');
 }
 export async function exportFileIdentity(path: string, sourceLibrary?: LibraryLocation) {
+    const smbMedia = sourceLibrary?.mount.endsWith(':smbfs') ?? false;
+    let handle;
     try {
-        const info = await lstat(path, { bigint: true });
+        // A proxy is published by rename. For SMB inputs, review and recheck
+        // the object opened at that name instead of cached directory attributes.
+        if (smbMedia) handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        const info = handle ? await handle.stat({ bigint: true }) : await lstat(path, { bigint: true });
         if (!info.isFile()) throw new Error(`Export requires a regular file: ${path}`);
         if (!sourceLibrary && info.nlink !== 1n) throw new Error('Destination is a linked file. Choose another destination.');
-        return fileIdentity(info, sourceLibrary?.mount.endsWith(':smbfs'));
+        return fileIdentity(info, smbMedia);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
-    }
+    } finally { await handle?.close(); }
 }
+
+export function checkReviewedMedia(path: string, expected: string, actual: string | null) {
+    if (expected === actual) return;
+    const role = path.endsWith('.proxy.mov') ? 'proxy' : 'original';
+    if (!actual) throw new Error(`The reviewed Library ${role} is no longer present. Review Export again.`);
+    const previous = expected.split(':');
+    const current = actual.split(':');
+    const fields = ['volume', 'file ID', 'size', 'modification time', 'creation time', 'status change time'];
+    const changed = fields.flatMap((field, index) => {
+        if (previous[index] === current[index]) return [];
+        if (index < 3) return [field];
+        const difference = BigInt(current[index]) - BigInt(previous[index]);
+        return [`${field} shifted by ${difference} ns`];
+    });
+    throw new Error(`The reviewed Library ${role} changed (${changed.join(', ')}). Review Export again.`);
+}
+
 export async function readExportDocument(root: string, name: string) {
     const path = exportPath(root, name), identity = await exportFileIdentity(path);
     if (!identity) return { identity, content: undefined };

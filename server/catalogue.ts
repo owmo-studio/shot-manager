@@ -29,7 +29,7 @@ import type { StorageRetryInfo } from './storageRecovery';
 import type { ProxyQueue, Scratch } from './proxies';
 import { checkReplacement, renamedFileKey, regularIdentity, verifyPublishedProxy } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
-import { exportFileIdentity, readExportOwner } from './exportFiles';
+import { checkReviewedMedia, exportFileIdentity, readExportOwner } from './exportFiles';
 import { AppError } from '../shared/errors';
 
 interface ReplacementCapture {
@@ -115,8 +115,10 @@ export class LibraryCatalogue {
             const updateTranscript = !!transcript && entry.transcript?.identity !== transcript;
             if (!updateProxy && !updateTranscript) return;
             await this.processing.validate(location);
-            if (updateProxy && await exportFileIdentity(join(location.path, libraryAssetName(id, 'proxy', 'mov')), location) !== proxy)
-                throw new Error('Library proxy changed after review.');
+            if (updateProxy) {
+                const path = join(location.path, libraryAssetName(id, 'proxy', 'mov'));
+                checkReviewedMedia(path, proxy, await exportFileIdentity(path, location));
+            }
             const result = updateTranscript ? await this.transcriptResult(location, id) : undefined;
             if (result && result.identity !== transcript) throw new Error('Transcript changed after review.');
             if (updateProxy) { entry.proxy = true; this.records.delete(id); }
