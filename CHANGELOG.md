@@ -6,6 +6,7 @@
 - Workers skip standalone bracketed sound descriptions before checking cue timing and keep cues containing dialogue. A shot with only sound descriptions becomes media ready once its proxy is available. Export skips the SRT for that shot.
 - A red Library card marks a shot that needs attention. The bottom-left status counts affected shots across the Library, including those hidden by filters.
 - Refresh rechecks missing transcripts and shared queue records while Workers catch up. After bulk reprocessing on two Macs, the attention count can still appear briefly while their views sync.
+- Clear Cache can restart the backend promptly when a Library request finishes during shutdown.
 
 ## 1.5.0 - 2026-12-02
 

@@ -16,7 +16,12 @@ let stopping = false
 async function shutdown() {
   if (stopping) return
   stopping = true
-  await server.close()
+  // A request in flight at shutdown can finish after the HTTP server's idle
+  // connection sweep, leaving Clear Cache waiting for the keep-alive timeout.
+  const drain = setInterval(() => server.server.closeIdleConnections(), 250)
+  drain.unref()
+  try { await server.close() }
+  finally { clearInterval(drain) }
   process.exit(0)
 }
 
