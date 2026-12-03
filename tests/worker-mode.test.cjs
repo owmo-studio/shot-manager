@@ -41,14 +41,18 @@ async function until(read, label) {
             const config = {version:1,libraryPath:library,libraryMount:location.mount};
             const setWorker = enabled => fs.writeFile(file, JSON.stringify({...config,workerMode:enabled}));
             await setWorker(false);
-            const server = createServer(name, undefined, join(dir,'thumbnails'),join(dir,'fingerprints'),join(dir,'drafts.json'),file);
+            const processingErrors = [];
+            const server = createServer(name, undefined, join(dir,'thumbnails'),join(dir,'fingerprints'),join(dir,'drafts.json'),file,
+                undefined, undefined, (operation, message, shot) => {
+                    if (operation === 'Processing') processingErrors.push({ message, shot });
+                });
             servers.push(server);
             const request = async (url, payload, method = payload ? 'POST' : 'GET') => {
                 const response = await server.inject({ method, url:'/api/' + url, headers:{authorization:'Bearer ' + name}, payload });
                 assert.equal(response.statusCode, 200, response.body);
                 return response.json();
             };
-            return { request, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
+            return { request, processingErrors, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
         }
         const laptop = await peer('laptop');
         if (speech) await exec('/usr/bin/say', ['-v', 'Samantha', '-o', join(root,'speech.aiff'), 'The blue camera records a clear picture.']);
@@ -125,6 +129,12 @@ async function until(read, label) {
             await until(() => missedPriority, 'failed priority renewal');
             assert.equal((await laptop.request('library')).shots.find(s=>s.id===waiting).ingestState, 'queued');
         } finally { Date.now = now; ProcessingStore.prototype.change = change; }
+        // Opening or retrying a Library that contains an earlier failure is not a new failure.
+        const oldError = 'Whisper cue alignment falls outside the playable interval.';
+        await fs.writeFile(join(library, proxyReady+'.transcribing.json'), JSON.stringify({version:1, requests:{}, error:oldError}));
+        const prior = (await mini.request('library/refresh', {})).shots.find(s => s.id === proxyReady);
+        assert.equal(prior.mediaReadiness.detail, oldError);
+        assert.deepEqual(mini.processingErrors, []);
         // Inject a failed recognizer inside the normal claim and publication path.
         const run = ProcessingStore.prototype.process;
         ProcessingStore.prototype.process = function(location, shot, signal, progress, claimed, encode) {
@@ -134,13 +144,19 @@ async function until(read, label) {
         };
         try {
             await mini.setWorker(true);
+            await mini.request('library/refresh', {});
             await until(async () => (await mini.request('library')).shots.find(s => s.id === proxyReady)?.mediaReadiness.detail?.includes('Synthetic recognition failure'), 'visible transcript failure');
             assert.equal((await fs.stat(join(library, proxyReady+'.proxy.mov'))).ino, before.ino);
             await assert.rejects(fs.stat(join(library, proxyReady+'.transcript.json')), {code:'ENOENT'});
+            const observed = (await laptop.request('library/refresh', {})).shots.find(s => s.id === proxyReady);
+            assert.equal(observed.mediaReadiness.detail, 'Synthetic recognition failure');
+            assert.deepEqual(laptop.processingErrors, [], 'A peer shows the failure without logging a second incident');
         } finally { ProcessingStore.prototype.process = run; }
         await mini.request('library/refresh', {});
         await until(async()=>!(await laptop.request('ingestion')).active,'automatic Export');
         assert.deepEqual((await laptop.request('ingestion')).errors,[]);
+        assert.deepEqual(mini.processingErrors, [{message:'Synthetic recognition failure',shot:'yellow.mp4'}],
+            'Only the failed attempt is logged, once, across polling and a successful retry');
         const csv = await exec('python3',['-c',
             'import csv,json,sys;print(json.dumps(list(csv.DictReader(open(sys.argv[1])))))',join(destination,'_metadata.csv')]);
         const rows = JSON.parse(csv.stdout);

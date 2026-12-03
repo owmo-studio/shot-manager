@@ -70,18 +70,17 @@ export interface TranscriptResult {
 export function emptyTranscript(fingerprint: string, durationMs: number): TranscriptResult {
     return { version: 1, fingerprint, recipe, stream: '0:a:0', model: modelDigest, durationMs, outcome: 'empty' };
 }
-function onlyBlankAudio(recognition: Whisper): boolean {
-    const segments = recognition.transcription;
-    return segments.every(segment => typeof segment?.text === 'string' && /^(?:\s|\[BLANK_AUDIO\])*$/.test(segment.text))
-        && segments.some(segment => segment.text.includes('[BLANK_AUDIO]'));
+function isBracketOnly(text: string): boolean {
+    return /^(?:\[[^\[\]]+\]\s*)+$/u.test(text.trim());
 }
 export function alignedCues(json: Whisper, durationMs: number): Cue[] {
     if (!Array.isArray(json?.transcription) || !Number.isSafeInteger(durationMs) || durationMs <= 0)
         throw new Error('Invalid recognition result or picture duration.');
-    if (onlyBlankAudio(json)) return [];
     const cues: Cue[] = [];
     for (const segment of json.transcription) {
-        if (typeof segment?.text !== 'string' || !Array.isArray(segment.tokens)) throw new Error('Incomplete Whisper segment.');
+        if (typeof segment?.text !== 'string') throw new Error('Incomplete Whisper segment.');
+        if (isBracketOnly(segment.text)) continue;
+        if (!Array.isArray(segment.tokens)) throw new Error('Incomplete Whisper segment.');
         if (!segment.text.trim()) continue;
         const words: Cue[] = [];
         for (const token of segment.tokens) {
@@ -111,11 +110,13 @@ export function alignedCues(json: Whisper, durationMs: number): Cue[] {
             }
         }
     }
-    for (const [index, cue] of cues.entries()) {
-        cue.end = Math.min(cue.end + 400, cues[index + 1]?.start ?? durationMs, durationMs);
+    // A pause or line break can also split a standalone annotation from dialogue.
+    const dialogue = cues.filter(cue => !isBracketOnly(cue.text));
+    for (const [index, cue] of dialogue.entries()) {
+        cue.end = Math.min(cue.end + 400, dialogue[index + 1]?.start ?? durationMs, durationMs);
         if (cue.end <= cue.start) throw new Error('Whisper cue alignment falls outside the playable interval.');
     }
-    return cues;
+    return dialogue;
 }
 export function validateTranscript(data: TranscriptResult, id: string) {
     if (data?.fingerprint !== id || data.version !== 1 || data.recipe !== recipe || (data.buildCommit !== undefined && data.buildCommit !== legacyBuildCommit) || data.model !== modelDigest ||
@@ -125,8 +126,9 @@ export function validateTranscript(data: TranscriptResult, id: string) {
     if (!['speech', 'empty'].includes(data.outcome) || !data.recognition || !/^[a-f0-9]{64}$/.test(data.executableSha256 ?? ''))
         throw new Error('Incomplete Library transcript.');
     const cues = alignedCues(data.recognition, data.durationMs);
-    // Earlier workers counted the blank-audio marker as speech.
-    if ((data.outcome === 'speech') !== !!cues.length && !onlyBlankAudio(data.recognition))
+    // Earlier Workers published standalone sound descriptions as speech.
+    if (data.outcome === 'speech' && !cues.length && data.recognition.transcription.some(segment => isBracketOnly(segment.text))) return cues;
+    if ((data.outcome === 'speech') !== !!cues.length)
         throw new Error('Published transcript outcome disagrees with the aligned cues.');
     return cues;
 }

@@ -193,14 +193,33 @@ if (!process.versions.electron) {
             const menu = appMenu.getMenuItemById('reprocess-shots');
             await js(`document.querySelector('[data-shot-card] > button').click()`);
             await until(() => menu.enabled, 'Explicit selection did not enable Reprocess Shots');
-            menu.click(menu, window);
             const button = label => `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.trim() === '${label}')`;
+            const reader = require('node:child_process').spawn('/usr/bin/perl', ['-MFcntl=:DEFAULT,O_SHLOCK', '-e',
+                'sysopen(my $f,$ARGV[0],O_RDONLY|O_SHLOCK) or die $!; $|=1; print "ready"; <STDIN>;', original]);
+            const released = require('node:events').once(reader, 'close');
+            try {
+                await require('node:events').once(reader.stdout, 'data');
+                menu.click(menu, window);
+                await until(() => js(`document.querySelector('dialog [role="alert"]')?.textContent.includes('Library source is busy')`), 'Active transfer must block review');
+                assert.ok(!await js(`document.querySelector('dialog').textContent.includes('outcome is unknown')`));
+                assert.ok(!await js(`window.desktop.getDiagnostics().then(entries=>entries.some(e=>e.operation==='library:reprocess-review'))`));
+                await js(`(${button('Close')}).click()`);
+            } finally { reader.stdin.end(); await released; }
+            await until(() => menu.enabled, 'Reprocess menu did not recover after a busy review');
+            menu.click(menu, window);
             await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess review missing');
+            assert.ok(await js(`!document.querySelector('#clip-inspector video') && !!document.querySelector('[aria-label="Preview paused for Reprocess Shots"]')`));
+            const option = label => `document.querySelector('dialog input[aria-label="Reprocess ${label}"]')`;
+            assert.ok(await js(`${option('proxies')}.checked && ${option('transcripts')}.checked`));
+            await js(`${option('proxies')}.click(); ${option('transcripts')}.click()`);
+            assert.ok(await js(`(${button('Reprocess Shots')}).disabled`), 'Choose at least one result');
             await js(`(${button('Cancel')}).click()`);
+            await until(() => js(`!!document.querySelector('#clip-inspector video[src]')`), 'Preview did not reopen after Cancel');
             assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy');
             await until(() => menu.enabled, 'Reprocess menu did not reopen');
             menu.click(menu, window);
             await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess confirmation missing');
+            assert.ok(await js(`${option('proxies')}.checked && ${option('transcripts')}.checked`));
             await js(`(${button('×')}).click()`);
             assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), true, 'Cannot confirm an empty review');
             assert.equal(await js(`document.querySelector('dialog [data-review-included="false"] button').getAttribute('aria-pressed')`), 'true');
@@ -208,12 +227,37 @@ if (!process.versions.electron) {
             await js(`(${button('−')}).click()`);
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
             assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), false);
-            await js(`(${button('Reprocess Shots')}).click()`);
-            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Results did not clear');
-            assert.ok(!fs.existsSync(target));
+            await js(`${option('proxies')}.click()`);
+            // Hold the completion reply so even a one-shot local reset has visible progress.
+            const fetchBackend = global.fetch;
+            let releaseCompletion;
+            const completion = new Promise(resolve => { releaseCompletion = resolve; });
+            global.fetch = async (url, options) => {
+                const response = await fetchBackend(url, options);
+                if (String(url).endsWith('/api/library/reprocess')) await completion;
+                return response;
+            };
+            try {
+                await js(`(${button('Reprocess Shots')}).click()`);
+                await until(() => js(`document.querySelector('dialog[open] progress[aria-label="Shots cleared"]')?.value === 1 &&
+                    document.querySelector('dialog[open]').textContent.includes('1 of 1 shot cleared')`), 'Missing completed shot count');
+            } finally { global.fetch = fetchBackend; releaseCompletion(); }
+            await until(() => js(`!document.querySelector('dialog[open]')`), 'Completed reprocess dialog did not close');
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "ready" && s.shots[0]?.transcriptState === "missing")'), 'Only the transcript should clear');
+            assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy');
             assert.ok(!fs.existsSync(join(root, 'library', id + '.transcript.json')));
             await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
-            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state === "filled" && !s.shots[0]?.pendingProxy)'), 'Worker did not rebuild both results');
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state === "filled" && !s.shots[0]?.pendingProxy)'), 'Worker did not rebuild the transcript');
+            assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy', 'Transcript-only reprocessing preserves the proxy');
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            await until(() => js('window.desktop.getIngestStatus().then(s => !s.work.workerEnabled)'), 'Worker did not turn off');
+            await until(() => menu.enabled, 'Reprocess menu did not re-enable');
+            menu.click(menu, window);
+            await until(() => js(`!!(${button('Reprocess Shots')})`), 'Default review missing');
+            await js(`(${button('Reprocess Shots')}).click()`);
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Default selection did not clear both results');
+            await js(`document.querySelector('[aria-label="Worker Mode"]').click()`);
+            await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state === "filled")'), 'Worker did not rebuild both results');
             assert.equal(execFileSync('ffprobe', ['-v','error','-select_streams','v:0','-show_entries','stream=codec_name','-of','csv=p=0',target],
                 { encoding: 'utf8', env: { ...process.env, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin' } }).trim(), 'prores');
             assert.equal(fs.statSync(original).ino, before.ino);

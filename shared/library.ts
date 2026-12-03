@@ -4,6 +4,14 @@ import { VIDEO_SAMPLE_SCHEME } from './shots';
 import { validateClipAttributes } from './organization';
 
 export type LibraryRole = 'source' | 'thumb' | 'metadata' | 'proxy' | 'transcript';
+export const processingKinds = ['proxy', 'transcript'] as const;
+export type ProcessingKind = typeof processingKinds[number];
+export interface ReprocessProgress {
+    token: string;
+    total: number;
+    checked: number;
+    cleared: number;
+}
 
 export function libraryAssetName(id: string, role: LibraryRole, extension: string) {
     if (!/^[a-f0-9]{64}$/.test(id) || !/^(source|thumb|metadata|proxy|transcript)$/.test(role) || !/^[a-z0-9]+$/.test(extension)) {

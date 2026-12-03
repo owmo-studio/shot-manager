@@ -46,6 +46,7 @@ const emptyShot: VideoShot = {
 
 export function ClipInspector({
     shot: selectedShot,
+    suspendPreview,
     onEject,
     onStop,
     onDelete,
@@ -55,6 +56,7 @@ export function ClipInspector({
     onOrganizationUpdated,
 }: {
     shot?: VideoShot;
+    suspendPreview?: boolean;
     onEject: () => void;
     onStop: () => void;
     onDelete: () => void;
@@ -202,7 +204,7 @@ export function ClipInspector({
                                   ? `Locked during ${shot.workKind === 'sync' ? 'Export' : 'Commit'}.`
                                   : "Preparing shot…"}
                         </div>
-                    ) : (
+                    ) : suspendPreview ? <div className="aspect-video" aria-label="Preview paused for Reprocess Shots" /> : (
                         <PreviewPlayer key={shot.id} ref={preview} shot={shot} onReady={setFrameReady} onScrubbing={setScrubbing} />
                     )}
                 </div>

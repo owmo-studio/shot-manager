@@ -472,6 +472,7 @@ function App() {
                         shots={orderedShots(selectedShots, newestFirst)}
                         width={inspectorWidth} onResize={setInspectorWidth}
                     /> : <ClipInspector
+                        suspendPreview={!!reprocessIds}
                         onOrganizationUpdated={receiveView}
                         onDelete={() => setDeleteTargets([...selectedShots])}
                         onEject={() => requestEject(selectedShots.map(shot => shot.id))} onStop={requestStop} clipActionBusy={clipActionBusy}
@@ -498,7 +499,7 @@ function App() {
                     }} className={`grid size-7 shrink-0 place-items-center rounded hover:bg-white/8 ${hasDiagnostics ? 'text-amber-400' : 'text-zinc-400'}`}>
                         <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
                     </button>
-                    <ApplicationIndicator backend={status} communicationError={communicationError} />
+                    <ApplicationIndicator application={workspaceStatus} library={libraryCollection} />
                 </div>
                 <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
             </footer>

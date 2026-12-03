@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 - 2026-12-02
+
+- **Reprocess Shots** lets you clear proxies, transcripts, or both. Both options start checked. The dialog counts the shots cleared and closes when the operation finishes. You can reprocess the shot open in the preview player.
+- Workers skip standalone bracketed sound descriptions before checking cue timing and keep cues containing dialogue. A shot with only sound descriptions becomes media ready once its proxy is available. Export skips the SRT for that shot.
+- A red Library card marks a shot that needs attention. The bottom-left status counts affected shots across the Library, including those hidden by filters.
+- Refresh rechecks missing transcripts and shared queue records while Workers catch up. After bulk reprocessing on two Macs, the attention count can still appear briefly while their views sync.
+
 ## 1.5.0 - 2026-12-02
 
 ### Added

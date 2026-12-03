@@ -96,7 +96,7 @@ function handle(channel: string, listener: Parameters<typeof ipcMain.handle>[1])
       const details = errorDetails(error)
       if (!quitting && details.code !== 'APP_CLOSING' && details.code !== 'BACKEND_STARTING' && event.sender === mainWindow?.webContents) {
         if (channel === 'shots:list') diagnostics.check(channel, details.message, isConnectionFailure(error))
-        else diagnostics.record(channel, details.message)
+        else if (!(channel === 'library:reprocess-review' && details.code === 'SHOT_IN_USE')) diagnostics.record(channel, details.message)
       }
       return { ok: false, error: details }
     })
@@ -176,7 +176,7 @@ async function startBackend(): Promise<void> {
       return
     }
     if (typeof message === 'object' && message !== null && 'type' in message &&
-        (message.type === 'shots:changed' || message.type === 'library:changed') && 'change' in message) {
+        (message.type === 'shots:changed' || message.type === 'library:changed' || message.type === 'library:reprocess-progress') && 'change' in message) {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(message.type, message.change)
       return
     }
@@ -353,12 +353,12 @@ if (!app.requestSingleInstanceLock()) {
       requireMainWindow(event)
       return backendRequest('/api/library/reprocess/review', { method: 'POST', body: JSON.stringify({ shotIds: validateIngestIds(value) }) })
     })
-    handle('library:reprocess', async (event, token: unknown, value: unknown) => {
+    handle('library:reprocess', async (event, token: unknown, value: unknown, kinds: unknown) => {
       requireMainWindow(event)
       if (typeof token !== 'string' || !token || token.length > 64) throw new Error('Review the selected shots again.')
       const shotIds = validateIngestIds(value)
       await flushDrafts()
-      return organizationWrites.run(() => backendRequest('/api/library/reprocess', { method: 'POST', body: JSON.stringify({ token, shotIds }) }))
+      return organizationWrites.run(() => backendRequest('/api/library/reprocess', { method: 'POST', body: JSON.stringify({ token, shotIds, kinds }) }))
     })
     handle('library:orphans-review', event => {
       requireMainWindow(event)

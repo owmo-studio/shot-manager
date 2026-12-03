@@ -41,7 +41,12 @@ const desktop: DesktopBridge = {
     return () => ipcRenderer.removeListener('library:open-reprocess', handle)
   },
   reviewReprocess: ids => invoke('library:reprocess-review', ids),
-  startReprocess: (token, ids) => invoke('library:reprocess', token, ids),
+  startReprocess: (token, ids, kinds) => invoke('library:reprocess', token, ids, kinds),
+  onReprocessProgress: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof listener>[0]) => listener(progress)
+    ipcRenderer.on('library:reprocess-progress', handler)
+    return () => ipcRenderer.removeListener('library:reprocess-progress', handler)
+  },
   onOrphanCleanupRequested: listener => {
     const handler = () => listener()
     ipcRenderer.on('library:open-orphan-cleanup', handler)

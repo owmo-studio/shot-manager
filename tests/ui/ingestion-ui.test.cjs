@@ -496,11 +496,34 @@ if (!process.versions.electron) {
             syncSecondJSON.originalFilename='Long-Export-Fixture-'.repeat(8)+'.mp4';
             fs.writeFileSync(join(root,'library',`${syncSecondId}.metadata.json`),JSON.stringify(syncSecondJSON));
             for(const role of ['source.mp4','thumb.jpg']) fs.copyFileSync(join(root,'library',`${publishedId}.${role}`),join(root,'library',`${syncSecondId}.${role}`));
+            const failureRecord = join(root, 'library', syncSecondId + '.transcribing.json');
+            fs.writeFileSync(failureRecord, JSON.stringify({version:1, requests:{}, error:'Synthetic cue timing failure'}));
+            const appStatus = level => `document.querySelector('[aria-label="Application status"][data-application-level="${level}"]')?.textContent`;
+            await js('window.desktop.refreshCatalogue()');
+            await until(() => js(`${appStatus('warning')} === '1 shot needs attention' &&
+                !!document.querySelector('[aria-label="Application status"] .bg-red-400 + .text-red-400') &&
+                document.getElementById('shot-${syncSecondId}')?.classList.contains('bg-red-500/15')`), 'Failed transcript highlights the card and footer');
+            await fillAttribute('Search shots', 'no matching fixture');
+            await until(() => js(`!document.getElementById('shot-${syncSecondId}') && ${appStatus('warning')} === '1 shot needs attention'`), 'Filtering does not hide the Library warning');
+            await click('Import');
+            assert.equal(await js(appStatus('warning')), '1 shot needs attention');
+            await click('Library');
+            await fillAttribute('Search shots', '');
+            const thumbnailPath = join(root, 'library', publishedId + '.thumb.jpg');
+            fs.renameSync(thumbnailPath, thumbnailPath + '.held');
+            await js('window.desktop.refreshCatalogue()');
+            await until(() => js(`${appStatus('warning')} === '2 shots need attention'`), 'Counts distinct unavailable Library shots');
+            fs.renameSync(thumbnailPath + '.held', thumbnailPath);
+            fs.unlinkSync(failureRecord);
             fs.writeFileSync(join(root,'library',syncSecondId+'.processing.json'),JSON.stringify({
                 version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000,percent:42}
             }));
             await js('window.desktop.refreshCatalogue()');
             await until(()=>js(`!!document.getElementById('shot-${syncSecondId}')`),'Second temporary Library row appears');
+            await until(() => js(`${appStatus('ready')} === 'Ready' &&
+                !!document.querySelector('[aria-label="Application status"] .bg-emerald-400') &&
+                !document.querySelector('[aria-label="Application status"] .text-red-400') &&
+                !document.getElementById('shot-${syncSecondId}').classList.contains('bg-red-500/15')`), 'Normal processing clears the attention indicators');
             assert.equal(await js(`(() => {
                 const thumbnail = document.querySelector('#shot-${syncSecondId} [data-shot-thumbnail]');
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');
@@ -509,6 +532,7 @@ if (!process.versions.electron) {
                 return dot?.classList.contains('bg-yellow-400') && getComputedStyle(dot).animationName === 'none' && !!proxy
                     && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6;
             })()`),true,'A processing thumbnail has a solid readiness dot, a proxy indicator, and a Worker progress bar');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
             await until(()=>js(`document.querySelector('#clip-inspector h2')?.textContent==='2 Selected Shots'`),'Library multi-selection inspector');
             await click('Export');

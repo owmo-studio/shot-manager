@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, unlink, writeFile } 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LibraryCollection, LibraryMetadata, LibraryDeleteReview, LibraryDeleteResult, OrphanDataReview, OrphanDataResult } from '../shared/library';
-import { libraryAssetName, parseLibraryAssetName, validateLibraryMetadata } from '../shared/library';
+import { libraryAssetName, parseLibraryAssetName, processingKinds, type ProcessingKind, type ReprocessProgress, validateLibraryMetadata } from '../shared/library';
 import type { IngestReview } from '../shared/ingestion';
 import { ingestAttributes } from '../shared/ingestion';
 import { organizationKey } from '../shared/organization';
@@ -57,6 +57,7 @@ export class LibraryCatalogue {
     private metadataIdentities = new Map<string, string>();
     private records = new Map<string, ProcessingRecord>();
     private transcriptRecords = new Map<string, ProcessingRecord>();
+    private deferredQueuePublications = new Set<string>();
     readonly processing: ProcessingStore;
     readonly transcribing: ProcessingStore;
     private staged = new Map<string, StagedReplacement>();
@@ -74,8 +75,9 @@ export class LibraryCatalogue {
         private thumbnails?: string, private assertWritable?: () => Promise<void>,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue, private workerEnabled = async () => false) {
-        this.processing = new ProcessingStore(inspect);
-        this.transcribing = new ProcessingStore(inspect, undefined, 'transcript');
+        const reportFailure = (message: string, filename: string) => this.onDiagnostic?.('Processing', message, filename);
+        this.processing = new ProcessingStore(inspect, undefined, 'proxy', reportFailure);
+        this.transcribing = new ProcessingStore(inspect, undefined, 'transcript', reportFailure);
         if (proxies) {
             proxies.onProgressChanged = () => this.changed();
             proxies.onProcessed = (location, id, published, kind) => this.serialize(async () => {
@@ -83,7 +85,6 @@ export class LibraryCatalogue {
                 await this.processing.validate(location);
                 const record = await readProcessing(location, id, kind);
                 const records = kind === 'transcript' ? this.transcriptRecords : this.records;
-                if (record?.error) this.onDiagnostic?.('Processing', record.error, this.state.entries.find(entry => entry.metadata.id === id)?.metadata.originalFilename);
                 if (record) records.set(id, record);
                 else records.delete(id);
                 if (published) {
@@ -101,6 +102,32 @@ export class LibraryCatalogue {
         const data = JSON.parse(file.bytes.toString('utf8'));
         const cues = validateTranscript(data, id);
         return { identity: file.identity, outcome: cues.length ? 'speech' as const : 'empty' as const };
+    }
+
+    // A peer can clear or replace a derived result at any point during a scan.
+    private async observeProcessingResult(location: LibraryLocation, entry: CatalogueEntry, kind: ProcessingKind,
+        cached?: CatalogueEntry['transcript']) {
+        const id = entry.metadata.id;
+        if (kind === 'proxy') {
+            const identity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'proxy', 'mov')));
+            if (identity && !Number(identity.split(':')[2])) throw new Error('Library proxy is empty or unavailable.');
+            entry.proxy = !!identity;
+            return entry.proxy;
+        }
+        const path = join(location.path, libraryAssetName(id, 'transcript', 'json'));
+        let identity = await libraryFileIdentity(path);
+        for (let attempt = 0; identity; attempt++) {
+            try {
+                entry.transcript = cached?.identity === identity ? cached : await this.transcriptResult(location, id);
+                return true;
+            } catch (error) {
+                const current = await libraryFileIdentity(path);
+                if (current === identity || (current && attempt > 0)) throw error;
+                identity = current;
+            }
+        }
+        entry.transcript = undefined;
+        return false;
     }
 
     // A waiting Export can discover a remote publication before the next Library scan.
@@ -274,6 +301,7 @@ export class LibraryCatalogue {
                 const metadataIdentities = new Map<string, string>();
                 const records = new Map<string, ProcessingRecord>();
                 const transcriptRecords = new Map<string, ProcessingRecord>();
+                const deferred = new Set<string>();
                 const requirements = this.proxies?.status().missingRequirements ?? [];
                 const enabled = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused &&
                     !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
@@ -296,39 +324,49 @@ export class LibraryCatalogue {
                             const thumbIdentity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'thumb', 'jpg')));
                             const sameThumb = !!thumbIdentity && previous?.thumbnailIdentity === thumbIdentity;
                             entries.set(id, { metadata, source: sources.length === 1 && listing.regularAssets.has(sources[0]) ? sources[0] : null,
-                                thumbnail: listing.regularAssets.has(libraryAssetName(id, 'thumb', 'jpg')), proxy: listing.proxies.has(id), thumbnailRevision: sameThumb ? previous.thumbnailRevision : Date.now(),
+                                thumbnail: listing.regularAssets.has(libraryAssetName(id, 'thumb', 'jpg')), proxy: false, thumbnailRevision: sameThumb ? previous.thumbnailRevision : Date.now(),
                                 thumbnailIdentity: thumbIdentity ?? undefined, thumbnailDigest: sameThumb ? previous.thumbnailDigest : undefined });
                             const entry = entries.get(id)!;
-                            const proxyName = libraryAssetName(id, 'proxy', 'mov');
-                            if (names.includes(proxyName)) {
-                                const proxy = await libraryFileIdentity(join(location.path, proxyName));
-                                if (!proxy || !Number(proxy.split(':')[2])) throw new Error('Library proxy is empty or unavailable.');
-                            }
-                            const transcriptName = libraryAssetName(id, 'transcript', 'json');
-                            if (names.includes(transcriptName)) {
-                                const key = await libraryFileIdentity(join(location.path, transcriptName));
-                                entry.transcript = previous?.transcript && key === previous.transcript.identity && this.verified.get(id)?.path === location.path
-                                    ? previous.transcript : await this.transcriptResult(location, id);
-                            }
+                            const cachedTranscript = this.verified.get(id)?.path === location.path ? previous?.transcript : undefined;
                             for (const store of [this.processing, this.transcribing]) {
                                 const transcript = store.kind === 'transcript';
-                                if (transcript ? entry.transcript : entry.proxy) continue;
+                                if (await this.observeProcessingResult(location, entry, store.kind, cachedTranscript)) continue;
                                 let record = await readProcessing(location, id, store.kind);
-                                if (record?.error) this.onDiagnostic?.('Processing', record.error, metadata.originalFilename);
-                                const retry = record?.error && (!background || !transcript);
+                                const key = JSON.stringify([location.path, location.mount, location.identity, id, store.kind]);
+                                const wasDeferred = this.deferredQueuePublications.has(key);
+                                const retry = record?.error && (!background || !transcript || wasDeferred);
                                 if ((transcript ? canTranscribe : enabled) && entry.source && thumbIdentity &&
                                     (!record || retry || record.claim && record.claim.until <= Date.now())) {
                                     signal.throwIfAborted();
-                                    await store.change(location, id, 'queue', randomUUID());
+                                    let publicationError: AppError | undefined;
+                                    try {
+                                        if (!await store.change(location, id, 'queue', randomUUID())) {
+                                            await this.observeProcessingResult(location, entry, store.kind);
+                                            continue;
+                                        }
+                                    } catch (error) {
+                                        if (!(error instanceof AppError && error.code === 'QUEUE_PUBLICATION_UNCONFIRMED')) throw error;
+                                        if (await this.observeProcessingResult(location, entry, store.kind)) continue;
+                                        publicationError = error;
+                                    }
                                     record = await readProcessing(location, id, store.kind);
+                                    if (publicationError && (!record || record.error || (record.claim && record.claim.until <= Date.now()))) {
+                                        // Give the share one more scan to settle before flagging this job.
+                                        deferred.add(key);
+                                        if (wasDeferred) throw publicationError;
+                                        continue;
+                                    }
                                 }
                                 if (record) (transcript ? transcriptRecords : records).set(id, record);
                             }
                             verified.set(id, { path: location.path });
                         } catch (error) {
                             if (old.has(id)) entries.set(id, old.get(id)!);
-                            verified.set(id, { path: location.path, error: error instanceof Error ? error.message : String(error) });
-                            this.onDiagnostic?.('Library refresh', error instanceof Error ? error.message : String(error), entries.get(id)?.metadata.originalFilename ?? id);
+                            const message = error instanceof Error ? error.message : String(error);
+                            verified.set(id, { path: location.path, error: message });
+                            const prior = this.verified.get(id);
+                            if (prior?.path !== location.path || prior.error !== message)
+                                this.onDiagnostic?.('Library refresh', message, entries.get(id)?.metadata.originalFilename ?? id);
                             if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
                         }
                     }
@@ -356,6 +394,7 @@ export class LibraryCatalogue {
                 this.pulledIdentities = pulled;
                 if (renew || JSON.stringify(state.entries) !== JSON.stringify(this.state.entries)) await this.save(state);
                 this.staged = staged; this.stagedLibrary = location;
+                this.deferredQueuePublications = deferred;
                 this.metadataIdentities = metadataIdentities; this.records = records; this.transcriptRecords = transcriptRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
                 if (this.proxies) {
@@ -416,7 +455,10 @@ export class LibraryCatalogue {
         this.reprocessReview = { token, location, entries, generation, created: Date.now() };
         return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
-    async submitReprocess(token: string, ids: string[]) {
+    async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
+        onProgress?: (progress: ReprocessProgress) => void) {
+        if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
+            throw new Error('Choose which results to reprocess.');
         const review = this.reprocessReview;
         if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
             !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Reprocess Shots again.');
@@ -431,20 +473,25 @@ export class LibraryCatalogue {
                     review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
                     throw new Error('Shots changed or are in use. Review Reprocess Shots again.');
                 this.scanner.lockLibraryCommit(ids);
+                let checked = 0;
                 let cleared = 0;
+                const report = () => onProgress?.({ token, total: entries.length, checked, cleared });
                 try {
                     // Preflight every included shot before changing the first one.
                     for (const { id, source, reviewed } of entries) {
                         await this.validateLocation(review.location);
                         if (await reviewProcessingReset(review.location, id, source) !== reviewed)
                             throw new Error('Library files changed. Review Reprocess Shots again.');
+                        checked++;
+                        report();
                     }
                     for (const entry of entries) {
                         await this.validateLocation(review.location);
                         if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Reprocess Shots again.');
                         attempted = true;
-                        await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed);
+                        await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed, kinds);
                         cleared++;
+                        report();
                     }
                     return { cleared };
                 } catch (error) {

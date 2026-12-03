@@ -89,6 +89,8 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         assert.equal(await fs.readFile(join(library,id+'.proxy.mov'),'utf8'),'completed proxy');
         assert.equal(await fs.readFile(join(library,id+'.transcript.json'),'utf8'),result);
         assert.equal(await takeover.change(location,id,'claim',a),false);
+        assert.equal(await transcript.change(location,id,'queue',a),false, 'A stale scan sees the published transcript under the lock');
+        assert.equal(await readProcessing(location,id,'transcript'),undefined, 'The peer leaves the completed queue entry cleared');
         const smb = { ...location, mount: 'test:smbfs' };
         assert.deepEqual(await readProcessing(smb, id), await record(), 'SMB reader returns the complete shared record');
         const recordPath = join(library, id + '.processing.json');

@@ -5,6 +5,7 @@ import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './org
 import type { IPCResult } from './errors'
 import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteResult, OrphanDataReview, OrphanDataResult } from './library'
 import type { SyncReview } from './sync'
+import type { ProcessingKind, ReprocessProgress } from './library'
 
 export interface BackendHealth {
   status: 'ok'
@@ -86,7 +87,8 @@ export interface DesktopAPI {
   setReprocessEnabled: (enabled: boolean) => Promise<void>
   onReprocessRequested: (listener: () => void) => () => void
   reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>
-  startReprocess: (token: string, ids: string[]) => Promise<{ cleared: number }>
+  startReprocess: (token: string, ids: string[], kinds: ProcessingKind[]) => Promise<{ cleared: number }>
+  onReprocessProgress: (listener: (progress: ReprocessProgress) => void) => () => void
   onOrphanCleanupRequested: (listener: () => void) => () => void
   reviewOrphanedData: () => Promise<OrphanDataReview>
   deleteOrphanedData: (token: string, fileIds: number[]) => Promise<OrphanDataResult>

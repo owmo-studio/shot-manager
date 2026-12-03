@@ -58,16 +58,19 @@ function ShotCard({
     const quality = shot.organization?.rating ? qualityIndicators[shot.organization.rating] : null;
     const unavailable = !shot.available;
     const inactive = !unavailable && !shot.editable;
-    const cardStyle = unavailable
-        ? `${selected ? "ring-red-400" : "ring-red-500/30"} bg-red-500/8 group-hover/shot:bg-red-500/15 group-hover/shot:ring-red-400/60`
-        : inactive
-          ? `cursor-default ${selected ? "ring-zinc-300" : "ring-transparent"}`
-          : selected
-              ? "bg-blue-400/5 ring-blue-400/80 group-hover/shot:bg-blue-400/15 group-hover/shot:ring-blue-300"
-              : "ring-transparent group-hover/shot:bg-white/10 group-hover/shot:ring-white/25";
+    const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable';
+    const cardStyle = needsAttention
+        ? `bg-red-500/15 group-hover/shot:bg-red-500/20 ${selected ? "ring-2 ring-red-300" : "ring-red-400/65"}`
+        : unavailable
+            ? `${selected ? "ring-red-400" : "ring-red-500/30"} bg-red-500/8 group-hover/shot:bg-red-500/15 group-hover/shot:ring-red-400/60`
+            : inactive
+                ? `cursor-default ${selected ? "ring-zinc-300" : "ring-transparent"}`
+                : selected
+                    ? "bg-blue-400/5 ring-blue-400/80 group-hover/shot:bg-blue-400/15 group-hover/shot:ring-blue-300"
+                    : "ring-transparent group-hover/shot:bg-white/10 group-hover/shot:ring-white/25";
     const discovering = !shot.hasThumbnail && !shot.editable && !shot.ingestState && shot.thumbnailStatus !== "failed";
     const statusCardStyle =
-        unavailable
+        unavailable || needsAttention
             ? ""
             : shot.ingestState === "processing"
               ? "ingest-card-busy ingest-card-active"
@@ -172,6 +175,7 @@ function ShotCard({
                 title={[
                     shot.filePath ?? shot.relativePath,
                     activity,
+                    ...(needsAttention ? [readinessLabel] : []),
                     ...(unavailable
                         ? ["Source unavailable. Attributes and cached file information remain accessible."]
                         : inactive

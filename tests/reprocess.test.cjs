@@ -63,6 +63,28 @@ async function until(test, message) {
         const transcript = join(library, id + '.transcript.json');
         const originalTranscript = await fs.readFile(transcript);
         await catalogue.refresh();
+        // With Workers offline only the selected result and its queue record are removed.
+        const jobs = [join(library, id + '.processing.json'), join(library, id + '.transcribing.json')];
+        const results = [target, transcript];
+        const previousFailure = JSON.stringify({ version: 1, requests: {}, error: 'Previous failure' });
+        const previousResults = [await fs.readFile(target), originalTranscript];
+        for (const path of jobs) await fs.writeFile(path, previousFailure);
+        const invalid = await review();
+        await assert.rejects(catalogue.submitReprocess(invalid.token, [id], []), /choose/i);
+        for (const [index, kind] of ['proxy', 'transcript'].entries()) {
+            const kept = 1 - index;
+            const reviewed = await review();
+            const keptResult = await fs.stat(results[kept], { bigint: true });
+            assert.deepEqual(await catalogue.submitReprocess(reviewed.token, [id], [kind]), { cleared: 1 });
+            for (const path of [results[index], jobs[index]]) await assert.rejects(fs.stat(path), { code: 'ENOENT' });
+            assert.equal((await fs.stat(results[kept], { bigint: true })).mtimeNs, keptResult.mtimeNs);
+            assert.deepEqual(await fs.readFile(results[kept]), previousResults[kept]);
+            assert.equal(await fs.readFile(jobs[kept], 'utf8'), previousFailure);
+            await fs.writeFile(results[index], previousResults[index]);
+            await fs.writeFile(jobs[index], previousFailure);
+            await catalogue.refresh();
+        }
+        for (const path of jobs) await fs.unlink(path);
         const staleSource = await review();
         await fs.writeFile(source, 'different footage');
         await assert.rejects(confirm(staleSource.token), /changed/i);
@@ -79,7 +101,7 @@ async function until(test, message) {
         await fs.unlink(transcript); await fs.writeFile(transcript, originalTranscript);
         const remote = await review();
         await mod.exports.withSourceInUse(await inspect(), id, id + '.source.mp4', new AbortController().signal,
-            () => assert.rejects(confirm(remote.token), /busy/i));
+            () => assert.rejects(confirm(remote.token), error => error.code === 'SHOT_IN_USE' && error.outcome === 'failed'));
         const record = join(library, id + '.transcribing.json');
         await fs.writeFile(record, JSON.stringify({version:1, requests:{}, error:'Previous attempt failed'}));
         const claim = await review();
@@ -169,7 +191,9 @@ async function until(test, message) {
         const batch = await catalogue.previewReprocess(ids);
         assert.deepEqual(batch.clips.map(clip => clip.filename), ['Camera.mp4', 'Second.mp4']);
         await fs.writeFile(join(library, second.value + '.proxy.mov'), 'changed after review');
-        await assert.rejects(catalogue.submitReprocess(batch.token, ids), /changed/i);
+        const progress = [];
+        await assert.rejects(catalogue.submitReprocess(batch.token, ids, undefined, update => progress.push(update)), /changed/i);
+        assert.deepEqual(progress, [{token:batch.token, total:2, checked:1, cleared:0}]);
         assert.ok(await fs.stat(target));
         const subset = await catalogue.previewReprocess(ids);
         for (const invalid of [[], [id, id], [id, '0'.repeat(64)]]) {
@@ -231,6 +255,11 @@ async function until(test, message) {
         assert.deepEqual(await fs.readFile(target), recoveredBytes);
         assert.deepEqual(await fs.readdir(proxyDirectory), []);
         assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'filled');
+        const both = await catalogue.previewReprocess(ids);
+        progress.length = 0;
+        await catalogue.submitReprocess(both.token, ids, ['transcript'], update => progress.push(update));
+        assert.deepEqual(progress, [[1,0],[2,0],[2,1],[2,2]].map(([checked, cleared]) =>
+            ({token:both.token, total:2, checked, cleared})));
         console.log('PASS: reviewed subset, stale inputs, peer transfers and claims, offline reset, local edits and legacy staged proxy recovery.');
     } finally { await close(); await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

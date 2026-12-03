@@ -1,4 +1,5 @@
 import { readConfiguration } from '../desktop/configuration';
+import { processingKinds, type ProcessingKind, type ReprocessProgress } from '../shared/library';
 import { ApplicationMonitor } from './applicationStatus';
 import { assertCacheReady, cacheFiles, pruneManagedCache } from './cacheFiles';
 import { inspectLibrary } from './library';
@@ -21,7 +22,7 @@ import { validateOptionRemovals, validateOrganizationAction } from '../shared/or
 import type { OrganizationAction, TagVocabulary } from '../shared/organization'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
 
-export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string) => void) {
+export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string) => void, onReprocessProgress?: (progress: ReprocessProgress) => void) {
   const server = Fastify({ logger: true })
   let deferLibrary = process.env.SHOT_MANAGER_DEFER_LIBRARY === '1'
   const configuration = async (): Promise<AppConfiguration> => {
@@ -53,7 +54,6 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   const storageWait = async () => DEFAULT_STORAGE_WAIT_SECONDS
   const storageRetry = (info: { attempt: number; elapsedMs: number; error: string; code?: string }) => {
     server.log.warn({ ...info, operation: 'storage-check' }, 'Retrying temporary storage check')
-    onDiagnostic?.('Storage check', info.error)
   }
   const ingestion = new IngestQueue(workspace.scanner, async () => (await configuration()).libraryPath, inspectConfigured, rsyncFile, proxies, storageWait, storageRetry)
   const catalogue = new LibraryCatalogue(workspace.scanner, async () => (await configuration()).libraryPath, async () => {
@@ -119,9 +119,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     schema: { body: { type: 'object', required: ['token', 'shotIds'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', minLength: 1, maxLength: 64 } } } }
   }, request => catalogue.deleteClips(request.body.token, request.body.shotIds))
   server.post<{ Body: { shotIds: string[] } }>('/api/library/reprocess/review', { schema: clipIdsBody }, request => catalogue.previewReprocess(request.body.shotIds))
-  server.post<{ Body: { token: string; shotIds: string[] } }>('/api/library/reprocess', {
-    schema: { body: { type: 'object', required: ['token', 'shotIds'], additionalProperties: false, properties: { token: { type: 'string', maxLength: 64 }, shotIds: ids } } },
-  }, request => catalogue.submitReprocess(request.body.token, request.body.shotIds))
+  server.post<{ Body: { token: string; shotIds: string[]; kinds?: ProcessingKind[] } }>('/api/library/reprocess', {
+    schema: { body: { type: 'object', required: ['token', 'shotIds'], additionalProperties: false, properties: {
+      token: { type: 'string', maxLength: 64 }, shotIds: ids,
+      kinds: { type: 'array', minItems: 1, maxItems: processingKinds.length, uniqueItems: true, items: { enum: processingKinds } }
+    } } },
+  }, request => catalogue.submitReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress))
   server.get('/api/library/orphans/review', () => catalogue.previewOrphanedData())
   server.post<{ Body: { token: string; fileIds: number[] } }>('/api/library/orphans', {
     schema: { body: { type: 'object', required: ['token', 'fileIds'], additionalProperties: false, properties: {

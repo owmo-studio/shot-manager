@@ -2,6 +2,7 @@ import { secondaryButton, dangerButton, dangerSecondaryButton } from "./buttonSt
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useRef, useState } from 'react';
 import type { CacheSelection } from '../../shared/desktop';
+import { ConfirmationOption } from './ConfirmationOption';
 
 const cacheKinds = [
     { key: 'catalogue', label: 'Library catalogue', detail: 'The local view of Library metadata; pending edits are kept' },
@@ -61,13 +62,9 @@ export function ClearCacheButton({ disabled, onBusyChange, onReset }: {
             className="m-auto max-h-[calc(100vh-48px)] w-[480px] max-w-[calc(100vw-48px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1b2029] p-6 text-zinc-200 shadow-2xl backdrop:bg-black/60">
             <h2 id="clear-cache-title" className="text-lg font-medium">Clear Cache?</h2>
             <div className="mt-4 space-y-3">
-                {cacheKinds.map(kind => <label key={kind.key} className="flex cursor-pointer items-start gap-3 rounded-lg border border-white/10 p-3 text-sm hover:bg-white/5">
-                    <input type="checkbox" checked={selected[kind.key]} disabled={busy} onChange={event => {
-                        const checked = event.currentTarget.checked;
-                        setSelected(current => ({ ...current, [kind.key]: checked }));
-                    }} aria-label={`Delete ${kind.label.toLowerCase()}`} className="mt-0.5 accent-blue-500" />
-                    <span><span className="block text-zinc-200">{kind.label}</span><span className="block text-xs text-zinc-500">{kind.detail}</span></span>
-                </label>)}
+                {cacheKinds.map(kind => <ConfirmationOption key={kind.key} label={kind.label} detail={kind.detail}
+                    action={`Delete ${kind.label.toLowerCase()}`} checked={selected[kind.key]} disabled={busy}
+                    onChange={checked => setSelected(current => ({ ...current, [kind.key]: checked }))} />)}
             </div>
             {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
             <div className="mt-6 flex justify-end gap-3">

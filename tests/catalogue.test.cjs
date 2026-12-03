@@ -12,7 +12,7 @@ async function until(test, label) {
     let scanner, queue, catalogue;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts','server/cacheFiles.ts','server/transcript.ts']
+        await fs.writeFile(entry, ['server/catalogue.ts','server/scanner.ts','server/ingestion.ts','server/library.ts','shared/shots.ts','server/cacheFiles.ts','server/transcript.ts','shared/errors.ts']
             .map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile:false,logLevel:'silent',build:{ssr:true,write:false,
             rollupOptions:{input:entry,output:{format:'cjs'}}}});
@@ -43,6 +43,37 @@ async function until(test, label) {
         assert.equal(view.error,undefined); assert.equal(view.shots.length,2);
         assert.ok(view.shots.every(shot=>!shot.ingestState&&shot.editable),'Library cards have neutral base state');
         assert.ok(view.shots.every(shot=>shot.mediaReadiness.state==='filled'),'Complete verified Library assets are committed despite neutral cards');
+        // A second Mac clears a listed transcript between stat and open. Its queue
+        // publication can also lag behind the directory view on the first Mac.
+        const errors = [];
+        const worker = { status: () => ({}), replacementInventory: async () => new Map(), setLibraryJobs() {} };
+        const peer = new LibraryCatalogue(scanner, async()=>library, inspect, queue, undefined, undefined,
+            undefined, undefined, undefined, worker, async()=>true);
+        peer.onDiagnostic = (_, message) => errors.push(message);
+        const path = join(library, id+'.transcript.json');
+        const saved = await fs.readFile(path);
+        const read = peer.transcriptResult.bind(peer);
+        peer.transcriptResult = async (location, shotId) => {
+            if (shotId === id) await fs.unlink(path);
+            return read(location, shotId);
+        };
+        const delayed = new loaded.exports.AppError('Queue record unavailable', 'QUEUE_PUBLICATION_UNCONFIRMED');
+        peer.transcribing.change = async () => { throw delayed; };
+        const state = async () => (await peer.refresh(true)).shots.find(s => s.id === id).mediaReadiness.state;
+        assert.equal(await state(), 'empty');
+        assert.deepEqual(errors, []);
+        peer.transcriptResult = read;
+        assert.equal(await state(), 'unavailable');
+        assert.equal(await state(), 'unavailable');
+        assert.deepEqual(errors, [delayed.message], 'A continuing queue failure is reported once');
+        peer.transcribing.change = async () => { await fs.writeFile(path, saved); throw delayed; };
+        assert.equal(await state(), 'filled', 'A peer publication wins even when the queue write fails');
+        assert.deepEqual(errors, [delayed.message]);
+        await fs.writeFile(path, '{}');
+        assert.equal(await state(), 'unavailable', 'A corrupt published transcript needs immediate attention');
+        assert.match(errors.at(-1), /Invalid or incompatible Library transcript/);
+        await fs.writeFile(path, saved);
+        await peer.close();
         assert.equal(scanner.snapshot().shots.length,0,'Cataloguing never discovers media into Import or queues proxies');
         assert.equal(view.shots[0].organization.notes,'Remote note');
         assert.equal(view.shots[0].libraryBaseline.notes,'Remote note','Library cards expose the published attribute baseline');

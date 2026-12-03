@@ -19,6 +19,14 @@ const { resolve } = require('node:path');
     await assert.rejects(request({method:'PATCH'}, async () => { writes++; throw new Error('Connection lost'); }),
         error => error.code === 'MUTATION_OUTCOME_UNKNOWN' && error.outcome === 'unknown');
     assert.equal(writes, 1);
+    const reviewPath = '/api/library/reprocess/review';
+    await assert.rejects(requestBackend('http://127.0.0.1:1234', 'dummy-token', reviewPath, {method:'POST'},
+        async () => new Response('{"message":"Review unavailable"}', {status:500})),
+        error => error.outcome === 'failed' && error.message === 'Review unavailable');
+    let reviews = 0;
+    await assert.rejects(requestBackend('http://127.0.0.1:1234', 'dummy-token', reviewPath, {method:'POST'},
+        async () => { reviews++; throw new Error('Connection lost'); }), error => error.outcome === 'failed');
+    assert.equal(reviews, 1);
     let attempts = 0;
     assert.deepEqual(await request({}, async () => {
         if (++attempts === 1) throw new TypeError('fetch failed');

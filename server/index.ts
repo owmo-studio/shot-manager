@@ -9,7 +9,8 @@ const server = createServer(token, (change) => {
   process.parentPort?.postMessage({ type: 'ingestion:changed', status })
 }, change => {
   process.parentPort?.postMessage({ type: 'library:changed', change })
-}, (operation, message, shot) => process.parentPort?.postMessage({ type: 'diagnostic', operation, message, shot }))
+}, (operation, message, shot) => process.parentPort?.postMessage({ type: 'diagnostic', operation, message, shot }),
+change => process.parentPort?.postMessage({ type: 'library:reprocess-progress', change }))
 let stopping = false
 
 async function shutdown() {

@@ -47,8 +47,24 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
                 assert.deepEqual(validateTranscript({...legacy, recognition:untimed, outcome}, fingerprint), []);
         }
         assert.throws(() => validateTranscript({...legacy, recognition:{transcription:[]}}, fingerprint));
-        assert.deepEqual(alignedCues({transcription:[blank,...recognition.transcription]},30000).map(c=>c.text),
-            ['[BLANK_AUDIO]','Hey there!']);
+        assert.deepEqual(alignedCues({transcription:[blank,...recognition.transcription]},30000), cues);
+        const doors = ['opens', 'closes', 'closes'].map((action, i) => ({
+            text: ' [Door ' + action + ']',
+            tokens: [' [', 'D', 'oor', ' ' + action, ']'].map(text => token(text, i === 0 ? 626 : 798))
+        }));
+        const annotations = { transcription: [...doors, { text: '[footsteps] [applause]', tokens: [] }] };
+        assert.deepEqual(alignedCues(annotations, 21522), []);
+        for (const outcome of ['speech', 'empty']) {
+            assert.deepEqual(validateTranscript({ ...legacy, recognition: annotations, outcome }, fingerprint), []);
+        }
+        const mixed = { text: '[laughs] I remember that', tokens: [
+            token(' [laughs]', 798), token(' I', 800), token(' remember', 825), token(' that', 844)
+        ] };
+        assert.deepEqual(alignedCues({ transcription: [doors[0], mixed, doors[2]] }, 21522),
+            [{ text: mixed.text, start: 7980, end: 8840 }]);
+        const paused = { text: '[laughs] Hello', tokens: [token(' [laughs]', 10), token(' Hello', 200)] };
+        assert.deepEqual(alignedCues({ transcription: [paused] }, 3000), [{ text: 'Hello', start: 2000, end: 2400 }]);
+        assert.throws(() => alignedCues({ transcription: [{ ...mixed, tokens: [] }] }, 21522), /reproduce the recognized words/);
         assert.throws(() => validateTranscript({...marker, recipe: 'wrong'}, fingerprint));
         assert.throws(() => alignedCues({transcription:[{text:'speech', tokens:[]}]},8000));
 

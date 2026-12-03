@@ -8,18 +8,21 @@ export function isConnectionFailure(error: unknown) {
 export async function requestBackend<T = unknown>(baseURL: string | null, token: string, path: string,
     options: RequestInit = {}, fetcher: typeof fetch = fetch, readTimeoutMs = 15000): Promise<T> {
     if (!baseURL) throw new AppError('Backend is not ready.', 'BACKEND_UNAVAILABLE');
-    const mutation = !['GET', 'HEAD'].includes((options.method ?? 'GET').toUpperCase());
+    const read = ['GET', 'HEAD'].includes((options.method ?? 'GET').toUpperCase());
+    // A Reprocess review issues a token, but can never clear any files. Keep the
+    // single request and allow large reviews to finish without a read deadline.
+    const mutation = !read && path !== '/api/library/reprocess/review';
     const headers = new Headers(options.headers);
     headers.set('Authorization', `Bearer ${token}`);
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');
-    const deadline = mutation ? undefined : AbortSignal.timeout(readTimeoutMs);
+    const deadline = read ? AbortSignal.timeout(readTimeoutMs) : undefined;
     const signal = deadline && options.signal ? AbortSignal.any([options.signal, deadline]) : deadline ?? options.signal;
     const send = () => fetcher(`${baseURL}${path}`, { ...options, headers, signal, redirect: 'error' });
     let response: Response;
     try {
         response = await send().catch(error => {
             // A stale loopback connection can fail before a response arrives. Both reads share one deadline.
-            if (mutation || signal?.aborted) throw error;
+            if (!read || signal?.aborted) throw error;
             return send();
         });
     } catch {

@@ -9,6 +9,8 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import script from './processingRecord.pl?raw';
 import type { VideoShot } from '../shared/shots';
+import type { ProcessingKind } from '../shared/library';
+import { AppError } from '../shared/errors';
 import type { LibraryLocation } from './library';
 import { encodeProxy, minimumFreeBytes } from './proxies';
 
@@ -16,7 +18,6 @@ const execute = promisify(execFile);
 export const leaseMs = 90_000;
 type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish';
 export interface ProcessingRecord { version: 1; requests: Record<string, number>; claim?: { token: string; until: number; percent?: number }; error?: string }
-export type ProcessingKind = 'proxy' | 'transcript';
 const prefix = (id: string, kind: ProcessingKind) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');
     return id + (kind === 'proxy' ? '.processing' : '.transcribing');
@@ -47,7 +48,10 @@ function recordArgs(location: LibraryLocation, id: string, kind: ProcessingKind,
 async function recordCommand(location: LibraryLocation, id: string, kind: ProcessingKind, operation: Operation | 'read' | 'review-reset' | 'reset',
     token: string, duration: number, details: string[] = []) {
     const result = await execute('/usr/bin/perl', recordArgs(location, id, kind, operation, token, duration, details), { timeout: 10000, maxBuffer: 65537 }).catch(error => {
-        throw new Error(String(error.stderr || 'Could not access the Library processing record.').trim());
+        const message = String(error.stderr || 'Could not access the Library processing record.').trim();
+        if (error.code === 75) throw new AppError(message, 'SHOT_IN_USE', 'failed', 409);
+        if (error.code === 76) throw new AppError(message, 'QUEUE_PUBLICATION_UNCONFIRMED');
+        throw new Error(message);
     });
     return result.stdout;
 }
@@ -90,8 +94,8 @@ export function reviewProcessingReset(location: LibraryLocation, id: string, sou
     return recordCommand(location, id, 'proxy', 'review-reset', randomUUID(), 0, ['', source]);
 }
 
-export function clearProcessingResults(location: LibraryLocation, id: string, source: string, reviewed: string) {
-    return recordCommand(location, id, 'proxy', 'reset', randomUUID(), 0, [reviewed, source]);
+export function clearProcessingResults(location: LibraryLocation, id: string, source: string, reviewed: string, kinds: readonly ProcessingKind[]) {
+    return recordCommand(location, id, 'proxy', 'reset', randomUUID(), 0, [reviewed, source, ...kinds]);
 }
 
 export async function readProcessing(location: LibraryLocation, id: string, kind: ProcessingKind = 'proxy'): Promise<ProcessingRecord | undefined> {
@@ -114,7 +118,8 @@ export async function readProcessing(location: LibraryLocation, id: string, kind
 }
 
 export class ProcessingStore {
-    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: ProcessingKind = 'proxy') {}
+    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: ProcessingKind = 'proxy',
+        private reportFailure?: (message: string, filename: string) => void) {}
     async validate(location: LibraryLocation) {
         const actual = await this.inspect();
         if (actual.path !== location.path || actual.mount !== location.mount || actual.identity !== location.identity)
@@ -180,8 +185,12 @@ export class ProcessingStore {
             return await this.change(location, shot.id, 'publish', token, '', basename(source),
                 sourceIdentity.split(':').slice(0, 3).join(':'), part.split(':').slice(0, 3).join(':'));
         } catch (error) {
-            await this.change(location, shot.id, signal.aborted ? 'release' : 'fail', token,
-                String(error instanceof Error ? error.message : error).slice(0, 2000));
+            const message = String(error instanceof Error ? error.message : error).slice(0, 2000);
+            if (signal.aborted) await this.change(location, shot.id, 'release', token);
+            else if (await this.change(location, shot.id, 'fail', token, message)) {
+                // Report a failure of this attempt only after the Library accepts it for our claim.
+                this.reportFailure?.(message, shot.filename);
+            }
             return false;
         } finally {
             clearInterval(heartbeat);

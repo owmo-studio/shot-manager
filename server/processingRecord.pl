@@ -8,7 +8,7 @@ use Cwd qw(realpath);
 use Time::HiRes qw(time sleep clock_gettime CLOCK_MONOTONIC);
 use Errno qw(ENOENT EACCES EAGAIN EBUSY EWOULDBLOCK);
 
-my ($storage, $root, $identity, $id, $kind, $operation, $token, $lease, $detail, $source, $source_id, $part_id) = @ARGV;
+my ($storage, $root, $identity, $id, $kind, $operation, $token, $lease, $detail, $source, @file_args) = @ARGV;
 die "Invalid processing job" unless $id =~ /^[a-f0-9]{64}$/ && $token =~ /^[a-f0-9-]{36}$/;
 chdir($root) && realpath('.') eq $root or die "Library moved";
 my @root = stat('.');
@@ -64,9 +64,13 @@ if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
     my $original;
     while (!sysopen($original, $source, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | $mode)) {
-        die "Library source is busy or unavailable. Review the shot again.\n"
-            unless $operation eq 'use-source' && ($! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK || $! == EACCES)
-                && clock_gettime(CLOCK_MONOTONIC) < $deadline;
+        my $contended = $! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK;
+        die "Cannot open Library source: $!\n" unless $contended || $! == EACCES;
+        if (clock_gettime(CLOCK_MONOTONIC) >= $deadline) {
+            die "Access to the Library source was denied. Check the file permissions.\n" unless $contended;
+            print STDERR "Library source is busy. Close any other preview of this shot or wait for an active transfer to finish, then review again.\n";
+            exit 75;
+        }
         sleep(0.05);
     }
     my @held = stat($original);
@@ -109,7 +113,15 @@ if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 
     my $snapshot = encode_json(\@snapshot);
     if ($operation eq 'review-reset') { print $snapshot; exit; }
     die "Library files changed. Review Reprocess Shots again.\n" unless $snapshot eq $detail;
+    my %clear;
+    die "Choose results to reprocess" unless @file_args;
+    for my $selected (@file_args) {
+        die "Invalid processing selection" unless $selected eq 'proxy' || $selected eq 'transcript';
+        my @files = $selected eq 'proxy' ? @results[0,2] : @results[1,3];
+        @clear{@files} = (1, 1);
+    }
     for my $i (0..$#results) {
+        next unless $clear{$results[$i]};
         my $expected = $snapshot[$i + 2];
         next unless defined $expected;
         die "Library file changed. Review again." unless (reviewed_identity($results[$i]) // '') eq $expected;
@@ -138,7 +150,11 @@ for my $request (keys %{$record->{requests}}) {
 if ($operation eq 'request') { $record->{requests}{$token} = $now + $lease; }
 elsif ($operation eq 'withdraw') { $changed = exists $record->{requests}{$token}; delete $record->{requests}{$token}; }
 elsif ($operation eq 'queue') {
-    if ($live) { $changed = 0; }
+    # The scan can predate another Worker's publication or queue entry.
+    my @result = lstat($output);
+    die "Inspect Library result: $!" unless @result || $! == ENOENT;
+    if (@result) { $ok = $changed = 0; }
+    elsif ($live || (defined $bytes && !$claim && !$record->{error})) { $changed = 0; }
     else { delete $record->{error}; delete $record->{claim}; }
 }
 elsif ($operation eq 'claim') {
@@ -151,6 +167,7 @@ elsif ($operation eq 'renew') {
     $claim->{percent} = 0 + $detail if defined($detail) && $detail =~ /^(?:[0-9]{1,2}|100)$/;
 }
 elsif ($operation eq 'publish') {
+    my ($source_id, $part_id) = @file_args;
     die "Invalid Library source" unless $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
     my $part = "$prefix.$token.partial";
     for my $file ([$source, $source_id], [$part, $part_id]) {
@@ -174,6 +191,12 @@ if ($operation eq 'publish' && $ok) {
     sysopen(my $out, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or die "Stage processing record: $!";
     print {$out} encode_json($record) or die "Write processing record: $!";
     close($out) or die "Close processing record: $!";
-    rename($tmp, $path) or die "Publish processing record: $!";
+    unless (rename($tmp, $path)) {
+        if ($operation eq 'queue' && $storage eq 'smb' && ($! == ENOENT || $! == EBUSY)) {
+            print STDERR "Could not publish the $kind queue record on the Library share: $!\n";
+            exit 76;
+        }
+        die "Publish processing record: $!";
+    }
 }
 print $ok;
