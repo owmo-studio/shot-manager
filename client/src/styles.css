@@ -115,13 +115,14 @@ body {
 
 @media (prefers-reduced-motion: no-preference) {
   .analysis-progress::after {
-    animation: analysis-sweep 1.4s ease-in-out infinite alternate;
+    width: 100%;
+    animation: analysis-sweep 2.8s linear infinite;
   }
 }
 
 @keyframes analysis-sweep {
-  from { transform: translateX(0); }
-  to { transform: translateX(150%); }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
 .ingest-card-needs-sync {

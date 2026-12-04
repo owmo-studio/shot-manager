@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0-rc.4 - 2026-12-04
+
+- The Transcript Analysis bars fill from left to right, then clear from left to right on each cycle.
+
 ## 1.6.0-rc.3 - 2026-12-04
 
 - Transcript Analysis shows a moving yellow bar in the local Processing Queue and a moving white bar along the bottom of the shot thumbnail.
