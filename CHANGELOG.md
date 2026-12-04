@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0-rc.2 - 2026-12-04
+
+- A four-point sparkle now marks pending and completed analysis on Library thumbnails.
+
 ## 1.6.0-rc.1 - 2026-12-04
 
 - Workers can use local Ollama to add searchable tags to new and existing speech transcripts. The brain icon on each Library shot shows analysis progress and lets you retry a failed analysis. Export is available as soon as the media is ready. [Worker setup](README.md#install)

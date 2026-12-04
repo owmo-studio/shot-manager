@@ -64,10 +64,9 @@ function AnalysisIndicator({ state, id }: { state: AnalysisState; id: string }) 
         className={position + ' pointer-events-none drop-shadow-sm ' + (state === 'pending' ? 'text-white/40' : 'text-white')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={'size-4 ' + (state === 'processing' ? 'motion-safe:animate-spin' : '')} aria-hidden="true">
-            {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" /> : <>
-                <path d="M12 5a3 3 0 0 0-5.8-1A4 4 0 0 0 3.5 10a4 4 0 0 0 0 7 4 4 0 0 0 8.5 2zM12 5a3 3 0 0 1 5.8-1 4 4 0 0 1 2.7 6 4 4 0 0 1 0 7 4 4 0 0 1-8.5 2z" />
-                <path d="M7 8c0 2-1 3-3 3m5 3c-2 0-3 1-3 3m11-9c0 2 1 3 3 3m-5 3c2 0 3 1 3 3" />
-            </>}
+            {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" />
+                : <path fill="currentColor" stroke="none"
+                    d="M12 1C14 8.5 15.5 10 23 12C15.5 14 14 15.5 12 23C10 15.5 8.5 14 1 12C8.5 10 10 8.5 12 1Z" />}
         </svg>
     </span>;
 }
