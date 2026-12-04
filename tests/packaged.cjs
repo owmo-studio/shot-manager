@@ -159,6 +159,14 @@ if (!process.versions.electron) {
             const installLink = "Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Read the installation requirements')";
             await until(() => js(`!!(${installLink}) && document.body.innerText.includes('ggml-small.en.bin')`), 'Missing model was not identified');
             await until(() => js(`window.desktop.getDiagnostics().then(entries => entries.some(entry =>
+                entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') &&
+                entry.message.includes('python3 scripts/setup-resources.py small.en --installed')))`),
+                'Worker setup logs the missing Whisper model and its install command alongside the queue warning');
+            await js('window.desktop.saveConfigurationLocations({workerMode:true})');
+            assert.deepEqual(await js(`window.desktop.getDiagnostics().then(entries =>
+                entries.filter(entry => entry.operation === 'Worker setup').map(entry => entry.count))`), [1],
+                'Rechecking the same missing requirements records a single setup warning');
+            await until(() => js(`window.desktop.getDiagnostics().then(entries => entries.some(entry =>
                 entry.operation === 'Transcript Analysis' && entry.message.includes('qwen3:4b-instruct --installed')))`),
                 'Worker reports missing analysis setup in Session diagnostics even before a speech transcript exists');
             await js(`(${installLink}).click()`);

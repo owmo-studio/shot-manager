@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1-rc.3 - 2026-12-04
+
+- Session diagnostics gives install commands for missing FFmpeg, FFprobe, whisper-cli, and the English Whisper model when Worker Mode starts. The Processing Queue also lists the missing requirements.
+
 ## 1.6.1-rc.2 - 2026-12-04
 
 - The Insights star appears only when analysis finds tags. Queued shots, empty results, and older unconfirmed results have no icon. A spinner shows active work, and the red **!** on a failed shot retries analysis.

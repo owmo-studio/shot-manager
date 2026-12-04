@@ -8,7 +8,7 @@ import type { VideoShot } from '../shared/shots';
 import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
-import { transcribe, workerRequirements } from './transcript';
+import { transcribe, workerRequirements, workerSetupWarning } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
 import type { WorkerTask } from '../shared/library';
@@ -95,6 +95,7 @@ interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: Pro
 
 export class ProxyQueue {
     onChange?: () => void;
+    onRequirementsWarning?: (message: string) => void;
     onProgressChanged?: () => void;
     onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
     readonly analyzer = new TranscriptAnalyzer();
@@ -117,7 +118,10 @@ export class ProxyQueue {
         if (enabled) {
             const [requirements] = await Promise.all([workerRequirements(), this.analyzer.available({ startServer: false })]);
             if (!this.workerEnabled) return;
-            this.missingRequirements = requirements.missing;
+            const { missing, model } = requirements;
+            if (missing.length && missing.join(',') !== this.missingRequirements.join(','))
+                this.onRequirementsWarning?.(workerSetupWarning(missing, model));
+            this.missingRequirements = missing;
             this.schedule();
         } else {
             this.missingRequirements = [];

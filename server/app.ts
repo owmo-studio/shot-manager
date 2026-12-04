@@ -37,10 +37,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     ? () => assertCacheReady(process.env.SHOT_MANAGER_CACHE_PARENT!, cacheRoot, process.env.SHOT_MANAGER_CACHE_MOUNT!) : undefined
   const workspace = new WorkspaceManager(thumbnailCacheDirectory, fingerprintDirectory, organizationFile, assertWritable)
   const proxies = new ProxyQueue(workspace.scanner, configuration)
-  proxies.analyzer.onWarning = message => {
-    server.log.warn({ operation: 'Transcript Analysis' }, message)
-    onDiagnostic?.('Transcript Analysis', message)
+  function reportSetupWarning(operation: string, message: string) {
+    server.log.warn({ operation }, message)
+    onDiagnostic?.(operation, message)
   }
+  proxies.onRequirementsWarning = message => reportSetupWarning('Worker setup', message)
+  proxies.analyzer.onWarning = message => reportSetupWarning('Transcript Analysis', message)
   const application = new ApplicationMonitor(configuration, () => {
     const available = new Map(workspace.scanner.snapshot().shots.map(shot => [shot.id, shot.available]))
     return workspace.scanner.directoryAvailability().map(directory => ({
