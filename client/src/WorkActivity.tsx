@@ -49,6 +49,7 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
             {queues.map(({ queue, kind, label, progressLabel, count, current, paused, working, color }) => {
                 const stop = !paused && (working || count > 0);
                 const spinning = stop && working;
+                const analyzing = queue === 'proxy' && spinning && current?.kind === 'analysis';
                 const action = stop ? `Stop ${label}` : paused ? `Resume ${label}` : `Refresh ${label}`;
                 const percent = Math.max(0, Math.min(100, current?.percent ?? 0));
                 return <div key={queue} data-work-kind={kind} data-active={count > 0} data-paused={!!paused} className="flex min-w-0 items-center gap-2">
@@ -78,10 +79,10 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                             <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{label}</span>
                             <span className={`font-medium ${count > 0 ? 'text-white' : 'text-zinc-600'}`}>{count}</span>
                         </div>
-                        <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
-                            aria-valuetext={paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
-                            className="h-1.5 overflow-hidden rounded-full bg-white/8">
-                            <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />
+                        <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={analyzing ? undefined : percent}
+                            aria-valuetext={analyzing ? 'Analyzing transcript' : paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
+                            className={'h-1.5 overflow-hidden rounded-full bg-white/8' + (analyzing ? ' analysis-progress text-yellow-400' : '')}>
+                            {!analyzing && <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />}
                         </div>
                     </div>
                 </div>;

@@ -114,6 +114,7 @@ function ShotCard({
     const proxyLibrary = shot.proxyState === "ready" && shot.proxyLocation === "library";
     const proxyEncoding = shot.proxyState === "encoding";
     const transcribing = shot.transcriptState === 'processing';
+    const analysisRunning = mode === 'library' && shot.analysisTasks?.transcript === 'processing';
     const processing = proxyEncoding || transcribing;
     const readiness = shot.mediaReadiness ?? { state: 'none' as const };
     const exporting = shot.workKind === 'sync' && shot.ingestState === 'processing';
@@ -271,7 +272,7 @@ function ShotCard({
                             const label = field === 'group' ? 'Group' : 'Camera';
                             return value ? <span key={field} data-shot-tag={field}
                                 title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute bottom-2 z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
+                                className={`absolute ${analysisRunning && primary ? 'bottom-3.5' : 'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
                                 {value}
                             </span> : null;
                     })}
@@ -289,6 +290,9 @@ function ShotCard({
                             className="shot-work-progress absolute bottom-0 left-0 z-20 block h-[6px] w-full"
                         />
                     ))}
+                    {analysisRunning && <span role="progressbar" aria-label="Analyzing transcript" title="Analyzing transcript"
+                        data-shot-progress data-work-type="analysis"
+                        className={`analysis-progress pointer-events-none absolute inset-x-0 ${primary ? 'bottom-[6px]' : 'bottom-0'} z-20 h-[6px] overflow-hidden bg-black/70 text-white`} />}
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">
                     <span

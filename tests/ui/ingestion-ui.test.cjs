@@ -410,6 +410,13 @@ if (!process.versions.electron) {
             fs.writeFileSync(analysisPath, JSON.stringify({version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000}}));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('processing')), 'A remote claim spins the analysis indicator');
+            const cardAnalysisBar = `document.querySelector('#shot-${publishedId} [data-work-type="analysis"]')`;
+            assert.equal(await js(`(() => {
+                const bar = ${cardAnalysisBar};
+                return bar?.getAttribute('role') === 'progressbar' && !bar.hasAttribute('aria-valuenow') &&
+                    bar.getBoundingClientRect().height === 6 && getComputedStyle(bar, '::after').backgroundColor === 'rgb(255, 255, 255)' &&
+                    getComputedStyle(bar, '::after').animationName === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'analysis-sweep');
+            })()`), true, 'A running analysis shows a white indeterminate bar on its shot');
             assert.equal(await js(`!!document.querySelector('[data-media-readiness="filled"]') && !document.querySelector('[data-shot-working="true"]')`), true);
             const metadataPath = join(root, 'library', publishedId + '.metadata.json');
             const originalMetadata = fs.readFileSync(metadataPath);
@@ -426,6 +433,7 @@ if (!process.versions.electron) {
             fs.writeFileSync(transcriptPath, emptyRecord);
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('complete')), 'Completed no-speech fixture restored');
+            assert.equal(await js(`!!${cardAnalysisBar}`), false, 'Completing analysis removes the shot bar');
             assert.equal(await js(`document.querySelector('[aria-label^="Filter shots by device:"]').getAttribute('aria-pressed')`),'false','Library starts with its own filters');
             await js(`document.querySelector('[aria-label^="Filter shots by device:"]').click()`);
             await js(`document.getElementById('shot-${publishedId}').click()`);
@@ -919,7 +927,12 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'61','Proxy bar shows the active encode');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit bar shows the active clip');
             const commitOnlyStatus = statusOverride;
-            statusOverride = { ...statusOverride, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...statusOverride.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
+            statusOverride = { ...statusOverride, revision: statusOverride.revision + 1,
+                work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', percent: 0 } } };
+            backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
+            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"].analysis-progress[aria-valuetext="Analyzing transcript"]:not([aria-valuenow])')`),
+                'Local analysis activates the indeterminate queue bar');
+            statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...statusOverride.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 2 exports' && document.querySelector('[aria-label="Export progress"]')?.getAttribute('aria-valuenow')==='73'`),'Export progress coexists with proxy/Commit counts');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit and Export report separate simultaneous percentages');

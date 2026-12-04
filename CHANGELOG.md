@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0-rc.3 - 2026-12-04
+
+- Transcript Analysis shows a moving yellow bar in the local Processing Queue and a moving white bar along the bottom of the shot thumbnail.
+
 ## 1.6.0-rc.2 - 2026-12-04
 
 - A four-point sparkle now marks pending and completed analysis on Library thumbnails.
