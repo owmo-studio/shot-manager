@@ -1,16 +1,9 @@
 # Changelog
 
-## 1.6.1-rc.3 - 2026-12-04
+## 1.6.1 - 2026-12-04
 
-- Session diagnostics gives install commands for missing FFmpeg, FFprobe, whisper-cli, and the English Whisper model when Worker Mode starts. The Processing Queue also lists the missing requirements.
-
-## 1.6.1-rc.2 - 2026-12-04
-
-- The Insights star appears only when analysis finds tags. Queued shots, empty results, and older unconfirmed results have no icon. A spinner shows active work, and the red **!** on a failed shot retries analysis.
-
-## 1.6.1-rc.1 - 2026-12-04
-
-- Enabling Worker Mode or launching with it enabled reports missing Ollama tools and model setup instructions in Session diagnostics, even when the Library has no transcripts waiting for analysis.
+- The Insights star now appears when transcript analysis confirms tags. Queued shots, empty results, and older unconfirmed results leave the thumbnail clear. A spinner shows analysis in progress. Click the red **!** on a failed shot to retry.
+- When Worker Mode starts, **Session diagnostics** shows install commands for missing FFmpeg, FFprobe, whisper-cli, the English Whisper model, Ollama, and its tagging model. The Processing Queue continues to list missing media and transcription requirements.
 
 ## 1.6.0 - 2026-12-04
 
