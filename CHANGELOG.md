@@ -1,22 +1,11 @@
 # Changelog
 
-## 1.6.0-rc.4 - 2026-12-04
+## 1.6.0 - 2026-12-04
 
-- The Transcript Analysis bars fill from left to right, then clear from left to right on each cycle.
-
-## 1.6.0-rc.3 - 2026-12-04
-
-- Transcript Analysis shows a moving yellow bar in the local Processing Queue and a moving white bar along the bottom of the shot thumbnail.
-
-## 1.6.0-rc.2 - 2026-12-04
-
-- A four-point sparkle now marks pending and completed analysis on Library thumbnails.
-
-## 1.6.0-rc.1 - 2026-12-04
-
-- Workers can use local Ollama to add searchable tags to new and existing speech transcripts. The brain icon on each Library shot shows analysis progress and lets you retry a failed analysis. Export is available as soon as the media is ready. [Worker setup](README.md#install)
-- Library text search matches singular and plural terms that differ by a trailing `s`.
-- The inspector shows three lines of Notes and two rows of Tags. The default window height leaves room for Clear and Revert below the tags.
+- Workers use local Ollama to suggest up to eight entries from each new or existing speech transcript. Shot Manager splits compound entries into searchable tags and saves new tags alongside your own. You can edit or remove them at any time. [Worker setup](README.md#install)
+- A four-point sparkle shows analysis readiness on each Library thumbnail. During analysis, a white bar moves across the shot and a yellow bar moves in the local Worker’s Processing Queue. Click a red **!** to retry. Export is available as soon as the media is ready.
+- Library search matches singular and plural terms that differ by a trailing `s`.
+- The inspector shows three lines of Notes and two rows of Tags. The taller default window leaves room for Clear and Revert.
 
 ## 1.5.1 - 2026-12-02
 

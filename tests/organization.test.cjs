@@ -357,7 +357,8 @@ const { tmpdir } = require('node:os');
             assert.equal((await serverInstance.inject({ method: 'POST', url: '/api/workspace/discover', headers, payload: { path } })).statusCode, 200);
             for (let i = 0; i < 250; i++) {
                 const collection = (await serverInstance.inject({ method: 'GET', url: '/api/shots', headers })).json();
-                if (collection.shots.length && collection.scans.every(scan => scan.state === 'complete')) return collection.shots[0];
+                // Thumbnail preparation can finish after discovery. Start editing only once the clip is ready.
+                if (collection.shots[0]?.editable && collection.scans.every(scan => scan.state === 'complete')) return collection.shots[0];
                 await new Promise(resolve => setTimeout(resolve, 20));
             }
             throw new Error('Fixture scan did not finish');
