@@ -9,18 +9,19 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import script from './processingRecord.pl?raw';
 import type { VideoShot } from '../shared/shots';
-import type { ProcessingKind } from '../shared/library';
+import type { ProcessingKind, WorkerTask } from '../shared/library';
 import { AppError } from '../shared/errors';
-import type { LibraryLocation } from './library';
+import { readLibraryMetadata, type LibraryLocation } from './library';
+import type { TranscriptAnalyzer } from './transcriptAnalysis';
 import { encodeProxy, minimumFreeBytes } from './proxies';
 
 const execute = promisify(execFile);
 export const leaseMs = 90_000;
-type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish';
-export interface ProcessingRecord { version: 1; requests: Record<string, number>; claim?: { token: string; until: number; percent?: number }; error?: string }
-const prefix = (id: string, kind: ProcessingKind) => {
+type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'finish-analysis' | 'retry-analysis';
+export interface ProcessingRecord { version: 1; completed?: boolean; requests: Record<string, number>; claim?: { token: string; until: number; percent?: number }; error?: string }
+const prefix = (id: string, kind: WorkerTask) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');
-    return id + (kind === 'proxy' ? '.processing' : '.transcribing');
+    return id + { proxy: '.processing', transcript: '.transcribing', analysis: '.analyzing' }[kind];
 };
 
 // Node can expose a signed inode while Perl's stat uses unsigned ino_t.
@@ -38,14 +39,14 @@ async function processingFileIdentity(path: string) {
     }
 }
 
-function recordArgs(location: LibraryLocation, id: string, kind: ProcessingKind, operation: string,
+function recordArgs(location: LibraryLocation, id: string, kind: WorkerTask, operation: string,
     token: string, duration: number, details: string[]) {
     const [dev, ino] = location.identity.split(':').map(BigInt);
     const storage = location.mount.endsWith(':smbfs') ? 'smb' : 'local';
     return ['-e', script, '--', storage, location.path, inodeKey(dev, ino), id, kind, operation, token, String(duration), ...details];
 }
 
-async function recordCommand(location: LibraryLocation, id: string, kind: ProcessingKind, operation: Operation | 'read' | 'review-reset' | 'reset',
+async function recordCommand(location: LibraryLocation, id: string, kind: WorkerTask, operation: Operation | 'read' | 'review-reset' | 'reset',
     token: string, duration: number, details: string[] = []) {
     const result = await execute('/usr/bin/perl', recordArgs(location, id, kind, operation, token, duration, details), { timeout: 10000, maxBuffer: 65537 }).catch(error => {
         const message = String(error.stderr || 'Could not access the Library processing record.').trim();
@@ -98,7 +99,7 @@ export function clearProcessingResults(location: LibraryLocation, id: string, so
     return recordCommand(location, id, 'proxy', 'reset', randomUUID(), 0, [reviewed, source, ...kinds]);
 }
 
-export async function readProcessing(location: LibraryLocation, id: string, kind: ProcessingKind = 'proxy'): Promise<ProcessingRecord | undefined> {
+export async function readProcessing(location: LibraryLocation, id: string, kind: WorkerTask = 'proxy'): Promise<ProcessingRecord | undefined> {
     const handle = await open(join(location.path, prefix(id, kind) + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
         .catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (!handle) return;
@@ -118,7 +119,7 @@ export async function readProcessing(location: LibraryLocation, id: string, kind
 }
 
 export class ProcessingStore {
-    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: ProcessingKind = 'proxy',
+    constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: WorkerTask = 'proxy',
         private reportFailure?: (message: string, filename: string) => void) {}
     async validate(location: LibraryLocation) {
         const actual = await this.inspect();
@@ -131,7 +132,7 @@ export class ProcessingStore {
     }
 
     async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void,
-        claimed: () => void, encode: typeof encodeProxy) {
+        claimed: () => void, encode: typeof encodeProxy, analyzer?: TranscriptAnalyzer) {
         const token = randomUUID();
         const source = join(location.path, shot.relativePath);
         const target = join(location.path, prefix(shot.id, this.kind) + '.' + token + '.partial');
@@ -156,6 +157,15 @@ export class ProcessingStore {
             claimed();
             combined.throwIfAborted();
             await this.validate(location);
+            if (this.kind === 'analysis') {
+                if (!analyzer) throw new Error('Transcript analyzer unavailable.');
+                const tags = await analyzer.analyze(location, shot.id, combined);
+                await readLibraryMetadata(location, shot.id);
+                combined.throwIfAborted();
+                if (await processingFileIdentity(source) !== sourceIdentity) throw new Error('Library original changed during analysis.');
+                return await this.change(location, shot.id, 'finish-analysis', token, JSON.stringify(tags), basename(source),
+                    sourceIdentity.split(':').slice(0, 3).join(':'));
+            }
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
             const local = join(scratch, filename);
             const free = await statfs(scratch);

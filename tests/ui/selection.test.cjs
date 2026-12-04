@@ -292,7 +292,7 @@ if (!process.versions.electron) {
             window = new BrowserWindow({
                 show: false,
                 width: 1800,
-                height: 1080,
+                height: 1118,
                 webPreferences: {
                     backgroundThrottling: false,
                     sandbox: true,
@@ -747,7 +747,7 @@ if (!process.versions.electron) {
                 ),
                 "Last card should have visible bottom padding when fully scrolled",
             );
-            window.setSize(1800, 1080);
+            window.setSize(1800, 1118);
             await wait(
                 `Math.abs(document.querySelector('button[aria-label="Inspect Clip 4.mp4"]').getBoundingClientRect().top-document.querySelector('button[aria-label="Inspect Clip 5.mp4"]').getBoundingClientRect().top)<8`,
             );
@@ -966,7 +966,16 @@ if (!process.versions.electron) {
             await js(`document.querySelector('[aria-label="Notes"]').focus()`);
             const checkAttributeFit = async () => {
                 const fit = await js(
-                    `(()=>{const panel=document.querySelector('#clip-inspector-content');const bounds=panel.getBoundingClientRect();return {panelHeight:panel.clientHeight,scrollHeight:panel.scrollHeight,fields:['Scene','Notes','Tags','Clear selected shot information'].map(label=>{const element=document.querySelector('[aria-label="'+label+'"]');const rect=element.getBoundingClientRect();return {label,top:rect.top,bottom:rect.bottom,visible:rect.top>=bounds.top&&rect.bottom<=bounds.bottom};})};})()`,
+                    `(() => {
+                        const panel = document.querySelector('#clip-inspector-content');
+                        const bounds = panel.getBoundingClientRect();
+                        const fields = ['Scene','Notes','Tags','Clear selected shot information','Revert pending shot attributes'].map(label => {
+                            const input = document.querySelector('[aria-label="'+label+'"]');
+                            const rect = (label === 'Tags' ? input.closest('.tag-control') : input).getBoundingClientRect();
+                            return {label, top: rect.top, bottom: rect.bottom, visible: rect.top >= bounds.top && rect.bottom <= bounds.bottom};
+                        });
+                        return {panelHeight: panel.clientHeight, scrollHeight: panel.scrollHeight, fields};
+                    })()`,
                 );
                 assert.ok(
                     fit.fields.every((field) => field.visible) && fit.scrollHeight <= fit.panelHeight + 1,
@@ -979,6 +988,27 @@ if (!process.versions.electron) {
                     );
             };
             await checkAttributeFit();
+
+            await inspect(6);
+            await wait(`document.querySelectorAll('[data-tag][data-field="tags"]').length===24`);
+            const visibleTagRows = await js(`(() => {
+                const field = document.querySelector('[data-attribute-field="tags"] .tag-control');
+                const bounds = field.getBoundingClientRect();
+                const visible = Array.from(field.querySelectorAll('[data-tag]'), chip => chip.getBoundingClientRect())
+                    .filter(rect => rect.top >= bounds.top && rect.bottom <= bounds.bottom);
+                return new Set(visible.map(rect => rect.top)).size;
+            })()`);
+            assert.equal(visibleTagRows, 2, 'A large tag set shows two complete rows');
+            const buttonGaps = await js(`(() => {
+                const tags = document.querySelector('[data-attribute-field="tags"] .tag-control').getBoundingClientRect();
+                const buttons = document.querySelector('.attribute-clear button').getBoundingClientRect();
+                const footer = document.querySelector('footer').getBoundingClientRect();
+                return { above: buttons.top - tags.bottom, below: footer.top - buttons.bottom };
+            })()`);
+            assert.equal(buttonGaps.above, 16);
+            assert.ok(Math.abs(buttonGaps.below - buttonGaps.above) <= 2, `Balanced gaps above and below Clear/Revert: ${JSON.stringify(buttonGaps)}`);
+            await checkAttributeFit();
+            await inspect(4);
 
             const initialPreview = await js(`(() => { const image=document.querySelector('#clip-inspector .preview-image').getBoundingClientRect(); return {width:image.width,height:image.height}; })()`);
             await js(`document.querySelector('[aria-label="Resize shot inspector"]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}))`);
@@ -1119,7 +1149,7 @@ if (!process.versions.electron) {
                 collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.notes,
                 "Review the final take",
             );
-            assert.equal(await js(`document.querySelector('[aria-label="Notes"]').rows`), 2);
+            assert.equal(await js(`document.querySelector('[aria-label="Notes"]').rows`), 3);
             await fill("Notes", "First line\nSecond line\nThird line\nFourth line");
             await wait(
                 `!Array.from(document.querySelectorAll('#clip-inspector [role="status"]')).some(node=>node.textContent==='Saving…')`,
@@ -1250,9 +1280,15 @@ if (!process.versions.electron) {
             await inspect(5, { metaKey: true });
             assert.ok(
                 await js(
-                    `(()=>{const button=document.querySelector('[aria-label="Clear selected shot information"]'),viewport=document.querySelector('#clip-inspector-content'),bounds=button.getBoundingClientRect(),panel=viewport.getBoundingClientRect();return !!button.closest('[role="tabpanel"]')&&!button.closest('header')&&Math.abs(bounds.left-(panel.left+16))<25&&Math.abs(bounds.bottom-(panel.bottom-16))<3})()`,
+                    `(() => {
+                        const button = document.querySelector('[aria-label="Clear selected shot information"]');
+                        const tags = button.closest('[role="tabpanel"]').querySelector('[data-attribute-field="tags"] .tag-control');
+                        const bounds = button.getBoundingClientRect();
+                        const field = tags.getBoundingClientRect();
+                        return Math.abs(bounds.left - field.left) < 1 && bounds.top - field.bottom === 16;
+                    })()`,
                 ),
-                "Clear stays at the bottom left of the Attributes panel",
+                "Bulk Clear sits just below the left edge of the Tags field",
             );
             await click("Clear selected shot information");
             await wait(

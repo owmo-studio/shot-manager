@@ -4,6 +4,9 @@ import type { MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { ShotCollection, VideoShot } from "../../shared/shots";
 import { cardDuration, deviceLabel } from "./mediaInfo";
+import { analysisReadiness, type AnalysisState } from '../../shared/analysis';
+import { ErrorDialog } from './ErrorDialog';
+import { errorMessage } from '../../shared/errors';
 import { orderedShots } from "./shotSelection";
 
 const readinessLabels = {
@@ -37,6 +40,34 @@ function ProcessingIcon({ job, state }: { job: 'Proxy' | 'Transcript'; state: 'p
                     <path d="M5 8h5m-5 4h10" />
                     {state === 'empty' && <path d="M2 2l16 16" strokeWidth="2.5" />}
                 </>}
+        </svg>
+    </span>;
+}
+
+function AnalysisIndicator({ state, id }: { state: AnalysisState; id: string }) {
+    const [retrying, setRetrying] = useState(false);
+    const [error, setError] = useState('');
+    const label = 'Analysis: ' + state;
+    const position = 'absolute top-1.5 right-1.5 z-20 size-4';
+    if (state === 'error') return <>
+        <button type="button" className={position + ' grid place-items-center rounded-full bg-red-500 text-xs font-bold text-white'}
+            data-analysis-readiness={state} aria-label="Retry failed analysis" title="Analysis failed. Click to retry." disabled={retrying}
+            onClick={async () => {
+                setRetrying(true);
+                try { await window.desktop.retryAnalysis(id); }
+                catch (cause) { setError(errorMessage(cause, 'Could not retry analysis.')); }
+                finally { setRetrying(false); }
+            }}>!</button>
+        {error && <ErrorDialog message={error} title="Transcript Analysis" onDismiss={() => setError('')} />}
+    </>;
+    return <span role="img" aria-label={label} title={label} data-analysis-readiness={state}
+        className={position + ' pointer-events-none drop-shadow-sm ' + (state === 'pending' ? 'text-white/40' : 'text-white')}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+            className={'size-4 ' + (state === 'processing' ? 'motion-safe:animate-spin' : '')} aria-hidden="true">
+            {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" /> : <>
+                <path d="M12 5a3 3 0 0 0-5.8-1A4 4 0 0 0 3.5 10a4 4 0 0 0 0 7 4 4 0 0 0 8.5 2zM12 5a3 3 0 0 1 5.8-1 4 4 0 0 1 2.7 6 4 4 0 0 1 0 7 4 4 0 0 1-8.5 2z" />
+                <path d="M7 8c0 2-1 3-3 3m5 3c-2 0-3 1-3 3m11-9c0 2 1 3 3 3m-5 3c2 0 3 1 3 3" />
+            </>}
         </svg>
     </span>;
 }
@@ -188,7 +219,7 @@ function ShotCard({
                     data-shot-thumbnail
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
-                    {failure && <span role="img" aria-label={failure} title={failure} className="absolute right-1.5 top-1.5 z-20 grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
+                    {failure && <span role="img" aria-label={failure} title={failure} className={'absolute top-1.5 z-20 grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white ' + (mode === 'library' ? 'right-7' : 'right-1.5')}>!</span>}
                     {mode === "library" && indicatorState !== "none" && <span
                         data-media-readiness={indicatorState}
                         data-proxy-state={shot.proxyState}
@@ -283,6 +314,7 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
+            {mode === 'library' && <AnalysisIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { transcript: 'pending' })} />}
         </div>
     );
 }

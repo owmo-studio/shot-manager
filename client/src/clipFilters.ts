@@ -19,6 +19,9 @@ export function facetValues(shot: VideoShot, facet: Facet): string[] {
     if (facet === 'devices') return [deviceLabel(shot.metadata.device, true) ?? 'Unknown'];
     return data?.tags ?? [];
 }
+function searchForm(text: string) {
+    return text.normalize('NFC').toLowerCase().replace(/([\p{L}\p{M}\p{N}])s(?![\p{L}\p{M}\p{N}])/gu, '$1');
+}
 function searchableText(shot: VideoShot) {
     const data = shot.organization;
     return [shot.filename, data?.scene, data?.group, data?.camera, data?.notes, data?.project, ...(data?.tags ?? [])].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
@@ -37,7 +40,8 @@ export function matchesClipFilters(shot: VideoShot, filters: ClipFilters, except
     const words = filters.search.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length) {
         const text = searchableText(shot);
-        if (!words.every(word => text.includes(word))) return false;
+        const folded = searchForm(text);
+        if (!words.every(word => text.includes(word) || folded.includes(searchForm(word)))) return false;
     }
     return (['identity', 'projects', 'devices', 'tags'] as const).every(facet => {
         if (facet === except) return true;

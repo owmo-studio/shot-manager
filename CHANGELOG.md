@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0-rc.1 - 2026-12-04
+
+- Workers can use local Ollama to add searchable tags to new and existing speech transcripts. The brain icon on each Library shot shows analysis progress and lets you retry a failed analysis. Export is available as soon as the media is ready. [Worker setup](README.md#install)
+- Library text search matches singular and plural terms that differ by a trailing `s`.
+- The inspector shows three lines of Notes and two rows of Tags. The default window height leaves room for Clear and Revert below the tags.
+
 ## 1.5.1 - 2026-12-02
 
 - **Reprocess Shots** lets you clear proxies, transcripts, or both. Both options start checked. The dialog counts the shots cleared and closes when the operation finishes. You can reprocess the shot open in the preview player.

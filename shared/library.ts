@@ -6,6 +6,7 @@ import { validateClipAttributes } from './organization';
 export type LibraryRole = 'source' | 'thumb' | 'metadata' | 'proxy' | 'transcript';
 export const processingKinds = ['proxy', 'transcript'] as const;
 export type ProcessingKind = typeof processingKinds[number];
+export type WorkerTask = ProcessingKind | 'analysis';
 export interface ReprocessProgress {
     token: string;
     total: number;

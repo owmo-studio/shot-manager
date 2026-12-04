@@ -60,6 +60,8 @@ export class LibraryCatalogue {
     private deferredQueuePublications = new Set<string>();
     readonly processing: ProcessingStore;
     readonly transcribing: ProcessingStore;
+    readonly analyzing: ProcessingStore;
+    private analysisRecords = new Map<string, ProcessingRecord>();
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
     private reprocessReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] };
@@ -78,13 +80,17 @@ export class LibraryCatalogue {
         const reportFailure = (message: string, filename: string) => this.onDiagnostic?.('Processing', message, filename);
         this.processing = new ProcessingStore(inspect, undefined, 'proxy', reportFailure);
         this.transcribing = new ProcessingStore(inspect, undefined, 'transcript', reportFailure);
+        this.analyzing = new ProcessingStore(inspect, undefined, 'analysis', (message, filename) => {
+            console.error('Transcript Analysis:', filename, message);
+            this.onDiagnostic?.('Transcript Analysis', message, filename);
+        });
         if (proxies) {
             proxies.onProgressChanged = () => this.changed();
             proxies.onProcessed = (location, id, published, kind) => this.serialize(async () => {
                 if (this.state.path !== location.path) return;
                 await this.processing.validate(location);
                 const record = await readProcessing(location, id, kind);
-                const records = kind === 'transcript' ? this.transcriptRecords : this.records;
+                const records = kind === 'analysis' ? this.analysisRecords : kind === 'transcript' ? this.transcriptRecords : this.records;
                 if (record) records.set(id, record);
                 else records.delete(id);
                 if (published) {
@@ -241,7 +247,11 @@ export class LibraryCatalogue {
             const transcriptRecord = entry.transcript ? undefined : this.transcriptRecords.get(m.id);
             const now = Date.now();
             const processingTranscript = (!entry.transcript && current?.kind === 'transcript') || (transcriptRecord?.claim?.until ?? 0) > now;
-            const localProxy = !entry.proxy && !!current && current.kind !== 'transcript';
+            const localProxy = !entry.proxy && current?.kind === 'proxy';
+            const analysis = this.analysisRecords.get(m.id);
+            const analysisState = entry.transcript?.outcome === 'empty' ? 'complete' : !entry.transcript ? 'pending'
+                : analysis?.error ? 'error' : analysis?.completed ? 'complete'
+                : current?.kind === 'analysis' || (analysis?.claim?.until ?? 0) > now ? 'processing' : 'pending';
             const processingProxy = localProxy || (record?.claim?.until ?? 0) > now;
             const jobError = record?.error || transcriptRecord?.error;
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
@@ -276,7 +286,7 @@ export class LibraryCatalogue {
                 remoteProxy: processingProxy && !localProxy,
                 proxyPercent: processingProxy ? (localProxy ? current.percent : record?.claim?.percent) : undefined,
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
-                mediaReadiness: readiness,
+                mediaReadiness: readiness, analysisTasks: { transcript: analysisState },
             };
         });
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
@@ -301,10 +311,11 @@ export class LibraryCatalogue {
                 const metadataIdentities = new Map<string, string>();
                 const records = new Map<string, ProcessingRecord>();
                 const transcriptRecords = new Map<string, ProcessingRecord>();
+                const analysisRecords = new Map<string, ProcessingRecord>();
                 const deferred = new Set<string>();
                 const requirements = this.proxies?.status().missingRequirements ?? [];
-                const enabled = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused &&
-                    !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
+                const worker = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
+                const enabled = worker && !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
                 const canTranscribe = enabled && !requirements.length;
                 const warnings: string[] = [];
                 let next = 0;
@@ -329,8 +340,9 @@ export class LibraryCatalogue {
                             const entry = entries.get(id)!;
                             const cachedTranscript = this.verified.get(id)?.path === location.path ? previous?.transcript : undefined;
                             for (const store of [this.processing, this.transcribing]) {
-                                const transcript = store.kind === 'transcript';
-                                if (await this.observeProcessingResult(location, entry, store.kind, cachedTranscript)) continue;
+                                const kind = store === this.transcribing ? 'transcript' : 'proxy';
+                                const transcript = kind === 'transcript';
+                                if (await this.observeProcessingResult(location, entry, kind, cachedTranscript)) continue;
                                 let record = await readProcessing(location, id, store.kind);
                                 const key = JSON.stringify([location.path, location.mount, location.identity, id, store.kind]);
                                 const wasDeferred = this.deferredQueuePublications.has(key);
@@ -341,12 +353,12 @@ export class LibraryCatalogue {
                                     let publicationError: AppError | undefined;
                                     try {
                                         if (!await store.change(location, id, 'queue', randomUUID())) {
-                                            await this.observeProcessingResult(location, entry, store.kind);
+                                            await this.observeProcessingResult(location, entry, kind);
                                             continue;
                                         }
                                     } catch (error) {
                                         if (!(error instanceof AppError && error.code === 'QUEUE_PUBLICATION_UNCONFIRMED')) throw error;
-                                        if (await this.observeProcessingResult(location, entry, store.kind)) continue;
+                                        if (await this.observeProcessingResult(location, entry, kind)) continue;
                                         publicationError = error;
                                     }
                                     record = await readProcessing(location, id, store.kind);
@@ -358,6 +370,18 @@ export class LibraryCatalogue {
                                     }
                                 }
                                 if (record) (transcript ? transcriptRecords : records).set(id, record);
+                            }
+                            if (entry.transcript?.outcome === 'speech') {
+                                try {
+                                    const record = await readProcessing(location, id, 'analysis');
+                                    if (record) analysisRecords.set(id, record);
+                                } catch (error) {
+                                    // An unreadable analysis record affects only its own indicator.
+                                    const message = error instanceof Error ? error.message : String(error);
+                                    analysisRecords.set(id, { version: 1, requests: {}, error: message });
+                                    if (this.analysisRecords.get(id)?.error !== message)
+                                        this.onDiagnostic?.('Transcript Analysis', message, entry.metadata.originalFilename);
+                                }
                             }
                             verified.set(id, { path: location.path });
                         } catch (error) {
@@ -395,22 +419,26 @@ export class LibraryCatalogue {
                 if (renew || JSON.stringify(state.entries) !== JSON.stringify(this.state.entries)) await this.save(state);
                 this.staged = staged; this.stagedLibrary = location;
                 this.deferredQueuePublications = deferred;
-                this.metadataIdentities = metadataIdentities; this.records = records; this.transcriptRecords = transcriptRecords; this.verified = verified;
+                this.metadataIdentities = metadataIdentities; this.records = records; this.transcriptRecords = transcriptRecords; this.analysisRecords = analysisRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
                 if (this.proxies) {
-                    const shots = enabled ? (await this.snapshot()).shots : [];
+                    const shots = worker ? (await this.snapshot()).shots : [];
+                    const canAnalyze = shots.some(shot => shot.transcriptState === 'speech' && shot.analysisTasks?.transcript === 'pending')
+                        && this.proxies.analysisCapable();
                     const jobs = shots.flatMap(shot => {
                         const readyToClaim = (record?: ProcessingRecord) => record && !record.error && !record.claim;
                         if (verified.get(shot.id)?.error || !shot.available) return [];
                         const jobs = [];
                         const proxy = records.get(shot.id);
-                        if (readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
+                        if (enabled && readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
                             priority: Object.values(proxy!.requests).some(until => until > Date.now()) });
                         if (canTranscribe && readyToClaim(transcriptRecords.get(shot.id)))
                             jobs.push({ shot, location, store: this.transcribing, priority: false });
+                        if (canAnalyze && shot.transcriptState === 'speech' && shot.analysisTasks?.transcript === 'pending')
+                            jobs.push({ shot, location, store: this.analyzing, priority: false });
                         return jobs;
                     });
-                    this.proxies.setLibraryJobs(jobs, { cancelActive: !enabled });
+                    this.proxies.setLibraryJobs(jobs, { cancelActive: !worker });
                 }
             } catch (error) {
                 if (!signal.aborted) this.error = error instanceof Error ? error.message : String(error);
@@ -429,6 +457,18 @@ export class LibraryCatalogue {
     private async validateLocation(expected: LibraryLocation, signal?: AbortSignal, configuredWait?: number) {
         const current = await withStorageRecovery(() => this.inspect(), configuredWait ?? await this.configuredStorageWait(), signal, this.onStorageRetry);
         if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The Library folder or mounted volume changed.');
+    }
+
+    async retryAnalysis(id: string) {
+        await this.serialize(async () => {
+            const location = await this.inspect();
+            if (this.state.path !== location.path || this.stagedLibrary?.identity !== location.identity || this.stagedLibrary.mount !== location.mount)
+                throw new Error('Refresh the Library before retrying analysis.');
+            const [entry] = this.selected([id]);
+            if (entry.transcript?.outcome !== 'speech') return;
+            await this.analyzing.change(location, id, 'retry-analysis', randomUUID());
+        });
+        await this.refresh(true);
     }
 
     async previewReprocess(ids: string[]) {

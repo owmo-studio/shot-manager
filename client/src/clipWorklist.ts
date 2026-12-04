@@ -36,8 +36,10 @@ function worklistReducer<T extends ShotCollection>(state: Worklist<T>, action: A
     const queryShots = new Map<string, QueryShot>();
     for (const shot of collection.shots) {
         const saved = previous?.get(shot.id);
-        // A new row or a successful Library Commit gets a fresh query snapshot.
+        // Refresh query snapshots when another Worker publishes tags, including
+        // when the current filter previously hid this shot. Local edits stay staged.
         queryShots.set(shot.id, saved && saved.shot.libraryCommitRevision === shot.libraryCommitRevision
+            && JSON.stringify(saved.shot.libraryBaseline?.tags) === JSON.stringify(shot.libraryBaseline?.tags)
             ? saved : queryShot(shot, state.filters));
     }
     return { ...state, collection, queryShots };

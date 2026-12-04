@@ -10,7 +10,8 @@ import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
 import { transcribe, workerRequirements } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
-import type { ProcessingKind } from '../shared/library';
+import { TranscriptAnalyzer } from './transcriptAnalysis';
+import type { WorkerTask } from '../shared/library';
 import { inspectProxySource, verifyProxy } from './proxyMedia';
 import { listReplacements } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
@@ -95,7 +96,16 @@ interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: Pro
 export class ProxyQueue {
     onChange?: () => void;
     onProgressChanged?: () => void;
-    onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: ProcessingKind) => Promise<void>;
+    onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
+    readonly analyzer = new TranscriptAnalyzer();
+    private probe?: Promise<void>;
+    private canAnalyze = false;
+    analysisCapable() {
+        // Start/probe the optional server off the catalogue scan's critical path.
+        this.probe ??= this.analyzer.available().then(available => { this.canAnalyze = available; })
+            .finally(() => { this.probe = undefined; });
+        return this.canAnalyze;
+    }
     lastCompletedTask?: string;
     private jobs: ProcessingJob[] = [];
     private paused = false;
@@ -109,12 +119,14 @@ export class ProxyQueue {
             this.jobs = [];
             this.current?.controller.abort(pauseInterruption);
             await this.current?.run;
+            this.analyzer.stop();
+            this.canAnalyze = false;
         } else this.schedule();
         this.onChange?.();
     }
     private closed = false;
     private error?: string;
-    private current?: { kind: ProcessingKind; id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
+    private current?: { kind: WorkerTask; id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
     private timer?: ReturnType<typeof setTimeout>;
 
     constructor(private scanner: ShotScanner, private configuration: () => Promise<AppConfiguration>, private encode = encodeProxy) {}
@@ -162,14 +174,17 @@ export class ProxyQueue {
         const progress = (percent: number) => { if (percent !== current.percent) { current.percent = percent; notify(); } };
         current.run = (async () => {
             try {
+                if (kind === 'analysis' && !await this.analyzer.available()) return;
+                current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
-                    () => { current.claimed = true; notify(); }, kind === 'transcript' ? transcribe : this.encode);
+                    () => { current.claimed = true; notify(); }, kind === 'transcript' ? transcribe : this.encode, this.analyzer);
                 await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;
-                this.error = undefined;
+                if (kind !== 'analysis') this.error = undefined;
             } catch (error) {
                 if (!current.controller.signal.aborted) {
-                    this.error = error instanceof Error ? error.message : String(error);
+                    if (kind === 'analysis') console.error('Transcript Analysis:', error);
+                    else this.error = error instanceof Error ? error.message : String(error);
                 }
             } finally {
                 this.current = undefined; notify(); this.schedule();
@@ -186,5 +201,5 @@ export class ProxyQueue {
         this.onChange?.();
     }
     resume() { this.paused = false; this.error = undefined; this.schedule(); this.onChange?.(); }
-    async close() { this.closed = true; clearTimeout(this.timer); await this.stop(); }
+    async close() { this.closed = true; clearTimeout(this.timer); await this.stop(); this.analyzer.stop(); }
 }

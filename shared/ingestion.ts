@@ -41,7 +41,7 @@ export interface IngestStatus {
     // get a fourth progress bar.
     metadataRevision?: number;
     work?: { missingRequirements?: string[]; workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
-        current?: { id: string; percent: number; kind?: 'proxy' | 'transcript' } };
+        current?: { id: string; percent: number; kind?: import('./library').WorkerTask } };
     // Independent active transfer lanes; current is the Commit worker.
     current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync' };
     exportCurrent?: IngestStatus['current'];

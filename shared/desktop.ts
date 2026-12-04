@@ -75,6 +75,7 @@ export interface DesktopAPI {
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>
+  retryAnalysis: (id: string) => Promise<void>
   refreshCatalogue: () => Promise<LibraryCollection>
   onLibraryChanged: (listener: (change: ShotChange) => void) => () => void
   getLibraryVocabulary: () => Promise<TagVocabulary>

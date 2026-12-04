@@ -1,7 +1,10 @@
-"""Install the Sony s709 V200 viewing LUT or the English small.en transcription model."""
+"""Install optional camera and Worker resources for Shot Manager."""
 import argparse
 import hashlib
 import io
+import json
+import re
+import time
 import os
 import shutil
 import subprocess
@@ -49,6 +52,60 @@ def install_small_en(folder):
     print(f'Installed: {target}')
 
 
+def install_ollama_model(folder):
+    model = 'qwen3:4b-instruct'
+    manifest = folder / 'manifests/registry.ollama.ai/library/qwen3/4b-instruct'
+
+    def verify():
+        data = json.loads(manifest.read_bytes())
+        if not data['layers']:
+            raise ValueError('Empty Ollama model manifest')
+        for layer in [data['config'], *data['layers']]:
+            digest = layer['digest']
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                raise ValueError('Invalid Ollama model digest')
+            blob = folder / 'blobs' / digest.replace(':', '-')
+            checksum = hashlib.sha256()
+            with blob.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    checksum.update(chunk)
+            if blob.stat().st_size != layer['size'] or checksum.hexdigest() != digest[7:]:
+                raise ValueError(f'Ollama model verification failed: {blob}')
+
+    if manifest.exists():
+        verify()
+        print(f'Already installed: {model} in {folder}')
+        return
+    if not shutil.which('ollama'):
+        raise SystemExit('Install the Worker runtime with brew install ollama, then run setup again.')
+    folder.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, OLLAMA_MODELS=str(folder.resolve()), OLLAMA_HOST='127.0.0.1:0',
+               OLLAMA_NO_CLOUD='1', OLLAMA_NOPRUNE='1')
+    # The server owns the model directory. A private port also permits setup
+    # while another build or the user's normal Ollama service is running.
+    with NamedTemporaryFile() as log:
+        server = subprocess.Popen(['ollama', 'serve'], env=env, stdout=subprocess.DEVNULL, stderr=log)
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and server.poll() is None:
+                match = re.search(rb'Listening on (127\.0\.0\.1:\d+) \(version ', Path(log.name).read_bytes())
+                if match:
+                    env['OLLAMA_HOST'] = match[1].decode()
+                    subprocess.run(['ollama', 'pull', model], env=env, check=True)
+                    verify()
+                    print(f'Installed: {model} in {folder}')
+                    return
+                time.sleep(0.1)
+            raise SystemExit('Could not start the local Ollama resource installer.')
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
 def install_sony_lut(folder):
     target = folder / 'sony-s709.cube'
     if target.exists():
@@ -75,7 +132,7 @@ def install_sony_lut(folder):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('resource', nargs='?', choices=['sony-lut', 'small.en'], default='sony-lut')
+parser.add_argument('resource', nargs='?', choices=['sony-lut', 'small.en', 'qwen3:4b-instruct'], default='sony-lut')
 location = parser.add_mutually_exclusive_group()
 location.add_argument('--installed', action='store_true', help='Target the standard installed macOS app.')
 location.add_argument('--destination', type=Path, help='Install directly in this directory.')
@@ -84,12 +141,14 @@ if args.destination:
     folder = args.destination.expanduser()
 elif args.installed:
     resources = Path.home() / 'Library/Application Support/shot-manager/Resources'
-    folder = resources / ('Whisper' if args.resource == 'small.en' else 'LUT')
+    folder = resources / {'small.en': 'Whisper', 'sony-lut': 'LUT', 'qwen3:4b-instruct': 'Ollama'}[args.resource]
 else:
     resources = Path(__file__).resolve().parents[1] / 'resources'
-    folder = resources / ('Whisper' if args.resource == 'small.en' else 'luts')
+    folder = resources / {'small.en': 'Whisper', 'sony-lut': 'luts', 'qwen3:4b-instruct': 'Ollama'}[args.resource]
 
 if args.resource == 'small.en':
     install_small_en(folder)
+elif args.resource == 'qwen3:4b-instruct':
+    install_ollama_model(folder)
 else:
     install_sony_lut(folder)

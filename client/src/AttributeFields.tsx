@@ -121,7 +121,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                 onClick={() => { for (const tag of counts.keys()) submit({ field, operation: 'remove', value: tag }); }}
                 title={`Clear ${labels[field]} from selected shots`} className="mr-2 grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-white/10 hover:text-zinc-200">×</button>}
         </div> : <div onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('button')) { setSelectedTag(null); setFocused(true); input.current?.focus(); } }}
-            className="tag-control mt-1.5 flex max-h-16 min-h-10 cursor-text flex-wrap items-center gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-black/10 p-2 focus-within:border-blue-400/50">
+            className="tag-control mt-1.5 flex h-19 cursor-text flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-black/10 p-2 focus-within:border-blue-400/50">
             {chips}{editor}
         </div>}
         {showSuggestions && <div className="absolute top-full z-30 mt-1 w-full rounded-lg border border-white/15 bg-[#242a34] p-1 shadow-xl">
@@ -261,7 +261,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
             <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
                 flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="notes" data-library-diff={libraryAttributeChanged(shots, 'notes') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'notes'))}`}><span className="attribute-label">Notes</span>
-                <textarea aria-label="Notes" rows={2} maxLength={10000} value={notes}
+                <textarea aria-label="Notes" rows={3} maxLength={10000} value={notes}
                     onBlur={() => { void api.flushOrganizationText().catch(() => undefined); }}
                     placeholder={mixedNotes ? 'Mixed notes — typing replaces selected values' : shots.length ? 'Optional notes' : ''}
                     onChange={event => { setNotes(event.target.value); void submit({ field: 'notes', operation: 'set', value: event.target.value }); }}
@@ -280,7 +280,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
                 } catch { /* Both the inspector and app-level banner keep the failure visible. */ }
             }} className="ml-2 underline hover:text-red-100">Retry</button>
         </div>}
-        <div className="attribute-clear mt-auto flex items-center justify-between gap-3 pt-3">
+        <div className="attribute-clear flex items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-2">
                 <ClearOrganizationButton shots={shots} onUpdated={onUpdated} />
                 <RevertOrganizationButton shots={shots} onReverted={result => {

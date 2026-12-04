@@ -21,6 +21,12 @@ On each Mac that will transcribe footage, install the Homebrew CLI. The Apple si
 brew install whisper.cpp
 ```
 
+On each Mac that will generate contextual tags, install Ollama with Homebrew:
+
+```sh
+brew install ollama
+```
+
 Both builds use the same Homebrew tools on a Mac. Each build reads its own resource folder. If you use both builds, follow both sets of resource instructions below. The setup commands use Python 3 and run from the repository root (the folder containing `scripts/`). [Development](#development) · [Installed app](#install)
 
 ## Development
@@ -31,6 +37,12 @@ After cloning the repository, run `npm ci` from its root. Install the Homebrew t
 
 ```sh
 python3 scripts/setup-resources.py small.en
+```
+
+**For transcript analysis**, install the local tagging model:
+
+```sh
+python3 scripts/setup-resources.py qwen3:4b-instruct
 ```
 
 **For optional camera previews**, install the Sony LUT into `resources/luts/`:
@@ -55,6 +67,12 @@ Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools
 
 ```sh
 python3 scripts/setup-resources.py small.en --installed
+```
+
+**For transcript analysis**, install the tagging model in the active Resources folder:
+
+```sh
+python3 scripts/setup-resources.py qwen3:4b-instruct --installed
 ```
 
 **For optional camera previews**, install the Sony LUT into `LUT/`:
@@ -100,6 +118,14 @@ Turn Worker Mode off to stop this Mac’s current job and release its claim. Rem
 The filmstrip shows proxy status and the caption box shows transcript status. A white slashed caption box means the shot has a completed no-transcript result, including when Whisper returned only `[BLANK_AUDIO]`. The readiness indicator is an empty ring while queued, solid yellow during processing, blue when ready, and green during an active Export. For any completed no-transcript result, Export skips the SRT and preserves any subtitle already in the destination. A red Library card marks a shot with a media readiness error. The bottom-left status counts affected shots across the Library, including shots hidden by filters. Hover over the red exclamation for the error and refresh the Library after correcting the problem. You can edit metadata during processing.
 
 Transcription uses the first audio stream from the Library original. For both constant- and variable-frame-rate footage, the Worker pads or trims audio to the playable picture. On variable-frame-rate footage, subtitles start from media zero when the original has no timecode. A nonzero start uses the counting rate from the original’s timecode track. If the source timecode cannot be resolved, the Worker records a no-transcript result and the media can still export. To retry clips rejected for variable frame rate by an earlier build, enable Worker Mode and refresh the Library.
+
+### Transcript Analysis
+
+A tagging Worker checks new and existing Library transcripts. It sends one shot’s dialogue to a local Ollama process and asks for up to eight contextual entries. The Worker splits compound entries into individual tags and commits new tags to the shot. Edit these tags like any other. Library text search matches singular and plural terms such as `tool` and `tools`.
+
+The brain at the top right of a Library thumbnail is dim while waiting, spins during analysis, and turns white when complete. No Transcript and successful analysis with zero entries both count as complete. Click a red **!** to retry failed analysis. Export can start as soon as the media is ready.
+
+Reprocessing a transcript makes its replacement eligible for tagging again. Existing tags stay on the shot. A Worker can add a previously removed tag if the new analysis returns it.
 
 ### Reprocess Library shots
 

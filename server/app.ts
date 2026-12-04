@@ -99,6 +99,10 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
   server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())
+  server.post<{ Params: { id: string } }>('/api/library/:id/analysis/retry', { schema: assetParams }, async (request, reply) => {
+    await catalogue.retryAnalysis(request.params.id)
+    return reply.code(204).send()
+  })
   server.post('/api/library/refresh', () => catalogue.refresh())
   let poll: ReturnType<typeof setInterval> | undefined
   const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }

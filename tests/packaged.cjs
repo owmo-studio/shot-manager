@@ -49,6 +49,7 @@ if (!process.versions.electron) {
             assert.ok(options.env.PATH.split(':').includes('/opt/homebrew/bin'));
             assert.equal(options.env.SHOT_MANAGER_LUT_DIRECTORY,join(userResources,'LUT'));
             assert.equal(options.env.SHOT_MANAGER_WHISPER_MODEL,join(userResources,'Whisper','ggml-small.en.bin'));
+            assert.equal(options.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
             backend=fork(path,args,options);return backend;
         }},
         shell:{...electron.shell,openExternal:async url=>{openedUrl=url;},openPath:async folder=>{openedFolder=folder;return '';}},
@@ -91,6 +92,7 @@ if (!process.versions.electron) {
             assert.equal(fs.existsSync(join(userResources,'install-small-en.command')),false);
             assert.equal(fs.existsSync(join(archive,'resources','install-small-en.command')),false);
             assert.equal(fs.existsSync(join(archive,'resources','Whisper','ggml-small.en.bin')),false);
+            assert.equal(fs.existsSync(join(archive,'resources','Ollama')),false);
             assert.equal((await js('window.desktop.getConfiguration()')).libraryPath,null,'Never load real configuration');
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Not Configured'`),'Import must use the unconfigured Library wording');
             await js(`Array.from(document.querySelectorAll('header button')).find(button=>button.textContent==='Library').click()`);

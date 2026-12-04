@@ -21,6 +21,7 @@ const desktop: DesktopBridge = {
   reviewLibrarySync: (ids, destinationToken) => invoke('sync:review', ids, destinationToken),
   startLibrarySync: (token, ids) => invoke('sync:start', token, ids),
   resumeLibraryPolling: () => invoke('configuration:resume-library'),
+  retryAnalysis: id => invoke('library:retry-analysis', id),
   refreshCatalogue: () => invoke('library:refresh'),
   onLibraryChanged: listener => {
     const handler = (_event: Electron.IpcRendererEvent, change: Parameters<typeof listener>[0]) => listener(change)

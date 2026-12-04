@@ -153,6 +153,7 @@ async function startBackend(): Promise<void> {
       SHOT_MANAGER_ORGANIZATION_FILE: storage.metadata, SHOT_MANAGER_CACHE_ROOT: storage.root,
       SHOT_MANAGER_CACHE_PARENT: cache.parent, SHOT_MANAGER_CACHE_MOUNT: cache.mount,
       SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory,
+      SHOT_MANAGER_OLLAMA_MODELS: join(dirname(lutDirectory), 'Ollama'),
       SHOT_MANAGER_WHISPER_MODEL: process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(dirname(lutDirectory), 'Whisper', 'ggml-small.en.bin') }
   })
   const started = new Promise<void>((resolve, reject) => {
@@ -225,7 +226,7 @@ function createWindow(show: boolean) {
   mainWindow = new BrowserWindow({
     show,
     width: 1800,
-    height: 1080,
+    height: 1118,
     minWidth: 1100,
     minHeight: 560,
     title: 'Shot Manager',
@@ -321,6 +322,11 @@ if (!app.requestSingleInstanceLock()) {
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token } : { shotIds, token }) }))
     })
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
+    handle('library:retry-analysis', (event, value: unknown) => {
+      requireMainWindow(event)
+      const [id] = validateIngestIds([value])
+      return backendRequest(`/api/library/${id}/analysis/retry`, { method: 'POST' })
+    })
     handle('library:refresh', async event => { requireMainWindow(event); await flushDrafts(); return viewRequest('/api/library/refresh', { method: 'POST' }) })
     for (const action of ['review', 'revert'] as const) handle(`library:${action}`, async (event, value: unknown) => {
       requireMainWindow(event); const shotIds = validateIngestIds(value); await flushDrafts()

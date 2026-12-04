@@ -80,6 +80,7 @@ export interface VideoShot {
     proxyError?: string;
     transferPercent?: number;
     libraryProxyReady?: boolean;
+    analysisTasks?: import('./analysis').AnalysisTasks;
     transcriptPercent?: number;
     remoteTranscript?: boolean;
     transcriptState?: 'missing' | 'processing' | 'speech' | 'empty';
