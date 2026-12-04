@@ -262,16 +262,31 @@ sub write_record {
     my ($value, $destination) = @_;
     $destination //= $path;
     my $tmp = "$prefix.$token.$$.tmp";
+    my $json = encode_json($value);
     sysopen(my $out, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or die "Stage processing record: $!";
-    print {$out} encode_json($value) or die "Write processing record: $!";
-    close($out) or die "Close processing record: $!";
-    unless (rename($tmp, $destination)) {
-        if ($operation eq 'queue' && $storage eq 'smb' && ($! == ENOENT || $! == EBUSY)) {
-            print STDERR "Could not publish the $kind queue record on the Library share: $!\n";
-            exit 76;
+    my @owned = stat($out);
+    my $unconfirmed;
+    eval {
+        print {$out} $json or die "Write processing record: $!";
+        close($out) or die "Close processing record: $!";
+        unless (rename($tmp, $destination)) {
+            $unconfirmed = $operation eq 'queue' && $storage eq 'smb' && ($! == ENOENT || $! == EBUSY);
+            die "Could not publish the $kind queue record on the Library share: $!\n" if $unconfirmed;
+            die "Publish processing record: $!";
         }
-        die "Publish processing record: $!";
-    }
+        1;
+    } or do {
+        my $failure = $@;
+        close($out) if defined fileno($out);
+        # A share can report failure after publishing. Only clean up our
+        # original staging inode if it still exists at the temporary name.
+        my @left = lstat($tmp);
+        if (@owned && @left && S_ISREG($left[2]) && $left[3] == 1 && "$left[0]:$left[1]" eq "$owned[0]:$owned[1]") {
+            unlink($tmp) or warn "Remove staged processing record $tmp: $!\n";
+        }
+        if ($unconfirmed) { print STDERR $failure; exit 76; }
+        die $failure;
+    };
 }
 
 if ($operation eq 'publish' && $ok) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Workers now clean up their own temporary queue files when a queue record fails to save, including when a NAS refuses the final rename.
+
 ## 1.6.1 - 2026-12-04
 
 - The Insights star now appears when transcript analysis confirms tags. Queued shots, empty results, and older unconfirmed results leave the thumbnail clear. A spinner shows analysis in progress. Click the red **!** on a failed shot to retry.

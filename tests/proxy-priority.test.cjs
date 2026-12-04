@@ -25,7 +25,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         assert.equal(await record(), undefined);
         // A different process holds the same exclusive open used over SMB.
         // Killing it must release the mutex without removing or replacing it.
-        const { spawn } = require('node:child_process');
+        const { spawn, spawnSync } = require('node:child_process');
         const { once } = require('node:events');
         const holder = spawn('/usr/bin/perl', ['-MFcntl=:DEFAULT,O_EXLOCK', '-e',
             'sysopen(my $fh, $ARGV[0], O_RDWR|O_CREAT|O_EXLOCK, 0600) or die $!; $|=1; print "locked"; sleep 10',
@@ -93,6 +93,21 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         assert.equal(await readProcessing(location,id,'transcript'),undefined, 'The peer leaves the completed queue entry cleared');
         const smb = { ...location, mount: 'test:smbfs' };
         assert.deepEqual(await readProcessing(smb, id), await record(), 'SMB reader returns the complete shared record');
+        // Simulate a share refusing the final rename, after the helper staged its JSON.
+        const queued = '3'.repeat(64);
+        const peerTemp = queued + '.transcribing.' + b + '.123.tmp';
+        await fs.writeFile(join(library, peerTemp), 'peer');
+        const refused = spawnSync('/usr/bin/perl', [
+            '-e', `use Errno qw(EBUSY);
+                BEGIN { *CORE::GLOBAL::rename = sub { $! = EBUSY; return 0 } }
+                do (shift @ARGV); die $@ if $@;`,
+            '--', resolve('server/processingRecord.pl'), 'smb', library, location.identity, queued, 'transcript', 'queue', a, '500'
+        ], { encoding: 'utf8' });
+        assert.equal(refused.status, 76, refused.stderr);
+        assert.match(refused.stderr, /Could not publish the transcript queue record/);
+        assert.deepEqual((await fs.readdir(library)).filter(name => name.startsWith(queued) && name.endsWith('.tmp')),
+            [peerTemp], 'Failed publication removes only its own staging file');
+        assert.equal(await fs.readFile(join(library, peerTemp), 'utf8'), 'peer');
         const recordPath = join(library, id + '.processing.json');
         await fs.writeFile(recordPath, '{"version":1,"requests":{}');
         const smbStore = new ProcessingStore(async () => smb);
