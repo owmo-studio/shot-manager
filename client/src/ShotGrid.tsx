@@ -44,10 +44,11 @@ function ProcessingIcon({ job, state }: { job: 'Proxy' | 'Transcript'; state: 'p
     </span>;
 }
 
-function AnalysisIndicator({ state, id }: { state: AnalysisState; id: string }) {
+function InsightsIndicator({ state, id, hasInsights }: { state: AnalysisState; id: string; hasInsights?: boolean }) {
     const [retrying, setRetrying] = useState(false);
     const [error, setError] = useState('');
-    const label = 'Analysis: ' + state;
+    if (state === 'pending' || (state === 'complete' && !hasInsights)) return null;
+    const label = state === 'processing' ? 'Processing insights' : 'Insights ready';
     const position = 'absolute top-1.5 right-1.5 z-20 size-4';
     if (state === 'error') return <>
         <button type="button" className={position + ' grid place-items-center rounded-full bg-red-500 text-xs font-bold text-white'}
@@ -61,7 +62,7 @@ function AnalysisIndicator({ state, id }: { state: AnalysisState; id: string }) 
         {error && <ErrorDialog message={error} title="Transcript Analysis" onDismiss={() => setError('')} />}
     </>;
     return <span role="img" aria-label={label} title={label} data-analysis-readiness={state}
-        className={position + ' pointer-events-none drop-shadow-sm ' + (state === 'pending' ? 'text-white/40' : 'text-white')}>
+        className={position + ' pointer-events-none text-white drop-shadow-sm'}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={'size-4 ' + (state === 'processing' ? 'motion-safe:animate-spin' : '')} aria-hidden="true">
             {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" />
@@ -317,7 +318,7 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
-            {mode === 'library' && <AnalysisIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { transcript: 'pending' })} />}
+            {mode === 'library' && <InsightsIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { transcript: 'pending' })} hasInsights={shot.hasInsights} />}
         </div>
     );
 }

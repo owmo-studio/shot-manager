@@ -287,6 +287,7 @@ export class LibraryCatalogue {
                 proxyPercent: processingProxy ? (localProxy ? current.percent : record?.claim?.percent) : undefined,
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
                 mediaReadiness: readiness, analysisTasks: { transcript: analysisState },
+                hasInsights: entry.transcript?.outcome === 'speech' && analysisState === 'complete' && analysis?.hasInsights === true,
             };
         });
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,

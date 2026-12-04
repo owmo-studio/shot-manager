@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1-rc.2 - 2026-12-04
+
+- The Insights star appears only when analysis finds tags. Queued shots, empty results, and older unconfirmed results have no icon. A spinner shows active work, and the red **!** on a failed shot retries analysis.
+
 ## 1.6.1-rc.1 - 2026-12-04
 
 - Enabling Worker Mode or launching with it enabled reports missing Ollama tools and model setup instructions in Session diagnostics, even when the Library has no transcripts waiting for analysis.

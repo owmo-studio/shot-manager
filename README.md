@@ -125,7 +125,7 @@ When Worker Mode starts, **Session diagnostics** lists any missing Ollama execut
 
 A tagging Worker checks new and existing Library transcripts. It sends one shot’s dialogue to a local Ollama process and asks for up to eight contextual entries. The Worker splits compound entries into individual tags and commits new tags to the shot. Edit these tags like any other. Library text search matches singular and plural terms such as `tool` and `tools`.
 
-The four-point sparkle at the top right of a Library thumbnail is dim while analysis is pending and solid white when complete. During Transcript Analysis, the shot shows a spinner and a moving white bar along the bottom of its thumbnail. The Processing Queue bar also animates while the local Worker analyzes a transcript. No Transcript and successful analysis with zero entries both count as complete. Click a red **!** to retry failed analysis. Export can start as soon as the media is ready.
+The **Insights** indicator at the top right of a Library thumbnail shows a spinner during analysis and a white four-point star when analysis finds tags. Queued shots, shots without speech, and analyses that find zero tags have no icon. Earlier Workers recorded only that analysis finished, so their results stay blank until a future analysis confirms insights. Click a red **!** on the thumbnail to retry a failure. During analysis, a white bar moves along the thumbnail and the local Worker’s Processing Queue bar animates. Export can start as soon as the media is ready.
 
 Reprocessing a transcript makes its replacement eligible for tagging again. Existing tags stay on the shot. A Worker can add a previously removed tag if the new analysis returns it.
 

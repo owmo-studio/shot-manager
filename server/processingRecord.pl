@@ -235,7 +235,10 @@ elsif ($operation eq 'finish-analysis' && $kind eq 'analysis') {
             die $failure;
         };
     }
-    $record->{completed} = JSON::PP::true unless $claim->{transcriptRemoved};
+    unless ($claim->{transcriptRemoved}) {
+        $record->{completed} = JSON::PP::true;
+        $record->{hasInsights} = @$tags ? JSON::PP::true : JSON::PP::false;
+    }
     delete $record->{claim}; delete $record->{error};
 }
 elsif ($operation eq 'publish') {

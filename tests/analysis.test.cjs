@@ -111,7 +111,9 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             }
             throw Error('Timed out waiting for analysis '+state);
         }
-        assert.equal((await refresh()).analysisTasks.transcript,'complete');
+        const noSpeech = await refresh();
+        assert.equal(noSpeech.analysisTasks.transcript,'complete');
+        assert.equal(noSpeech.hasInsights, false, 'A shot with no speech has no insights');
         await catalogue.retryAnalysis(id);
         assert.equal(calls,0);
         await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
@@ -136,6 +138,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await until('processing');
         await finishInference();
         const done=await until('complete');
+        assert.equal(done.hasInsights, true);
         assert.deepEqual((await readMeta()).tags,['audio','café','troubleshooting']);
         assert.equal((await readMeta()).metadata.frameRate.average, metadata.metadata.frameRate.average);
         assert.deepEqual((await readMeta()).extra,{keep:true});
@@ -150,7 +153,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
         await until('processing');
         await finishInference();
-        await until('complete');
+        assert.equal((await until('complete')).hasInsights, false, 'Existing tags do not turn an empty analysis into insights');
         await refresh();
         assert.equal(calls,3,'An empty generated list counts as complete');
         const restart = await catalogue.previewReprocess([id]);

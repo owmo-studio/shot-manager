@@ -398,7 +398,8 @@ if (!process.versions.electron) {
             const emptyRecord = fs.readFileSync(transcriptPath);
             const analysisPath = join(root, 'library', publishedId + '.analyzing.json');
             const indicator = state => `!!document.querySelector('[data-analysis-readiness="${state}"]')`;
-            await until(() => js(indicator('complete')), 'No Transcript satisfies Analysis');
+            const noIndicator = `!!document.getElementById('shot-${publishedId}') && !document.querySelector('[data-analysis-readiness]')`;
+            await until(() => js(noIndicator), 'No Transcript leaves the thumbnail clear');
             fs.writeFileSync(transcriptPath, JSON.stringify({ ...JSON.parse(emptyRecord), outcome: 'speech',
                 executableSha256: 'a'.repeat(64), recognition: { transcription: [{ text: ' Test', tokens: [{ text:' Test', t_dtw:0 }] }] } }));
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
@@ -406,7 +407,7 @@ if (!process.versions.electron) {
             await until(() => js(indicator('error')), 'Analysis retry indicator appears');
             assert.equal(await js(`!!document.querySelector('[data-media-readiness="filled"]') && !document.getElementById('shot-${publishedId}').classList.contains('bg-red-500/15')`), true);
             await click('Retry failed analysis');
-            await until(() => js(indicator('pending')), 'Explicit retry leaves analysis pending with Workers offline');
+            await until(() => js(noIndicator), 'Explicit retry clears the failed indicator while queued');
             fs.writeFileSync(analysisPath, JSON.stringify({version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000}}));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('processing')), 'A remote claim spins the analysis indicator');
@@ -427,12 +428,18 @@ if (!process.versions.electron) {
             fs.writeFileSync(metadataPath, JSON.stringify(tagged));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`!!document.getElementById('shot-${publishedId}')`), 'A newly published singular tag matches the active plural search');
+            fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, completed:true, hasInsights:true}));
+            await js('window.desktop.refreshCatalogue()');
+            await until(() => js(`!!document.querySelector('[data-analysis-readiness="complete"][aria-label="Insights ready"]')`), 'Confirmed insights show the star');
+            fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, completed:true}));
+            await js('window.desktop.refreshCatalogue()');
+            await until(() => js(noIndicator), 'Legacy results stay blank even when the shot has tags');
             await fillAttribute('Search shots', '');
             fs.writeFileSync(metadataPath, originalMetadata);
             fs.unlinkSync(analysisPath);
             fs.writeFileSync(transcriptPath, emptyRecord);
             await js('window.desktop.refreshCatalogue()');
-            await until(() => js(indicator('complete')), 'Completed no-speech fixture restored');
+            await until(() => js(noIndicator), 'Completed no-speech fixture has no Insights icon');
             assert.equal(await js(`!!${cardAnalysisBar}`), false, 'Completing analysis removes the shot bar');
             assert.equal(await js(`document.querySelector('[aria-label^="Filter shots by device:"]').getAttribute('aria-pressed')`),'false','Library starts with its own filters');
             await js(`document.querySelector('[aria-label^="Filter shots by device:"]').click()`);
