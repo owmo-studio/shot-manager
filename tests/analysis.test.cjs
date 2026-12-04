@@ -1,10 +1,44 @@
 // Worker claims, publication and polling use a disposable Library. Only inference is stubbed.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { dirname, join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { randomUUID } = require('node:crypto');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+async function checkAnalysisSetup(TranscriptAnalyzer, root) {
+    const previousPath = process.env.PATH, previousModels = process.env.SHOT_MANAGER_OLLAMA_MODELS;
+    const bin = join(root, 'tools'), models = join(root, 'models');
+    const manifest = join(models, 'manifests/registry.ollama.ai/library/qwen3/4b-instruct');
+    const analyzer = new TranscriptAnalyzer();
+    const warnings = [];
+    analyzer.onWarning = message => warnings.push(message);
+    try {
+        await fs.mkdir(bin);
+        process.env.PATH = bin;
+        process.env.SHOT_MANAGER_OLLAMA_MODELS = models;
+        assert.equal(await analyzer.available({ startServer: false }), false);
+        assert.match(warnings[0], /brew install ollama/);
+        assert.match(warnings[0], /qwen3:4b-instruct --installed/);
+        assert.equal(await analyzer.available(), false);
+        assert.equal(warnings.length, 1, 'Repeating a probe does not flood diagnostics');
+        await fs.writeFile(join(bin, 'ollama'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        assert.equal(await analyzer.available(), false);
+        assert.doesNotMatch(warnings[1], /brew install ollama/);
+        assert.match(warnings[1], /qwen3:4b-instruct --installed/);
+        await fs.mkdir(dirname(manifest), { recursive: true });
+        await fs.writeFile(manifest, '{}');
+        assert.equal(await analyzer.available({ startServer: false }), true, 'An idle Worker checks setup without starting Ollama');
+        await fs.unlink(join(bin, 'ollama'));
+        assert.equal(await analyzer.available(), false);
+        assert.match(warnings[2], /brew install ollama/);
+        assert.doesNotMatch(warnings[2], /setup-resources/);
+    } finally {
+        analyzer.stop();
+        if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+        if (previousModels === undefined) delete process.env.SHOT_MANAGER_OLLAMA_MODELS; else process.env.SHOT_MANAGER_OLLAMA_MODELS = previousModels;
+    }
+}
 
 (async () => {
     const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'shot-manager-analysis-')));
@@ -20,6 +54,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         const mod = new (require('node:module'))(__filename, module);
         mod.paths = module.paths;
         mod._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
+        await checkAnalysisSetup(mod.exports.TranscriptAnalyzer, root);
         const { analysisTags, emptyTranscript, emptyVideoMetadata, inspectLibrary, readExportOwner,
             LibraryCatalogue, ShotScanner, ProxyQueue, IngestQueue, analysisReadiness } = mod.exports;
         assert.deepEqual(analysisTags(JSON.stringify({ entries: ['audio troubleshooting', 'usb-c', 'audio/mic', 'café_録音'] })),

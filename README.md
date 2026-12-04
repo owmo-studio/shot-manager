@@ -121,6 +121,8 @@ Transcription uses the first audio stream from the Library original. For both co
 
 ### Transcript Analysis
 
+When Worker Mode starts, **Session diagnostics** lists any missing Ollama executable or tagging model on that Mac and how to install it. A Worker can still generate proxies and transcribe footage while tagging is pending.
+
 A tagging Worker checks new and existing Library transcripts. It sends one shot’s dialogue to a local Ollama process and asks for up to eight contextual entries. The Worker splits compound entries into individual tags and commits new tags to the shot. Edit these tags like any other. Library text search matches singular and plural terms such as `tool` and `tools`.
 
 The four-point sparkle at the top right of a Library thumbnail is dim while analysis is pending and solid white when complete. During Transcript Analysis, the shot shows a spinner and a moving white bar along the bottom of its thumbnail. The Processing Queue bar also animates while the local Worker analyzes a transcript. No Transcript and successful analysis with zero entries both count as complete. Click a red **!** to retry failed analysis. Export can start as soon as the media is ready.

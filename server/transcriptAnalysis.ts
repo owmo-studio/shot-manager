@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { normalizeTag } from '../shared/organization';
 import { readLibraryAsset, type LibraryLocation } from './library';
-import { transcriptSizeLimit, validateTranscript } from './transcript';
+import { findWorkerTool, transcriptSizeLimit, validateTranscript } from './transcript';
 
 const model = 'qwen3:4b-instruct';
 const prompt = [
@@ -38,6 +38,8 @@ export function analysisTags(content: string): string[] {
 }
 
 export class TranscriptAnalyzer {
+    onWarning?: (message: string) => void;
+    private lastWarning?: string;
     private generation = 0;
     private child?: ChildProcess;
     private address?: string;
@@ -67,17 +69,37 @@ export class TranscriptAnalyzer {
         });
     }
 
-    async available() {
+    async available({ startServer = true } = {}) {
         const generation = this.generation;
         const directory = process.env.SHOT_MANAGER_OLLAMA_MODELS ?? join(process.cwd(), 'resources', 'Ollama');
+        const modelSetup = `Install ${model} in ${directory}. For the standard app, run ` +
+            `\`python3 scripts/setup-resources.py ${model} --installed\` from the Shot Manager source checkout.`;
+        let warning: string | undefined;
         try {
-            if (!(await stat(directory)).isDirectory() || generation !== this.generation) return false;
-            const address = this.address ?? await (this.startup ??= this.start(directory));
-            const res = await fetch(address + '/api/tags', { signal: AbortSignal.timeout(3000), redirect: 'error' });
-            if (!res.ok) return false;
-            const data = await res.json() as { models: { name: string }[] };
-            return data.models.some(item => item.name === model);
-        } catch { return false; }
+            const manifest = join(directory, 'manifests', 'registry.ollama.ai', 'library', ...model.split(':'));
+            const [ollama, file] = await Promise.all([findWorkerTool('ollama'), stat(manifest).catch(error => {
+                if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+                return undefined;
+            })]);
+            if (generation !== this.generation) return false;
+            const missing = [];
+            if (!ollama) missing.push('Install Ollama on this Mac with `brew install ollama`.');
+            if (!file?.isFile()) missing.push(modelSetup);
+            if (missing.length) warning = missing.join(' ');
+            else if (startServer) {
+                const address = this.address ?? await (this.startup ??= this.start(directory));
+                const res = await fetch(address + '/api/tags', { signal: AbortSignal.timeout(3000), redirect: 'error' });
+                if (!res.ok) throw new Error('Ollama HTTP ' + res.status);
+                const data = await res.json() as { models: { name: string }[] };
+                if (!data.models.some(item => item.name === model)) warning = modelSetup;
+            }
+        } catch (error) {
+            warning = `Could not check Ollama on this Mac. ${error instanceof Error ? error.message : String(error)}`;
+        }
+        if (generation !== this.generation) return false;
+        if (warning && warning !== this.lastWarning) this.onWarning?.(warning);
+        this.lastWarning = warning;
+        return !warning;
     }
 
     async analyze(location: LibraryLocation, id: string, signal: AbortSignal) {
@@ -99,6 +121,7 @@ export class TranscriptAnalyzer {
 
     stop() {
         this.generation++;
+        this.lastWarning = undefined;
         this.child?.kill();
         this.child = undefined; this.address = undefined; this.startup = undefined;
     }

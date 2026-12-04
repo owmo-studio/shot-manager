@@ -18,22 +18,23 @@ const legacyBuildCommit = '4979e04f5dcaccb36057e059bbaed8a2f5288315';
 const recipe = 'small.en-dtw-v1';
 const workerHome = join(homedir(), 'Library', 'Application Support', 'Shot Manager', 'Whisper');
 
+export async function findWorkerTool(name: string) {
+    const paths = (process.env.PATH ?? '').split(':').filter(path => path.startsWith('/')).map(path => join(path, name));
+    if (name === 'whisper-cli') paths.push(join(workerHome, 'bin', name));
+    for (const path of paths) {
+        try {
+            await access(path, constants.X_OK);
+            if ((await stat(path)).isFile()) return path;
+        } catch { /* Try the next tool location. */ }
+    }
+}
+
 export async function workerRequirements() {
     const missing: string[] = [];
     const commands = ['ffmpeg', 'ffprobe', 'whisper-cli'];
     let cli: string | undefined;
     for (const name of commands) {
-        const paths = (process.env.PATH ?? '').split(':').filter(path => path.startsWith('/')).map(path => join(path, name));
-        if (name === 'whisper-cli') paths.push(join(workerHome, 'bin', name));
-        let found: string | undefined;
-        for (const path of paths) {
-            try {
-                await access(path, constants.X_OK);
-                if (!(await stat(path)).isFile()) continue;
-                found = path;
-                break;
-            } catch { /* Try the next tool location. */ }
-        }
+        const found = await findWorkerTool(name);
         if (!found) missing.push(name);
         if (name === 'whisper-cli') cli = found;
     }

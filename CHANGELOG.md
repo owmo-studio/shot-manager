@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1-rc.1 - 2026-12-04
+
+- Enabling Worker Mode or launching with it enabled reports missing Ollama tools and model setup instructions in Session diagnostics, even when the Library has no transcripts waiting for analysis.
+
 ## 1.6.0 - 2026-12-04
 
 - Workers use local Ollama to suggest up to eight entries from each new or existing speech transcript. Shot Manager splits compound entries into searchable tags and saves new tags alongside your own. You can edit or remove them at any time. [Worker setup](README.md#install)

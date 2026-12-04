@@ -114,14 +114,19 @@ export class ProxyQueue {
     private missingRequirements: string[] = [];
     async setWorkerEnabled(enabled: boolean) {
         this.workerEnabled = enabled;
-        this.missingRequirements = enabled ? (await workerRequirements()).missing : [];
-        if (!enabled) {
+        if (enabled) {
+            const [requirements] = await Promise.all([workerRequirements(), this.analyzer.available({ startServer: false })]);
+            if (!this.workerEnabled) return;
+            this.missingRequirements = requirements.missing;
+            this.schedule();
+        } else {
+            this.missingRequirements = [];
             this.jobs = [];
             this.current?.controller.abort(pauseInterruption);
             await this.current?.run;
             this.analyzer.stop();
             this.canAnalyze = false;
-        } else this.schedule();
+        }
         this.onChange?.();
     }
     private closed = false;
