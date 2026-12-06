@@ -222,12 +222,15 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
         const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};
+        const finishedPercent = [];
+        fifo.onProcessed = () => { finishedPercent.push(fifo.status().current.percent); };
         fifo.inspectCapabilities = worker.inspectCapabilities;
         await fifo.setWorkerEnabled(true);
         fifo.setLibraryJobs([{shot:{id:'newer'},location:await inspect(),store:fakeStore,queuedAt:200,priority:true},
             {shot:{id:'older'},location:await inspect(),store:fakeStore,queuedAt:100,priority:false}]);
         for(let i=0;i<50 && order.length<2;i++) await sleep(10);
         assert.deepEqual(order,['older','newer'],'Requesting Export does not jump a shot ahead of older work');
+        assert.deepEqual(finishedPercent, [100, 100], 'Published jobs report full progress before the Worker moves on');
         await fifo.close();
         console.log('PASS: capability snapshot, single claim, timed frames, no audio, checkpoint reuse, concurrent tags, failure gate and reprocess.');
     } finally {

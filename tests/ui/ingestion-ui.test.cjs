@@ -417,7 +417,17 @@ if (!process.versions.electron) {
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('processing')), 'A remote claim spins the analysis indicator');
             const cardAnalysisBar = `document.querySelector('#shot-${publishedId} [data-work-type="analysis"]')`;
-            assert.equal(await js(`(()=>{const bar=${cardAnalysisBar};return bar?.tagName==='PROGRESS' && bar.getBoundingClientRect().height===6})()`),true);
+            assert.equal(await js(`(()=>{const bar=${cardAnalysisBar};return bar?.matches('progress:indeterminate') && bar.getBoundingClientRect().height===6})()`),true);
+            const analysisClaim = JSON.parse(fs.readFileSync(analysisPath));
+            analysisClaim.claim.percent = 35;
+            fs.writeFileSync(analysisPath, JSON.stringify(analysisClaim));
+            await js('window.desktop.refreshCatalogue()');
+            await until(() => js(`(() => {
+                const insights = ${cardAnalysisBar};
+                const proxy = document.querySelector('#shot-${publishedId} progress[aria-label="Proxy"]');
+                return proxy?.value === 100 && insights?.value === 35 && insights.getAttribute('aria-label') === 'Insights'
+                    && proxy.getBoundingClientRect().right <= insights.getBoundingClientRect().left;
+            })()`), 'Completed Proxy and running Insights have separate visible progress tracks');
             assert.equal(await js(`!!document.querySelector('[data-media-readiness="claimed"]')`),true);
             const metadataPath = join(root, 'library', publishedId + '.metadata.json');
             const originalMetadata = fs.readFileSync(metadataPath);
@@ -508,8 +518,8 @@ if (!process.versions.electron) {
             await js(`(async()=>{ await window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:''}); const r=await window.desktop.reviewLibraryCommit(['${publishedId}']); await window.desktop.startLibraryCommit(r.token,['${publishedId}']); })()`);
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active,'Library reset Commit');
             await until(()=>js(`!document.querySelector('[data-shot-status="changes-pending"]')`),'Reset Library draft settles');
+            await until(() => js(`document.querySelector('#clip-inspector [aria-label^="Stop selected"]')?.disabled`),'Library Stop is disabled for idle clips');
             assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Delete','Library icon button order');
-            assert.ok(await js(`document.querySelector('#clip-inspector [aria-label^="Stop selected"]').disabled`),'Library Stop is disabled for idle clips');
             assert.equal(await js(`document.querySelector('#clip-inspector button[aria-label="Delete"]').disabled`),false,'Delete is enabled for editable Library clips');
             await click('Export');
             await until(()=>js(`document.querySelectorAll('[data-sync-included]').length===1 && document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(join(root,'destination'))})`),'Export reviews selected Library clip and native-picked destination');
@@ -574,10 +584,12 @@ if (!process.versions.electron) {
             assert.equal(await js(`(() => {
                 const thumbnail = document.querySelector('#shot-${syncSecondId} [data-shot-thumbnail]');
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');
+                const insights = thumbnail.querySelector('progress[aria-label="Insights"]');
                 const dot = thumbnail.querySelector('[data-media-readiness="claimed"]');
                 const proxy = thumbnail.querySelector('[aria-label="Proxy: Processing"] svg');
                 return dot?.classList.contains('bg-yellow-400') && getComputedStyle(dot).animationName === 'none' && !!proxy
-                    && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6;
+                    && bar?.value === 42 && bar.dataset.remote === 'true' && bar.getBoundingClientRect().height === 6
+                    && insights?.value === 0 && !insights.matches(':indeterminate');
             })()`),true,'A processing thumbnail has a solid readiness dot, a proxy indicator, and a Worker progress bar');
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
@@ -913,7 +925,7 @@ if (!process.versions.electron) {
                 position: 1,
                 total: 3,
                 tasks: { completed: 2, total: 5, percent: 48, proxiesRemaining: 1, transfersRemaining: 2 },
-                work: {paused:false,busy:true,encoding:true,queued:1,scratchPath:null,current:{id:ingested.id,percent:61}},
+                work: {paused:false,busy:true,encoding:true,queued:1,scratchPath:null,current:{id:ingested.id,kind:'proxy',percent:62}},
                 errors: [],
                 libraryPath: join(root, "library"),
                 current: { id: ingested.id, filename: ingested.filename, phase: "transferring", percent: 42, kind:'commit' },
@@ -931,22 +943,29 @@ if (!process.versions.electron) {
                 null,
                 "Footer uses task counts without an aggregate progress bar",
             );
-            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'61','Proxy bar shows the active encode');
+            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'31','Processing shows half the active Proxy percentage');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit bar shows the active clip');
             const commitOnlyStatus = statusOverride;
+            for (const [kind, percent] of [['proxy', 100], ['analysis', 0]]) {
+                statusOverride = { ...statusOverride, revision: statusOverride.revision + 1,
+                    work: { ...statusOverride.work, current: { id: ingested.id, kind, percent } } };
+                backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
+                await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuenow="50"]')`),
+                    'The handoff from Proxy to Insights is halfway through the shot');
+            }
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1,
                 tasks: { ...statusOverride.tasks, proxiesRemaining: 3 },
-                work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', stage: 'Selecting shot tags', percent: 90 } } };
+                work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', stage: 'Analyzing frames', percent: 40 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuenow="90"]')`),
-                'Analysis advances the Processing bar');
+            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuenow="70"]')`),
+                'Insights at 40% puts the shot at 70%');
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-work-kind="proxy"] div > span'), s => s.textContent)`),
                 ['Processing', '3'], 'The queue heading shows its name and total during Analysis');
             statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...commitOnlyStatus.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 2 exports' && document.querySelector('[aria-label="Export progress"]')?.getAttribute('aria-valuenow')==='73'`),'Export progress coexists with proxy/Commit counts');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit and Export report separate simultaneous percentages');
-            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'61','Encoding remains independent of both transfers');
+            assert.equal(await js(`document.querySelector('[aria-label="Processing progress"]').getAttribute('aria-valuenow')`),'31','Encoding remains independent of both transfers');
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1, tasks: { ...statusOverride.tasks, proxiesRemaining: 0, transfersRemaining: 0 } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='0 processing jobs, 0 commits, 2 exports'`),'Export-only work stays visible');
@@ -955,7 +974,7 @@ if (!process.versions.electron) {
             await until(()=>js(`document.querySelector('[data-work-kind="commit"]').getAttribute('data-active')==='true' && document.querySelector('[aria-label="Commit progress"]')?.getAttribute('aria-valuenow')==='42' && document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports'`),'Commit progress stays independent after Export work finishes');
             const sharedQueueReads=ingestReads;
             await click('Library');
-            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports' && document.querySelector('[aria-label="Processing progress"]')?.getAttribute('aria-valuenow')==='61'`),'Library keeps shared queue progress');
+            await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 0 exports' && document.querySelector('[aria-label="Processing progress"]')?.getAttribute('aria-valuenow')==='31'`),'Library keeps shared queue progress');
             await click('Import');
             await until(()=>js(`document.querySelector('[aria-label="Commit progress"]')?.getAttribute('aria-valuenow')==='42'`),'Import keeps shared transfer progress');
             assert.equal(ingestReads,sharedQueueReads,'Switching tabs never reloads queue status');

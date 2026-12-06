@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.7 - 2026-12-06
+
+- Library thumbnails show separate Proxy and Insights progress bars while a Worker processes a shot. The bottom Processing bar shows overall shot progress, with half allocated to Proxy and half to Insights.
+
 ## 1.7.0-rc.6 - 2026-12-06
 
 - Publishing Analysis tags in the background keeps a clean Library shot neutral while the local draft refreshes.

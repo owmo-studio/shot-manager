@@ -223,6 +223,7 @@ export class ProxyQueue {
                 current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
                     () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper);
+                if (completed) progress(100, current.stage);
                 await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;
                 if (kind !== 'analysis') this.error = undefined;

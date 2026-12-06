@@ -36,9 +36,14 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     const proxies = status.work?.libraryProcessingCount ?? status.tasks?.proxiesRemaining ?? 0;
     const commits = (status.tasks?.transfersRemaining ?? 0) + (status.metadataPending ?? 0);
     const exports = status.tasks?.syncsRemaining ?? 0;
+    const processing = status.work?.current;
+    const shotProgress = processing && {
+        id: processing.id,
+        percent: (processing.kind === 'analysis' ? 50 : 0) + Math.floor(Math.max(0, Math.min(100, processing.percent)) / 2),
+    };
     const queues = [
         { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Processing progress', count: proxies,
-            current: status.work?.current, paused: status.work?.paused || status.pausedQueues?.proxy,
+            current: shotProgress, paused: status.work?.paused || status.pausedQueues?.proxy,
             working: status.work?.encoding, color: 'bg-yellow-400' },
         { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,
             current: status.current, paused: status.pausedQueues?.commit, working: !!status.current || status.metadataActive, color: 'bg-blue-500' },

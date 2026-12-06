@@ -27,6 +27,19 @@ const progressLabels = {
 };
 type ShotProgress = { kind: keyof typeof progressLabels; percent?: number; remote?: boolean };
 
+function ShotProgressBar({ job, label }: { job: ShotProgress; label?: string }) {
+    const value = job.percent === undefined ? (job.remote ? undefined : 0) : Math.max(0, Math.min(100, job.percent));
+    const title = progressLabels[job.kind] + (value === undefined ? '' : `: ${value}%`);
+    return <span className="block min-w-0" title={title}>
+        {label && <span aria-hidden="true" className="flex items-center justify-between gap-1 bg-black/70 px-1.5 text-[10px] leading-4 text-white">
+            <span>{label}</span><span className="tabular-nums">{value === undefined ? '…' : `${value}%`}</span>
+        </span>}
+        <progress data-shot-progress data-work-type={job.kind} data-remote={job.remote || undefined}
+            aria-label={label ?? progressLabels[job.kind]} max={100} value={value}
+            className="shot-work-progress block h-[6px] w-full" />
+    </span>;
+}
+
 function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
     const label = 'Proxy: ' + ({processing: 'Processing', ready: 'Ready', missing: 'Queued'})[state];
     return <span role="img" aria-label={label} title={label} className={state === 'missing' ? 'text-white/40' : 'text-white'}>
@@ -107,7 +120,7 @@ function ShotCard({
                   : shot.ingestState === "changes-pending" && !inactive
                     ? "ingest-card-needs-sync"
                     : "";
-    const proxyLibrary = shot.proxyState === "ready" && shot.proxyLocation === "library";
+    const proxyReady = shot.libraryProxyReady ?? (shot.proxyState === "ready" && shot.proxyLocation === "library");
     const proxyEncoding = shot.proxyState === "encoding";
     const analysisRunning = mode === 'library' && shot.analysisTasks?.shot === 'processing';
     const processing = proxyEncoding || analysisRunning;
@@ -119,13 +132,14 @@ function ShotCard({
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
     const transferring = shot.ingestState === "processing" && !metadataSaving;
     const working = transferring || metadataSaving;
-    const jobs: ShotProgress[] = [];
-    if (transferring) jobs.push({kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0});
-    if (proxyEncoding) jobs.push({kind: 'proxy', percent: shot.proxyPercent, remote: shot.remoteProxy});
-    if (analysisRunning) jobs.push({kind: 'analysis', percent: shot.analysisPercent, remote: shot.remoteAnalysis});
-    const local = jobs.find(job => !job.remote);
-    const remote = jobs.find(job => job.remote);
-    const primary = local ?? remote;
+    const transfer: ShotProgress | undefined = transferring
+        ? {kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0} : undefined;
+    const proxy: ShotProgress = {kind: 'proxy', remote: shot.remoteProxy,
+        percent: proxyEncoding ? shot.proxyPercent : proxyReady ? 100 : 0};
+    const insights: ShotProgress = {kind: 'analysis', remote: shot.remoteAnalysis,
+        percent: analysisRunning ? shot.analysisPercent : 0};
+    const showTaskBars = mode === 'library' && processing;
+    const primary = transfer ?? (proxyEncoding ? proxy : analysisRunning ? insights : undefined);
     const activity =
         metadataSaving
             ? "Saving metadata"
@@ -226,7 +240,7 @@ function ShotCard({
                         className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${readinessColors[indicatorState]}`}
                     >{indicatorState === 'unavailable' ? '!' : null}</span>}
                     {mode === 'library' && <span className="absolute left-7 top-1 z-10 flex items-center gap-2 drop-shadow-sm">
-                        <ProxyIcon state={(shot.libraryProxyReady ?? proxyLibrary) ? 'ready' : proxyEncoding ? 'processing' : 'missing'} />
+                        <ProxyIcon state={proxyReady ? 'ready' : proxyEncoding ? 'processing' : 'missing'} />
                     </span>}
                     {(working || primary) && (
                         <span data-shot-activity={working ? 'transfer' : primary?.kind} role="status" className="sr-only">
@@ -266,24 +280,17 @@ function ShotCard({
                             const label = field === 'group' ? 'Group' : 'Camera';
                             return value ? <span key={field} data-shot-tag={field}
                                 title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute ${'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
+                                className={`absolute ${showTaskBars ? 'bottom-7' : 'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
                                 {value}
                             </span> : null;
                     })}
-                    {[local, remote].map(job => job && (
-                        <progress
-                            key={job.kind}
-                            data-remote={job.remote || undefined}
-                            data-overlay={job === local && !!remote || undefined}
-                            data-shot-progress
-                            data-work-type={job.kind}
-                            aria-label={progressLabels[job.kind]}
-                            title={progressLabels[job.kind]}
-                            max={100}
-                            value={job.percent === undefined ? (job.remote ? undefined : 0) : Math.max(0, Math.min(100, job.percent))}
-                            className="shot-work-progress absolute bottom-0 left-0 z-20 block h-[6px] w-full"
-                        />
-                    ))}
+                    {primary && <span className="absolute inset-x-0 bottom-0 z-20">
+                        {transfer && <ShotProgressBar job={transfer} />}
+                        {showTaskBars ? <span className="grid grid-cols-2 gap-px">
+                            <ShotProgressBar job={proxy} label="Proxy" />
+                            <ShotProgressBar job={insights} label="Insights" />
+                        </span> : proxyEncoding && <ShotProgressBar job={proxy} />}
+                    </span>}
 
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">

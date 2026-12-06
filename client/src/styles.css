@@ -81,15 +81,6 @@ body {
   background: #facc15;
 }
 
-.shot-work-progress[data-overlay="true"] {
-  z-index: 21;
-  background: transparent;
-}
-
-.shot-work-progress[data-overlay="true"]::-webkit-progress-bar {
-  background: transparent;
-}
-
 .shot-work-progress[data-remote="true"]::-webkit-progress-value,
 .shot-work-progress:indeterminate::-webkit-progress-bar {
   background: repeating-linear-gradient(120deg, #facc15 0 5px, #524621 5px 10px);
