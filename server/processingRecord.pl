@@ -68,6 +68,14 @@ sub reviewed_identity {
 
 # Transfers share a read-only lock on the Library original. Reprocess holds the
 # exclusive counterpart while checking the reviewed files and clearing results.
+if ($operation eq 'use-metadata') {
+    my $mutex = processing_lock(".$id.analyzing.lock");
+    $| = 1;
+    print "ready\n";
+    my $unused;
+    sysread(STDIN, $unused, 1);
+    exit;
+}
 if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 'reset') {
     die "Invalid Library source" unless $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
     my $mode = $operation eq 'use-source' ? O_SHLOCK : O_EXLOCK;
@@ -100,22 +108,11 @@ if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 
     if ($operation eq 'reset') {
         @locks = map { processing_lock(".$id.$_.lock") } qw(processing transcribing analyzing);
     }
-    my @results = map { "$id.$_" } qw(proxy.mov transcript.json processing.json transcribing.json analyzing.json);
+    my @results = map { "$id.$_" } qw(proxy.mov transcript.json processing.json transcribing.json analyzing.json insights.json);
     my @snapshot = map { reviewed_identity($_) } ($source, "$id.metadata.json", @results);
-    # Leave a live analysis claim alone. Renewing its lease must not invalidate
-    # a review of the media that the user actually asked to reprocess.
-    my $active_analysis;
-    if (defined $snapshot[6]) {
-        my $data = read_record($results[4]);
-        my $analysis = defined($data) ? decode_json($data) : undef;
-        if ($analysis && $analysis->{claim} && $analysis->{claim}{until} > time * 1000) {
-            $active_analysis = $analysis;
-            $snapshot[6] = undef;
-        }
-    }
     die "Library shot changed. Review again." unless defined $snapshot[0] && defined $snapshot[1]
         && index($snapshot[0], "$held[0]:$held[1]:") == 0;
-    for my $name (@results[2,3]) {
+    for my $name (@results[2,3,4]) {
         my $data = read_record($name);
         next unless defined $data;
         my $r = decode_json($data);
@@ -127,26 +124,13 @@ if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 
     my $snapshot = encode_json(\@snapshot);
     if ($operation eq 'review-reset') { print $snapshot; exit; }
     die "Library files changed. Review Reprocess Shots again.\n" unless $snapshot eq $detail;
-    my %clear;
-    die "Choose results to reprocess" unless @file_args;
-    for my $selected (@file_args) {
-        die "Invalid processing selection" unless $selected eq 'proxy' || $selected eq 'transcript';
-        my @files = $selected eq 'proxy' ? @results[0,2] : @results[1,3];
-        @clear{@files} = (1, 1);
-        $clear{$results[4]} = 1 if $selected eq 'transcript';
-    }
-    if ($clear{$results[4]} && $active_analysis && defined $snapshot[3]) {
-        # Its tags may still be published, but the next transcript gets a turn.
-        $active_analysis->{claim}{transcriptRemoved} = JSON::PP::true;
-        write_record($active_analysis, $results[4]);
-    }
-    for my $i (4, 0..3) {
-        next unless $clear{$results[$i]};
+    for my $i (4, 5, 0..3) {
         my $expected = $snapshot[$i + 2];
         next unless defined $expected;
         die "Library file changed. Review again." unless (reviewed_identity($results[$i]) // '') eq $expected;
         unlink($results[$i]) or die "Could not clear $results[$i]: $!";
     }
+    write_record({ version => 1, requests => {}, queuedAt => int(time * 1000) }, "$id.processing.json");
     print "1";
     exit;
 }
@@ -173,16 +157,30 @@ elsif ($operation eq 'queue') {
     # The scan can predate another Worker's publication or queue entry.
     my @result = lstat($output);
     die "Inspect Library result: $!" unless @result || $! == ENOENT;
-    if (@result) { $ok = $changed = 0; }
+    if ($kind eq 'analysis' && $record->{completed} && !$record->{recipe}) {
+        delete $record->{completed}; delete $record->{hasInsights};
+    }
+    elsif ($kind eq 'analysis' ? $record->{completed} : @result) { $ok = $changed = 0; }
     elsif ($live || (defined $bytes && !$claim && !$record->{error})) { $changed = 0; }
     else { delete $record->{error}; delete $record->{claim}; }
 }
 elsif ($operation eq 'claim') {
     my $unavailable = $kind eq 'analysis'
-        ? ($record->{completed} || $record->{error} || !-f "$id.transcript.json" || -l "$id.transcript.json")
+        ? (!defined $source || $source !~ /^\Q$id\E\.source\.[a-z0-9]+$/ || !-f $source || -l $source || $record->{completed} || $record->{error} || !-s "$id.proxy.mov" || !-f "$id.proxy.mov" || -l "$id.proxy.mov")
         : lstat($output);
     if ($live || $unavailable || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }
-    else { $record->{claim} = { token => $token, until => $now + $lease }; delete $record->{error}; }
+    else { $record->{claim} = { token => $token, until => $now + $lease }; delete $record->{error};
+        if ($kind eq 'analysis') {
+            $record->{claim}{proxy} = reviewed_identity("$id.proxy.mov");
+            $record->{claim}{source} = reviewed_identity($source) if defined $source && $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
+        }
+    }
+}
+elsif ($operation eq 'invalidate-input' && $kind eq 'analysis') {
+    if (!$live && $record->{completed} && ($record->{inputIdentity} // '') eq $detail) {
+        delete @{$record}{qw(completed hasInsights error claim recipe inputIdentity)};
+        $record->{queuedAt} = int($now);
+    } else { $ok = $changed = 0; }
 }
 elsif ($operation eq 'retry-analysis' && $kind eq 'analysis') {
     if ($record->{error} && -f "$id.metadata.json" && !-l "$id.metadata.json") {
@@ -193,9 +191,32 @@ elsif ($operation eq 'retry-analysis' && $kind eq 'analysis') {
 elsif (!$owns) { $ok = $changed = 0; }
 elsif ($operation eq 'renew') {
     $claim->{until} = $now + $lease;
+    $claim->{stage} = $source if defined $source && length($source) <= 100;
     $claim->{percent} = 0 + $detail if defined($detail) && $detail =~ /^(?:[0-9]{1,2}|100)$/;
 }
-elsif ($operation eq 'finish-analysis' && $kind eq 'analysis') {
+elsif ($kind eq 'analysis' && ($operation eq 'checkpoint' || $operation eq 'finish-analysis' || $operation eq 'merge-tags')) {
+    die "Library media changed during analysis" unless defined $claim->{source} && ($claim->{source} eq (reviewed_identity($source) // ''))
+        && $claim->{proxy} eq (reviewed_identity("$id.proxy.mov") // '') && -f "$id.metadata.json" && !-l "$id.metadata.json";
+    if ($operation eq 'checkpoint') {
+        die "Invalid checkpoint" unless $detail eq 'insights' || $detail eq 'transcript';
+        my $part = "$prefix.$token.$detail.partial";
+        my @st = lstat($part);
+        die "Staged checkpoint changed" unless @st && S_ISREG($st[2]) && $st[3] == 1 && "$st[0]:$st[1]:$st[7]" eq $file_args[0];
+        reviewed_identity("$id.$detail.json");
+        rename($part, "$id.$detail.json") or die "Publish checkpoint: $!";
+        print "1"; exit;
+    }
+    if ($operation eq 'finish-analysis') {
+        die "Missing analysis results" unless -f "$id.insights.json" && -f "$id.transcript.json";
+        $record->{completed} = JSON::PP::true;
+        $record->{recipe} = 'shot-analysis-v1';
+        $record->{inputIdentity} = $file_args[0];
+        $record->{hasInsights} = JSON::PP::true;
+        delete $record->{claim}; delete $record->{error};
+        write_record($record);
+        print "1"; exit;
+    }
+
     die "Invalid Library original" unless $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
     my @src = lstat($source);
     die "Library original changed" unless @src && S_ISREG($src[2]) && "$src[0]:$src[1]:$src[7]" eq $file_args[0];
@@ -219,9 +240,6 @@ elsif ($operation eq 'finish-analysis' && $kind eq 'analysis') {
         eval {
             print {$out} $json or die "Write analysis tags: $!";
             close($out) or die "Close analysis tags: $!";
-            # A crash during publication requires an explicit retry. Keep the
-            # token so a failed rename can still record its specific error.
-            write_record({ %$record, error => 'Analysis publication interrupted. Check tags before retrying.' });
             die "Library metadata changed during publication" unless (reviewed_identity($name) // '') eq $before;
             my @part = lstat($temp);
             die "Staged analysis tags changed" unless @part && S_ISREG($part[2]) && $part[3] == 1
@@ -235,11 +253,7 @@ elsif ($operation eq 'finish-analysis' && $kind eq 'analysis') {
             die $failure;
         };
     }
-    unless ($claim->{transcriptRemoved}) {
-        $record->{completed} = JSON::PP::true;
-        $record->{hasInsights} = @$tags ? JSON::PP::true : JSON::PP::false;
-    }
-    delete $record->{claim}; delete $record->{error};
+
 }
 elsif ($operation eq 'publish') {
     my ($source_id, $part_id) = @file_args;
@@ -289,6 +303,9 @@ sub write_record {
     };
 }
 
+if ($changed && !$record->{queuedAt}) {
+    $record->{queuedAt} = $operation eq 'queue' && defined($detail) && $detail =~ /^\d{10,13}$/ ? 0 + $detail : int($now);
+}
 if ($operation eq 'publish' && $ok) {
     # The published result is the durable completion record.
     unlink($path) or die "Remove completed processing record: $!";

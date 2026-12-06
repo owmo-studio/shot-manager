@@ -103,28 +103,6 @@ body {
   background: var(--color-blue-500);
 }
 
-.analysis-progress::after {
-  content: "";
-  display: block;
-  width: 40%;
-  height: 100%;
-  border-radius: inherit;
-  background: currentColor;
-  transform: translateX(75%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .analysis-progress::after {
-    width: 100%;
-    animation: analysis-sweep 2.8s linear infinite;
-  }
-}
-
-@keyframes analysis-sweep {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(100%); }
-}
-
 .ingest-card-needs-sync {
   background-color: rgb(234 179 8 / 18%);
   box-shadow: none;

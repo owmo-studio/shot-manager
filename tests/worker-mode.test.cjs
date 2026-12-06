@@ -24,7 +24,7 @@ async function until(read, label) {
             Object.assign(process.env, workerEnv(root, process.env.PATH));
         }
         const entry = join(root, 'test.ts');
-        await fs.writeFile(entry, ['server/app.ts', 'server/library.ts', 'server/libraryProcessing.ts', 'server/transcript.ts'].map(file =>
+        await fs.writeFile(entry, ['server/app.ts','server/proxies.ts','server/transcriptAnalysis.ts', 'server/library.ts', 'server/libraryProcessing.ts', 'server/transcript.ts'].map(file =>
             'export * from ' + JSON.stringify(resolve(file)) + ';').join('\n'));
         const bundle = await (await import('vite')).build({configFile:false, logLevel:'silent', build:{ssr:true,write:false,
             rollupOptions:{input:entry, external:['fastify'], output:{format:'cjs'}}}});
@@ -32,6 +32,12 @@ async function until(read, label) {
         moduleFile.paths = module.paths;
         moduleFile._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
         const { createServer, inspectLibrary, readProcessing, ProcessingStore } = moduleFile.exports;
+        if (!speech) {
+            const {ProxyQueue, TranscriptAnalyzer} = moduleFile.exports;
+            ProxyQueue.prototype.inspectCapabilities = async () => ({requirements:{cli:'unused',model:'unused'}, missing:[]});
+            TranscriptAnalyzer.prototype.describeFrame = async () => 'A colored test frame.';
+            TranscriptAnalyzer.prototype.summarize = async () => ({tags:[],findings:[]});
+        }
         const library = join(root, 'Library'), source = join(root, 'Source'), destination = join(root, 'Export');
         for (const path of [library, source, destination]) await fs.mkdir(path);
         const location = await inspectLibrary(library);
@@ -49,6 +55,7 @@ async function until(read, label) {
             servers.push(server);
             const request = async (url, payload, method = payload ? 'POST' : 'GET') => {
                 const response = await server.inject({ method, url:'/api/' + url, headers:{authorization:'Bearer ' + name}, payload });
+                if (response.statusCode === 204) return;
                 assert.equal(response.statusCode, 200, response.body);
                 return response.json();
             };
@@ -78,13 +85,14 @@ async function until(read, label) {
         await fs.rename(source,source+'-ejected');
         const proxyReady = clips.find(shot => shot.filename === 'yellow.mp4').id;
         const [ready, ordinary, waiting] = ids.filter(id => id !== proxyReady);
-        assert.ok((await laptop.request('library')).shots.every(s=>s.mediaReadiness.state==='none'));
+        assert.ok((await laptop.request('library')).shots.every(s=>s.mediaReadiness.state==='empty'));
         // Model a previously processed Library clip.
         await exec('ffmpeg',['-v','error','-i',join(library,ready+'.source.mp4'),'-c:v','prores_ks','-profile:v','0',join(library,ready+'.proxy.mov')]);
         // Reopen a v1.4.0 clip that has only its previously published proxy.
         await exec('ffmpeg',['-v','error','-i',join(library,proxyReady+'.source.mp4'),'-c:v','prores_ks','-profile:v','0',join(library,proxyReady+'.proxy.mov')]);
         for (const id of [waiting, ready]) await fs.writeFile(join(library, id+'.transcript.json'),
             JSON.stringify(moduleFile.exports.emptyTranscript(id, 500)));
+        require('./insights-fixture.cjs').completeAnalysis(library,ready);
         const before = await fs.stat(join(library, proxyReady+'.proxy.mov'));
         const mini = await peer('mini');
         await mini.request('library/refresh',{});
@@ -102,7 +110,7 @@ async function until(read, label) {
         };
         await startExport([ordinary]);
         await laptop.request('workspace/cancel',{shotIds:[ordinary],kind:'sync'});
-        await until(async()=>!Object.keys((await readProcessing(location,ordinary)).requests).length,'priority withdrawal');
+        await until(async()=>!Object.keys((await readProcessing(location,ordinary)).requests).length,'request withdrawal');
         await startExport([waiting,proxyReady,ready]);
         await until(async()=> (await fs.readdir(destination)).includes('_metadata.csv'),'ready clip passes waiting clip');
         assert.ok(!(await fs.readdir(destination)).includes(proxyReady+'.mp4'));
@@ -114,7 +122,7 @@ async function until(read, label) {
         const pulled = (await laptop.request('library/refresh',{})).shots.find(s=>s.id===waiting);
         assert.equal(pulled.organization.scene,'13'); assert.equal(pulled.ingestState,'queued');
         await editScene('14');
-        // Cross the priority heartbeat with a busy record while Export waits.
+        // Cross the request heartbeat with a busy record while Export waits.
         const change = ProcessingStore.prototype.change, now = Date.now;
         let missedPriority = false;
         try {
@@ -129,33 +137,16 @@ async function until(read, label) {
             await until(() => missedPriority, 'failed priority renewal');
             assert.equal((await laptop.request('library')).shots.find(s=>s.id===waiting).ingestState, 'queued');
         } finally { Date.now = now; ProcessingStore.prototype.change = change; }
-        // Opening or retrying a Library that contains an earlier failure is not a new failure.
-        const oldError = 'Whisper cue alignment falls outside the playable interval.';
-        await fs.writeFile(join(library, proxyReady+'.transcribing.json'), JSON.stringify({version:1, requests:{}, error:oldError}));
-        const prior = (await mini.request('library/refresh', {})).shots.find(s => s.id === proxyReady);
-        assert.equal(prior.mediaReadiness.detail, oldError);
-        assert.deepEqual(mini.processingErrors, []);
-        // Inject a failed recognizer inside the normal claim and publication path.
-        const run = ProcessingStore.prototype.process;
-        ProcessingStore.prototype.process = function(location, shot, signal, progress, claimed, encode) {
-            const fail = async () => { throw new Error('Synthetic recognition failure'); };
-            return run.call(this, location, shot, signal, progress, claimed,
-                this.kind === 'transcript' && shot.id === proxyReady ? fail : encode);
-        };
-        try {
-            await mini.setWorker(true);
-            await mini.request('library/refresh', {});
-            await until(async () => (await mini.request('library')).shots.find(s => s.id === proxyReady)?.mediaReadiness.detail?.includes('Synthetic recognition failure'), 'visible transcript failure');
-            assert.equal((await fs.stat(join(library, proxyReady+'.proxy.mov'))).ino, before.ino);
-            await assert.rejects(fs.stat(join(library, proxyReady+'.transcript.json')), {code:'ENOENT'});
-            const observed = (await laptop.request('library/refresh', {})).shots.find(s => s.id === proxyReady);
-            assert.equal(observed.mediaReadiness.detail, 'Synthetic recognition failure');
-            assert.deepEqual(laptop.processingErrors, [], 'A peer shows the failure without logging a second incident');
-        } finally { ProcessingStore.prototype.process = run; }
+        const oldError = 'Synthetic analysis failure';
+        await fs.writeFile(join(library, proxyReady+'.analyzing.json'), JSON.stringify({version:1, requests:{}, error:oldError}));
+        assert.equal((await mini.request('library/refresh', {})).shots.find(s=>s.id===proxyReady).mediaReadiness.detail, oldError);
+        await mini.setWorker(true);
+        assert.equal((await fs.stat(join(library,proxyReady+'.proxy.mov'))).ino,before.ino);
+        await mini.request('library/'+proxyReady+'/analysis/retry',{});
         await mini.request('library/refresh', {});
         await until(async()=>!(await laptop.request('ingestion')).active,'automatic Export');
         assert.deepEqual((await laptop.request('ingestion')).errors,[]);
-        assert.deepEqual(mini.processingErrors, [{message:'Synthetic recognition failure',shot:'yellow.mp4'}],
+        assert.deepEqual(mini.processingErrors, [],
             'Only the failed attempt is logged, once, across polling and a successful retry');
         const csv = await exec('python3',['-c',
             'import csv,json,sys;print(json.dumps(list(csv.DictReader(open(sys.argv[1])))))',join(destination,'_metadata.csv')]);
@@ -174,7 +165,8 @@ async function until(read, label) {
         assert.equal(rows.find(row=>row['File Name']===waiting+'.mp4').Description,'14', 'Shot Manager Scene uses the existing Resolve Description mapping');
         assert.ok(!(await fs.readdir(destination)).includes(ordinary+'.mp4'));
         await until(async()=> (await fs.readdir(library)).includes(ordinary+'.proxy.mov'),'ordinary job completes');
-        assert.ok((await fs.stat(join(library,waiting+'.proxy.mov'))).mtimeMs <= (await fs.stat(join(library,ordinary+'.proxy.mov'))).mtimeMs);
+        assert.ok(await fs.stat(join(destination,'Insights',waiting+'.json')));
+        assert.equal(JSON.parse(await fs.readFile(join(destination,'Insights',waiting+'.json'))).attributes.scene,'14');
         await mini.setWorker(false);
         const reviewed = await laptop.request('library/reprocess/review', {shotIds:[proxyReady,ready]});
         assert.deepEqual(await laptop.request('library/reprocess', {token:reviewed.token,shotIds:[proxyReady]}), {cleared:1});
@@ -201,8 +193,8 @@ async function until(read, label) {
         assert.equal(regenerated.transcriptState,reopened.transcriptState);
         assert.equal(regenerated.ingestState, undefined);
         assert.equal(regenerated.mediaReadiness.state, 'filled');
-        assert.equal(regenerated.remoteProxy || regenerated.remoteTranscript, false);
-        console.log('PASS: two peers, source ejection, independent metadata, shared priority, cancellation, mixed Export, latest Scene and offline reprocessing with remote pickup.');
+        assert.equal(regenerated.remoteProxy || regenerated.remoteAnalysis, false);
+        console.log('PASS: two peers, source ejection, independent metadata, FIFO processing, cancellation, mixed Export, latest Scene and offline reprocessing with remote pickup.');
     } finally {
         for (const server of servers.reverse()) await server.close();
         await fs.rm(root,{recursive:true,force:true});

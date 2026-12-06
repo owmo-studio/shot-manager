@@ -11,17 +11,20 @@ import script from './processingRecord.pl?raw';
 import type { VideoShot } from '../shared/shots';
 import type { ProcessingKind, WorkerTask } from '../shared/library';
 import { AppError } from '../shared/errors';
-import { readLibraryMetadata, type LibraryLocation } from './library';
+import { readLibraryAsset, readLibraryMetadata, type LibraryLocation } from './library';
 import type { TranscriptAnalyzer } from './transcriptAnalysis';
+import { analyzeShot, proxyIdentity, type Insights } from './shotAnalysis';
+import { createAnalysisScratch, clearAnalysisScratch } from './analysisScratch';
+import { transcriptSizeLimit, validateTranscript, type TranscriptResult } from './transcript';
 import { encodeProxy, minimumFreeBytes } from './proxies';
 
 const execute = promisify(execFile);
 export const leaseMs = 90_000;
-type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'finish-analysis' | 'retry-analysis';
-export interface ProcessingRecord { version: 1; completed?: boolean; hasInsights?: boolean; requests: Record<string, number>; claim?: { token: string; until: number; percent?: number }; error?: string }
+type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'checkpoint' | 'merge-tags' | 'finish-analysis' | 'retry-analysis' | 'invalidate-input';
+export interface ProcessingRecord { version: 1; queuedAt?: number; recipe?: string; inputIdentity?: string; completed?: boolean; hasInsights?: boolean; requests: Record<string, number>; claim?: { token: string; until: number; stage?: string; percent?: number }; error?: string }
 const prefix = (id: string, kind: WorkerTask) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');
-    return id + { proxy: '.processing', transcript: '.transcribing', analysis: '.analyzing' }[kind];
+    return id + { proxy: '.processing', analysis: '.analyzing' }[kind];
 };
 
 // Node can expose a signed inode while Perl's stat uses unsigned ino_t.
@@ -61,8 +64,18 @@ async function recordCommand(location: LibraryLocation, id: string, kind: Worker
 // helper releases its advisory lock on EOF even if the backend is terminated.
 export async function withSourceInUse(location: LibraryLocation, id: string, source: string, signal: AbortSignal,
     operation: (signal: AbortSignal) => Promise<void>) {
+    return withLibraryLock(location, id, source, signal, 'use-source', operation);
+}
+
+export function withMetadataPublication(location: LibraryLocation, id: string, signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<void>) {
+    return withLibraryLock(location, id, '', signal, 'use-metadata', operation);
+}
+
+async function withLibraryLock(location: LibraryLocation, id: string, source: string, signal: AbortSignal,
+    lock: 'use-source' | 'use-metadata', operation: (signal: AbortSignal) => Promise<void>) {
     signal.throwIfAborted();
-    const child = spawn('/usr/bin/perl', recordArgs(location, id, 'proxy', 'use-source', randomUUID(), 0, ['', source]));
+    const child = spawn('/usr/bin/perl', recordArgs(location, id, 'proxy', lock, randomUUID(), 0, ['', source]));
     const lost = new AbortController();
     let errors = '';
     child.stderr.on('data', data => { errors = (errors + data).slice(-2000); });
@@ -131,21 +144,21 @@ export class ProcessingStore {
         return await recordCommand(location, id, this.kind, operation, token, this.duration, details) === '1';
     }
 
-    async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void,
-        claimed: () => void, encode: typeof encodeProxy, analyzer?: TranscriptAnalyzer) {
+    async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number, stage?: string) => void,
+        claimed: () => void, encode: typeof encodeProxy, analyzer?: TranscriptAnalyzer, whisper?: { cli: string; model: string }) {
         const token = randomUUID();
         const source = join(location.path, shot.relativePath);
         const target = join(location.path, prefix(shot.id, this.kind) + '.' + token + '.partial');
         const sourceIdentity = await processingFileIdentity(source);
-        if (!sourceIdentity || !await this.change(location, shot.id, 'claim', token)) return false;
+        if (!sourceIdentity || !await this.change(location, shot.id, 'claim', token, '', basename(source))) return false;
         const controller = new AbortController();
         const combined = AbortSignal.any([controller.signal, signal]);
         const filename = this.kind === 'proxy' ? 'proxy.mov' : 'transcript.json';
         let scratch: string | undefined;
         let partialIdentity: string | undefined;
         let expectedBytes = 0;
-        let percent = 0;
-        const renew = () => this.change(location, shot.id, 'renew', token, String(percent));
+        let percent = 0, stage = '';
+        const renew = () => this.change(location, shot.id, 'renew', token, String(percent), stage);
         let renewal: Promise<void> | undefined;
         const heartbeat = setInterval(() => {
             if (renewal) return;
@@ -158,13 +171,52 @@ export class ProcessingStore {
             combined.throwIfAborted();
             await this.validate(location);
             if (this.kind === 'analysis') {
-                if (!analyzer) throw new Error('Transcript analyzer unavailable.');
-                const tags = await analyzer.analyze(location, shot.id, combined);
+                if (!analyzer || !whisper) throw new Error('Analysis Worker unavailable.');
+                const proxy = join(location.path, shot.id + '.proxy.mov');
+                const identity = await proxyIdentity(proxy);
+                scratch = await createAnalysisScratch();
+                const existing = async (role: 'insights' | 'transcript') => {
+                    if (!await processingFileIdentity(join(location.path, shot.id + '.' + role + '.json'))) return;
+                    const asset = await readLibraryAsset(location, shot.id, role, 'json', transcriptSizeLimit);
+                    return JSON.parse(asset.bytes.toString('utf8'));
+                };
+                const previous: Insights | undefined = await existing('insights');
+                let transcript: TranscriptResult | undefined;
+                if (previous?.dialogue?.status === 'complete') {
+                    transcript = await existing('transcript');
+                    if (transcript) validateTranscript(transcript, shot.id);
+                }
+                const publish = async (role: 'insights' | 'transcript', result: Insights | TranscriptResult) => {
+                    combined.throwIfAborted();
+                    await this.validate(location);
+                    const staged = target.slice(0, -'.partial'.length) + '.' + role + '.partial';
+                    const file = await open(staged, 'wx', 0o600);
+                    const owned = fileKey(await file.stat({bigint: true}));
+                    try {
+                        const bytes = JSON.stringify(result);
+                        if (Buffer.byteLength(bytes) > transcriptSizeLimit) throw new Error('Analysis output exceeds supported size.');
+                        await file.writeFile(bytes);
+                        const key = owned + ':' + (await file.stat()).size;
+                        await file.close();
+                        combined.throwIfAborted();
+                        if (!await this.change(location, shot.id, 'checkpoint', token, role, basename(source), key))
+                            throw new Error('Analysis claim expired.');
+                    } finally {
+                        await file.close();
+                        await this.validate(location);
+                        if ((await processingFileIdentity(staged))?.split(':').slice(0, 2).join(':') === owned) await unlink(staged);
+                    }
+                };
+                const report = await analyzeShot({id: shot.id, input: proxy, identity, previous, transcript, scratch,
+                    analyzer, whisper, signal: combined, publish, progress: (n, label) => { percent = n; stage = label; progress(n, label); }});
                 await readLibraryMetadata(location, shot.id);
                 combined.throwIfAborted();
-                if (await processingFileIdentity(source) !== sourceIdentity) throw new Error('Library original changed during analysis.');
-                return await this.change(location, shot.id, 'finish-analysis', token, JSON.stringify(tags), basename(source),
-                    sourceIdentity.split(':').slice(0, 3).join(':'));
+                if (!await this.change(location, shot.id, 'merge-tags', token, JSON.stringify(report.synthesis!.result!.tags),
+                    basename(source), sourceIdentity.split(':').slice(0, 3).join(':'))) return false;
+                try { await clearAnalysisScratch(scratch); scratch = undefined; }
+                catch (error) { report.warnings.push('Temporary media cleanup: ' + String(error)); report.status = 'complete-with-warnings'; await publish('insights', report); }
+                for (const warning of report.warnings) this.reportFailure?.(warning, shot.filename);
+                return await this.change(location, shot.id, 'finish-analysis', token, '', basename(source), identity);
             }
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
             const local = join(scratch, filename);
@@ -209,7 +261,8 @@ export class ProcessingStore {
                 const part = await processingFileIdentity(target);
                 if (part && partialIdentity && part.split(':').slice(0,2).join(':') === partialIdentity) await unlink(target);
             }).catch(() => undefined);
-            if (scratch) {
+            if (scratch && this.kind === 'analysis') await clearAnalysisScratch(scratch).catch(error => this.reportFailure?.(String(error), shot.filename));
+            else if (scratch) {
                 await unlink(join(scratch, filename)).catch(() => undefined);
                 await rmdir(scratch).catch(() => undefined);
             }

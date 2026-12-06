@@ -71,19 +71,12 @@ async function until(test, message) {
         for (const path of jobs) await fs.writeFile(path, previousFailure);
         const invalid = await review();
         await assert.rejects(catalogue.submitReprocess(invalid.token, [id], []), /choose/i);
-        for (const [index, kind] of ['proxy', 'transcript'].entries()) {
-            const kept = 1 - index;
-            const reviewed = await review();
-            const keptResult = await fs.stat(results[kept], { bigint: true });
-            assert.deepEqual(await catalogue.submitReprocess(reviewed.token, [id], [kind]), { cleared: 1 });
-            for (const path of [results[index], jobs[index]]) await assert.rejects(fs.stat(path), { code: 'ENOENT' });
-            assert.equal((await fs.stat(results[kept], { bigint: true })).mtimeNs, keptResult.mtimeNs);
-            assert.deepEqual(await fs.readFile(results[kept]), previousResults[kept]);
-            assert.equal(await fs.readFile(jobs[kept], 'utf8'), previousFailure);
-            await fs.writeFile(results[index], previousResults[index]);
-            await fs.writeFile(jobs[index], previousFailure);
-            await catalogue.refresh();
-        }
+        const full = await review();
+        await assert.rejects(catalogue.submitReprocess(full.token, [id], ['proxy']), /choose/i);
+        assert.deepEqual(await confirm(full.token), {cleared:1});
+        for (const path of results) await assert.rejects(fs.stat(path), {code:'ENOENT'});
+        for (const [index,path] of results.entries()) await fs.writeFile(path,previousResults[index]);
+        for (const path of jobs) await fs.writeFile(path,previousFailure);
         for (const path of jobs) await fs.unlink(path);
         const staleSource = await review();
         await fs.writeFile(source, 'different footage');
@@ -221,7 +214,7 @@ async function until(test, message) {
         const pending = reconnected.shots.find(clip => clip.id === id);
         assert.equal(pending.ingestState, 'changes-pending');
         assert.equal(pending.proxyLocation, 'cache');
-        assert.equal(reconnected.shots.find(clip => clip.id === second.value).mediaReadiness.state, 'filled');
+        assert.equal(reconnected.shots.find(clip => clip.id === second.value).mediaReadiness.state, 'unavailable');
         await assert.rejects(catalogue.submit(beforeDisconnect.token, [id]), /volume changed/);
         // Build a Cache filename exactly as the previous release did, with a
         // different mount generation in both the directory and source identities.
@@ -254,10 +247,10 @@ async function until(test, message) {
         await until(async () => !(await queue.status()).active, 'Recovered proxy Commit did not finish');
         assert.deepEqual(await fs.readFile(target), recoveredBytes);
         assert.deepEqual(await fs.readdir(proxyDirectory), []);
-        assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'filled');
+        assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'empty');
         const both = await catalogue.previewReprocess(ids);
         progress.length = 0;
-        await catalogue.submitReprocess(both.token, ids, ['transcript'], update => progress.push(update));
+        await catalogue.submitReprocess(both.token, ids, ['proxy','analysis'], update => progress.push(update));
         assert.deepEqual(progress, [[1,0],[2,0],[2,1],[2,2]].map(([checked, cleared]) =>
             ({token:both.token, total:2, checked, cleared})));
         console.log('PASS: reviewed subset, stale inputs, peer transfers and claims, offline reset, local edits and legacy staged proxy recovery.');

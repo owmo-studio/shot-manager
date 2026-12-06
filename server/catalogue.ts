@@ -1,3 +1,4 @@
+import { withMetadataPublication } from './libraryProcessing';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -18,6 +19,8 @@ import type { IngestQueue } from './ingestion';
 import { isJpeg } from './thumbnails';
 import { rsyncFile } from './rsync';
 import type { MediaReadiness } from '../shared/mediaReadiness';
+import { completedInsights } from './libraryInsights';
+import { analysisRecipe, proxyIdentity } from './shotAnalysis';
 import { transcriptSizeLimit, validateTranscript } from './transcript';
 import { ProcessingStore, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
@@ -36,7 +39,7 @@ interface ReplacementCapture {
     name: string; source: string; sourceIdentity: string; targetIdentity: string | null;
     scratch: Scratch; path: string; identity: string; bytes: number;
 }
-interface CatalogueEntry { transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
+interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
 
@@ -56,10 +59,8 @@ export class LibraryCatalogue {
     private pulledIdentities = new Map<string, string>();
     private metadataIdentities = new Map<string, string>();
     private records = new Map<string, ProcessingRecord>();
-    private transcriptRecords = new Map<string, ProcessingRecord>();
     private deferredQueuePublications = new Set<string>();
     readonly processing: ProcessingStore;
-    readonly transcribing: ProcessingStore;
     readonly analyzing: ProcessingStore;
     private analysisRecords = new Map<string, ProcessingRecord>();
     private staged = new Map<string, StagedReplacement>();
@@ -79,10 +80,9 @@ export class LibraryCatalogue {
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue, private workerEnabled = async () => false) {
         const reportFailure = (message: string, filename: string) => this.onDiagnostic?.('Processing', message, filename);
         this.processing = new ProcessingStore(inspect, undefined, 'proxy', reportFailure);
-        this.transcribing = new ProcessingStore(inspect, undefined, 'transcript', reportFailure);
         this.analyzing = new ProcessingStore(inspect, undefined, 'analysis', (message, filename) => {
-            console.error('Transcript Analysis:', filename, message);
-            this.onDiagnostic?.('Transcript Analysis', message, filename);
+            console.error('Shot Analysis:', filename, message);
+            this.onDiagnostic?.('Shot Analysis', message, filename);
         });
         if (proxies) {
             proxies.onProgressChanged = () => this.changed();
@@ -90,13 +90,20 @@ export class LibraryCatalogue {
                 if (this.state.path !== location.path) return;
                 await this.processing.validate(location);
                 const record = await readProcessing(location, id, kind);
-                const records = kind === 'analysis' ? this.analysisRecords : kind === 'transcript' ? this.transcriptRecords : this.records;
+                const records = kind === 'analysis' ? this.analysisRecords : this.records;
                 if (record) records.set(id, record);
                 else records.delete(id);
                 if (published) {
                     const entry = this.state.entries.find(item => item.metadata.id === id);
-                    if (entry && kind === 'proxy') entry.proxy = true;
-                    if (entry && kind === 'transcript') entry.transcript = await this.transcriptResult(location, id);
+                    if (entry && kind === 'proxy') {
+                        entry.proxy = true;
+                        await this.analyzing.change(location, id, 'queue', randomUUID());
+                    }
+                    if (entry && kind === 'analysis') {
+                        entry.transcript = await this.transcriptResult(location, id);
+                        entry.insights = (await completedInsights(location, id))?.identity;
+                        entry.metadata = (await readLibraryMetadata(location, id)).metadata;
+                    }
                 }
                 this.changed();
             });
@@ -111,7 +118,7 @@ export class LibraryCatalogue {
     }
 
     // A peer can clear or replace a derived result at any point during a scan.
-    private async observeProcessingResult(location: LibraryLocation, entry: CatalogueEntry, kind: ProcessingKind,
+    private async observeProcessingResult(location: LibraryLocation, entry: CatalogueEntry, kind: 'proxy' | 'transcript',
         cached?: CatalogueEntry['transcript']) {
         const id = entry.metadata.id;
         if (kind === 'proxy') {
@@ -138,7 +145,7 @@ export class LibraryCatalogue {
 
     // A waiting Export can discover a remote publication before the next Library scan.
     // Serialize with scans and Reprocess so an older observation cannot restore a cleared result.
-    observeExportResults(location: LibraryLocation, id: string, proxy: string | null, transcript: string | null) {
+    observeExportResults(location: LibraryLocation, id: string, proxy: string | null, transcript: string | null, insights?: string) {
         return this.serialize(async () => {
             if (this.state.path !== location.path || this.stagedLibrary?.identity !== location.identity ||
                 this.stagedLibrary.mount !== location.mount) return;
@@ -146,7 +153,7 @@ export class LibraryCatalogue {
             if (!entry) return;
             const updateProxy = !!proxy && !entry.proxy;
             const updateTranscript = !!transcript && entry.transcript?.identity !== transcript;
-            if (!updateProxy && !updateTranscript) return;
+            if (!updateProxy && !updateTranscript && !insights) return;
             await this.processing.validate(location);
             if (updateProxy) {
                 const path = join(location.path, libraryAssetName(id, 'proxy', 'mov'));
@@ -154,8 +161,16 @@ export class LibraryCatalogue {
             }
             const result = updateTranscript ? await this.transcriptResult(location, id) : undefined;
             if (result && result.identity !== transcript) throw new Error('Transcript changed after review.');
+            if (insights) {
+                const ready = await completedInsights(location, id);
+                const record = await readProcessing(location, id, 'analysis');
+                if (ready?.identity !== insights || !record?.completed) throw new Error('Analysis changed after review.');
+                entry.insights = insights;
+                entry.metadata = (await readLibraryMetadata(location, id)).metadata;
+                this.analysisRecords.set(id, record);
+            }
             if (updateProxy) { entry.proxy = true; this.records.delete(id); }
-            if (result) { entry.transcript = result; this.transcriptRecords.delete(id); }
+            if (result) entry.transcript = result;
             this.changed();
         });
     }
@@ -244,24 +259,21 @@ export class LibraryCatalogue {
             const verification = this.verified.get(m.id);
             const checked = verification?.path === path;
             const record = entry.proxy ? undefined : this.records.get(m.id);
-            const transcriptRecord = entry.transcript ? undefined : this.transcriptRecords.get(m.id);
             const now = Date.now();
-            const processingTranscript = (!entry.transcript && current?.kind === 'transcript') || (transcriptRecord?.claim?.until ?? 0) > now;
             const localProxy = !entry.proxy && current?.kind === 'proxy';
             const analysis = this.analysisRecords.get(m.id);
-            const analysisState = entry.transcript?.outcome === 'empty' ? 'complete' : !entry.transcript ? 'pending'
-                : analysis?.error ? 'error' : analysis?.completed ? 'complete'
+            const analysisState = analysis?.error ? 'error' : entry.insights && analysis?.completed ? 'complete'
                 : current?.kind === 'analysis' || (analysis?.claim?.until ?? 0) > now ? 'processing' : 'pending';
             const processingProxy = localProxy || (record?.claim?.until ?? 0) > now;
-            const jobError = record?.error || transcriptRecord?.error;
+            const jobError = record?.error || analysis?.error;
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
             let readiness: MediaReadiness;
             if (problem) readiness = { state: 'unavailable', detail: problem };
             else if (!checked) readiness = { state: 'none' };
-            else if (entry.proxy && entry.transcript) readiness = { state: 'filled' };
+            else if (entry.proxy && entry.transcript && analysisState === 'complete') readiness = { state: 'filled' };
             else if (jobError) readiness = { state: 'unavailable', detail: jobError };
-            else if (processingProxy || processingTranscript) readiness = { state: 'claimed' };
-            else readiness = { state: record || transcriptRecord || entry.proxy || entry.transcript ? 'empty' : 'none' };
+            else if (processingProxy || analysisState === 'processing') readiness = { state: 'claimed' };
+            else readiness = { state: 'empty' };
             return {
                 id: m.id, filePath: entry.source && path ? join(path, entry.source) : '', filename: m.originalFilename,
                 relativePath: entry.source ?? '', bytes: m.bytes, timestamp: m.recordedAt, dateSource: m.dateSource,
@@ -280,14 +292,15 @@ export class LibraryCatalogue {
                 workKind, transferPercent: this.scanner.transferPercent(m.id),
                 pendingProxy, proxyState: processingProxy ? 'encoding' : pendingProxy || entry.proxy ? 'ready' : 'missing',
                 libraryProxyReady: entry.proxy,
-                transcriptState: entry.transcript?.outcome ?? (processingTranscript ? 'processing' : 'missing'),
-                remoteTranscript: processingTranscript && current?.kind !== 'transcript',
-                transcriptPercent: processingTranscript ? (current?.kind === 'transcript' ? current.percent : transcriptRecord?.claim?.percent) : undefined,
+                transcriptState: entry.transcript?.outcome ?? 'missing',
                 remoteProxy: processingProxy && !localProxy,
                 proxyPercent: processingProxy ? (localProxy ? current.percent : record?.claim?.percent) : undefined,
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
-                mediaReadiness: readiness, analysisTasks: { transcript: analysisState },
-                hasInsights: entry.transcript?.outcome === 'speech' && analysisState === 'complete' && analysis?.hasInsights === true,
+                mediaReadiness: readiness, analysisTasks: { shot: analysisState },
+                remoteAnalysis: analysisState === 'processing' && current?.kind !== 'analysis',
+                analysisStage: current?.kind === 'analysis' ? current.stage : analysis?.claim?.stage,
+                analysisPercent: current?.kind === 'analysis' ? current.percent : analysis?.claim?.percent,
+                hasInsights: analysisState === 'complete' && analysis?.hasInsights === true,
             };
         });
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
@@ -311,13 +324,11 @@ export class LibraryCatalogue {
                 const old = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
                 const metadataIdentities = new Map<string, string>();
                 const records = new Map<string, ProcessingRecord>();
-                const transcriptRecords = new Map<string, ProcessingRecord>();
                 const analysisRecords = new Map<string, ProcessingRecord>();
                 const deferred = new Set<string>();
                 const requirements = this.proxies?.status().missingRequirements ?? [];
                 const worker = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
                 const enabled = worker && !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
-                const canTranscribe = enabled && !requirements.length;
                 const warnings: string[] = [];
                 let next = 0;
                 // Small fixed pool: hundreds of JSON opens must not swamp an SMB share.
@@ -340,48 +351,57 @@ export class LibraryCatalogue {
                                 thumbnailIdentity: thumbIdentity ?? undefined, thumbnailDigest: sameThumb ? previous.thumbnailDigest : undefined });
                             const entry = entries.get(id)!;
                             const cachedTranscript = this.verified.get(id)?.path === location.path ? previous?.transcript : undefined;
-                            for (const store of [this.processing, this.transcribing]) {
-                                const kind = store === this.transcribing ? 'transcript' : 'proxy';
-                                const transcript = kind === 'transcript';
-                                if (await this.observeProcessingResult(location, entry, kind, cachedTranscript)) continue;
-                                let record = await readProcessing(location, id, store.kind);
-                                const key = JSON.stringify([location.path, location.mount, location.identity, id, store.kind]);
+                            await this.observeProcessingResult(location, entry, 'transcript', cachedTranscript);
+                            if (!await this.observeProcessingResult(location, entry, 'proxy')) {
+                                const key = JSON.stringify([location.path, location.mount, location.identity, id, 'proxy']);
                                 const wasDeferred = this.deferredQueuePublications.has(key);
-                                const retry = record?.error && (!background || !transcript || wasDeferred);
-                                if ((transcript ? canTranscribe : enabled) && entry.source && thumbIdentity &&
-                                    (!record || retry || record.claim && record.claim.until <= Date.now())) {
+                                let record = await readProcessing(location, id, 'proxy');
+                                const retry = record?.error && enabled && (!background || wasDeferred);
+                                if (entry.source && thumbIdentity && (!record || retry || record.claim && record.claim.until <= Date.now())) {
                                     signal.throwIfAborted();
                                     let publicationError: AppError | undefined;
                                     try {
-                                        if (!await store.change(location, id, 'queue', randomUUID())) {
-                                            await this.observeProcessingResult(location, entry, kind);
-                                            continue;
-                                        }
+                                        await this.processing.change(location, id, 'queue', randomUUID(), String(Date.parse(metadata.ingestion.completedAt)));
                                     } catch (error) {
                                         if (!(error instanceof AppError && error.code === 'QUEUE_PUBLICATION_UNCONFIRMED')) throw error;
-                                        if (await this.observeProcessingResult(location, entry, kind)) continue;
                                         publicationError = error;
                                     }
-                                    record = await readProcessing(location, id, store.kind);
-                                    if (publicationError && (!record || record.error || (record.claim && record.claim.until <= Date.now()))) {
-                                        // Give the share one more scan to settle before flagging this job.
+                                    record = await readProcessing(location, id, 'proxy');
+                                    if (!record || publicationError) await this.observeProcessingResult(location, entry, 'proxy');
+                                    if (!entry.proxy && publicationError && (!record || record.error || record.claim && record.claim.until <= Date.now())) {
                                         deferred.add(key);
                                         if (wasDeferred) throw publicationError;
-                                        continue;
                                     }
                                 }
-                                if (record) (transcript ? transcriptRecords : records).set(id, record);
+                                if (record && !entry.proxy) records.set(id, record);
                             }
-                            if (entry.transcript?.outcome === 'speech') {
+                            if (entry.proxy && entry.source && thumbIdentity) {
                                 try {
-                                    const record = await readProcessing(location, id, 'analysis');
+                                    let record = await readProcessing(location, id, 'analysis');
+                                    if (!record || record.completed && record.recipe !== analysisRecipe) {
+                                        await this.analyzing.change(location, id, 'queue', randomUUID());
+                                        record = await readProcessing(location, id, 'analysis');
+                                    }
+                                    if (record?.completed && record.recipe === analysisRecipe) {
+                                        const input = await proxyIdentity(join(location.path, id + '.proxy.mov'));
+                                        if (record.inputIdentity && input !== record.inputIdentity) {
+                                            await this.analyzing.change(location, id, 'invalidate-input', randomUUID(), record.inputIdentity);
+                                            record = await readProcessing(location, id, 'analysis');
+                                        } else {
+                                            if (!entry.transcript) throw new Error('Completed Analysis is missing its transcript. Reprocess this shot.');
+                                            const identity = await libraryFileIdentity(join(location.path, id + '.insights.json'));
+                                            entry.insights = previous?.insights && previous.insights === identity && previous.analysisInput === input
+                                                ? previous.insights : (await completedInsights(location, id))?.identity;
+                                            entry.analysisInput = input;
+                                        }
+                                    }
                                     if (record) analysisRecords.set(id, record);
                                 } catch (error) {
                                     // An unreadable analysis record affects only its own indicator.
                                     const message = error instanceof Error ? error.message : String(error);
                                     analysisRecords.set(id, { version: 1, requests: {}, error: message });
                                     if (this.analysisRecords.get(id)?.error !== message)
-                                        this.onDiagnostic?.('Transcript Analysis', message, entry.metadata.originalFilename);
+                                        this.onDiagnostic?.('Shot Analysis', message, entry.metadata.originalFilename);
                                 }
                             }
                             verified.set(id, { path: location.path });
@@ -420,23 +440,21 @@ export class LibraryCatalogue {
                 if (renew || JSON.stringify(state.entries) !== JSON.stringify(this.state.entries)) await this.save(state);
                 this.staged = staged; this.stagedLibrary = location;
                 this.deferredQueuePublications = deferred;
-                this.metadataIdentities = metadataIdentities; this.records = records; this.transcriptRecords = transcriptRecords; this.analysisRecords = analysisRecords; this.verified = verified;
+                this.metadataIdentities = metadataIdentities; this.records = records; this.analysisRecords = analysisRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
                 if (this.proxies) {
                     const shots = worker ? (await this.snapshot()).shots : [];
-                    const canAnalyze = shots.some(shot => shot.transcriptState === 'speech' && shot.analysisTasks?.transcript === 'pending')
-                        && this.proxies.analysisCapable();
+                    const canAnalyze = worker && this.proxies.analysisCapable();
                     const jobs = shots.flatMap(shot => {
-                        const readyToClaim = (record?: ProcessingRecord) => record && !record.error && !record.claim;
+                        const readyToClaim = (record?: ProcessingRecord) => record && !record.error && (!record.claim || record.claim.until <= Date.now());
                         if (verified.get(shot.id)?.error || !shot.available) return [];
                         const jobs = [];
                         const proxy = records.get(shot.id);
                         if (enabled && readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
-                            priority: Object.values(proxy!.requests).some(until => until > Date.now()) });
-                        if (canTranscribe && readyToClaim(transcriptRecords.get(shot.id)))
-                            jobs.push({ shot, location, store: this.transcribing, priority: false });
-                        if (canAnalyze && shot.transcriptState === 'speech' && shot.analysisTasks?.transcript === 'pending')
-                            jobs.push({ shot, location, store: this.analyzing, priority: false });
+                            queuedAt: proxy!.queuedAt ?? Date.parse(shot.timestamp) });
+                        const analysis = analysisRecords.get(shot.id);
+                        if (canAnalyze && shot.libraryProxyReady && shot.analysisTasks?.shot === 'pending' && readyToClaim(analysis))
+                            jobs.push({ shot, location, store: this.analyzing, queuedAt: analysis!.queuedAt ?? 0 });
                         return jobs;
                     });
                     this.proxies.setLibraryJobs(jobs, { cancelActive: !worker });
@@ -466,7 +484,7 @@ export class LibraryCatalogue {
             if (this.state.path !== location.path || this.stagedLibrary?.identity !== location.identity || this.stagedLibrary.mount !== location.mount)
                 throw new Error('Refresh the Library before retrying analysis.');
             const [entry] = this.selected([id]);
-            if (entry.transcript?.outcome !== 'speech') return;
+            if (!entry.proxy) return;
             await this.analyzing.change(location, id, 'retry-analysis', randomUUID());
         });
         await this.refresh(true);
@@ -498,7 +516,7 @@ export class LibraryCatalogue {
     }
     async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
         onProgress?: (progress: ReprocessProgress) => void) {
-        if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
+        if (kinds.length !== processingKinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
             throw new Error('Choose which results to reprocess.');
         const review = this.reprocessReview;
         if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
@@ -720,6 +738,10 @@ export class LibraryCatalogue {
             entries.push({ metadata, source: names[0], thumbnail: true, proxy: !!await libraryFileIdentity(join(location.path, libraryAssetName(metadata.id, 'proxy', 'mov'))), thumbnailRevision: Date.now() });
             await this.save({ path: location.path, refreshedAt: new Date().toISOString(), entries }, metadata.id);
             this.verified.set(metadata.id, { path: location.path });
+            const store = entries.at(-1)!.proxy ? this.analyzing : this.processing;
+            // Publication already succeeded. A later scan can recover an unconfirmed queue write.
+            await store.change(location, metadata.id, 'queue', randomUUID(), String(Date.parse(metadata.ingestion.completedAt)))
+                .catch(error => this.onDiagnostic?.('Processing', String(error), metadata.originalFilename));
         });
     }
     async update(ids: string[], action: OrganizationAction) {
@@ -929,7 +951,6 @@ export class LibraryCatalogue {
             }
             await this.validateLocation(location, signal, configuredWait);
             signal.throwIfAborted();
-            await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', { flag: 'wx', flush: true });
             await this.validateLocation(location, signal, configuredWait); signal.throwIfAborted();
             if (await libraryFileIdentity(path) !== identity) {
                 if (!metadataOnly) throw new Error('Library metadata changed during Commit. Commit again.');
@@ -946,7 +967,20 @@ export class LibraryCatalogue {
                 if (await libraryFileIdentity(path) !== identity) throw new Error('Library metadata changed during proxy publication.');
             } else signal.throwIfAborted();
             progress(99);
-            await rename(temporary, path);
+            await withMetadataPublication(location, id, capture.proxy ? new AbortController().signal : signal, async active => {
+                const latest = await readLibraryMetadata(location, id);
+                if (latest.identity !== identity) {
+                    if (!metadataOnly || JSON.stringify({...latest.metadata, ...attributes}) !== JSON.stringify(updated))
+                        throw new Error('Library metadata changed during Commit. Review again.');
+                    const added = latest.metadata.tags.filter(tag => !metadata.tags.includes(tag) && !updated.tags.includes(tag));
+                    if (added.length) updated.tags = [...updated.tags, ...added];
+                }
+                await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', {flag:'wx', flush:true});
+                await this.validateLocation(location, active, configuredWait);
+                if (await libraryFileIdentity(path) !== latest.identity) throw new Error('Library metadata changed during Commit. Review again.');
+                active.throwIfAborted();
+                await rename(temporary, path);
+            });
             // Publication won a possible Stop race; persist that success without an abort check.
             await this.scanner.organization.markIngested(metadata.fingerprint, { libraryPath: location.path,
                 signature: ingestionSignature(attributes, digest), thumbnailDigest: digest, ingestedAt: new Date().toISOString() });

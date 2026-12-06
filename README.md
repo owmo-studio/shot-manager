@@ -9,40 +9,24 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 - To run Shot Manager: macOS, FFmpeg, and FFprobe. Proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
-Install the media tools on each Mac with Homebrew:
+For a full Analysis Worker, install the command-line dependencies in one Homebrew command. Python runs the model setup script.
 
 ```sh
-brew install ffmpeg
+brew install ffmpeg whisper.cpp ollama libtensorflow python
 ```
 
-On each Mac that will transcribe footage, install the Homebrew CLI. The Apple silicon formula v1.9.6 passed the [issue #3 timing checks](https://github.com/owmo-studio/shot-manager/issues/3#issuecomment-7293820918).
+A Mac used only to encode proxies needs `brew install ffmpeg`. The full Worker model setup below provisions Whisper for dialogue, YAMNet for sound events, and Ollama models for text and video frames.
 
-```sh
-brew install whisper.cpp
-```
-
-On each Mac that will generate contextual tags, install Ollama with Homebrew:
-
-```sh
-brew install ollama
-```
-
-Both builds use the same Homebrew tools on a Mac. Each build reads its own resource folder. If you use both builds, follow both sets of resource instructions below. The setup commands use Python 3 and run from the repository root (the folder containing `scripts/`). [Development](#development) · [Installed app](#install)
+Homebrew tools are shared by both builds. Run the model setup command from the repository root for each build you use. [Development](#development) · [Installed app](#install)
 
 ## Development
 
 After cloning the repository, run `npm ci` from its root. Install the Homebrew tools listed under [Requirements](#requirements).
 
-**For transcription**, install the English model into `resources/Whisper/ggml-small.en.bin` in the checkout:
+Install all Worker models into the checkout’s `resources/` directory with one command.
 
 ```sh
-python3 scripts/setup-resources.py small.en
-```
-
-**For transcript analysis**, install the local tagging model:
-
-```sh
-python3 scripts/setup-resources.py qwen3:4b-instruct
+python3 scripts/setup-resources.py worker
 ```
 
 **For optional camera previews**, install the Sony LUT into `resources/luts/`:
@@ -53,7 +37,7 @@ python3 scripts/setup-resources.py sony-lut
 
 For Apple Log previews, place the Apple LUT in `resources/luts/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
 
-Launch the app with `npm run dev`. Enable Worker Mode to transcribe. If it was already on when you installed the model, turn it off and back on.
+Launch the app with `npm run dev`. Enable Worker Mode to process shots. If it was already on when you installed the model, turn it off and back on.
 
 ## Package
 
@@ -63,17 +47,13 @@ Launch the app with `npm run dev`. Enable Worker Mode to transcribe. If it was a
 
 Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools listed under [Requirements](#requirements). To run the resource setup commands, open Terminal at the root of a [Shot Manager source checkout](https://github.com/owmo-studio/shot-manager). The `--installed` flag targets the standard app’s `~/Library/Application Support/shot-manager/Resources/` folder.
 
-**For transcription**, install the English model into `Whisper/ggml-small.en.bin` in that folder:
+Install all Worker models into the installed app’s Resources folder with one command.
 
 ```sh
-python3 scripts/setup-resources.py small.en --installed
+python3 scripts/setup-resources.py worker --installed
 ```
 
-**For transcript analysis**, install the tagging model in the active Resources folder:
-
-```sh
-python3 scripts/setup-resources.py qwen3:4b-instruct --installed
-```
+The script verifies existing models and downloads missing ones. After an interrupted download, rerun the same command. [Resource locations and individual model setup](resources/README.md)
 
 **For optional camera previews**, install the Sony LUT into `LUT/`:
 
@@ -83,7 +63,7 @@ python3 scripts/setup-resources.py sony-lut --installed
 
 For Apple Log previews, choose **Advanced → Open Resources Folder** in Shot Manager and place the Apple LUT in `LUT/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
 
-Launch Shot Manager from Applications and enable Worker Mode to transcribe. If it was already on when you installed the model, turn it off and back on.
+Launch Shot Manager from Applications and enable Worker Mode to process shots. If it was already on when you installed the model, turn it off and back on.
 
 ## Usage
 
@@ -111,27 +91,21 @@ Close the main window or press **Command–Q** to hide it. Processing, Commits, 
 
 ### Worker Mode
 
-Enable **Worker Mode** using the switch beside Processing on each Mac you want to process Library footage. Leave Shot Manager running on the worker with the same Library selected. Each instance checks the Library every ten seconds. A worker picks up missing proxies and transcripts independently, including footage committed while it was offline. A shared claim expires after 90 seconds without renewal, allowing another worker to take over.
+Enable **Worker Mode** beside Processing on each Mac that should pick up Library jobs. A Worker runs one eligible job at a time, in queue order. A Mac with FFmpeg alone can encode proxies. Analysis requires the full Worker installation above. Enabling Worker Mode checks the local tools and models once. After installing missing items, toggle Worker Mode off and on to check again.
 
-Turn Worker Mode off to stop this Mac’s current job and release its claim. Remote progress has a striped fill. Open **Session diagnostics** beside the application status to inspect, copy, or clear errors from this launch. When Worker Mode starts, the Processing Queue lists missing FFmpeg, FFprobe, or Whisper requirements, and Session diagnostics includes their install commands.
+### Shot Analysis and Media Readiness
 
-The filmstrip shows proxy status and the caption box shows transcript status. A white slashed caption box means the shot has a completed no-transcript result, including when Whisper returned only `[BLANK_AUDIO]`. The readiness indicator is an empty ring while queued, solid yellow during processing, blue when ready, and green during an active Export. For any completed no-transcript result, Export skips the SRT and preserves any subtitle already in the destination. A red Library card marks a shot with a media readiness error. The bottom-left status counts affected shots across the Library, including shots hidden by filters. Hover over the red exclamation for the error and refresh the Library after correcting the problem. You can edit metadata during processing.
+Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. The Processing queue shows the active stage. A red **!** on the star retries failed Analysis. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
 
-Transcription uses the first audio stream from the Library original. For both constant- and variable-frame-rate footage, the Worker pads or trims audio to the playable picture. On variable-frame-rate footage, subtitles start from media zero when the original has no timecode. A nonzero start uses the counting rate from the original’s timecode track. If the source timecode cannot be resolved, the Worker records a no-transcript result and the media can still export. To retry clips rejected for variable frame rate by an earlier build, enable Worker Mode and refresh the Library.
+Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and samples one frame every five seconds, or the midpoint of a shorter shot. Whisper aligns spoken dialogue to the picture. YAMNet classifies sound windows. Ollama describes individual frames and ranks findings from all three sources. Up to eight normalized tags per pass are added to the current shot tags. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
 
-### Transcript Analysis
+Media Readiness requires both the proxy and completed Analysis. No audio, no dialogue, no sound findings, or completion with warnings can all be ready. A failed stage holds that shot’s Export. Retry reuses valid stage results. Other ready shots can export while it waits.
 
-When Worker Mode starts, **Session diagnostics** lists any missing Ollama executable or tagging model on that Mac and how to install it. A Worker can still generate proxies and transcribe footage while tagging is pending.
-
-A tagging Worker checks new and existing Library transcripts. It sends one shot’s dialogue to a local Ollama process and asks for up to eight contextual entries. The Worker splits compound entries into individual tags and commits new tags to the shot. Edit these tags like any other. Library text search matches singular and plural terms such as `tool` and `tools`.
-
-The **Insights** indicator at the top right of a Library thumbnail shows a spinner during analysis and a white four-point star when analysis finds tags. Queued shots, shots without speech, and analyses that find zero tags have no icon. Earlier Workers recorded only that analysis finished, so their results stay blank until a future analysis confirms insights. Click a red **!** on the thumbnail to retry a failure. During analysis, a white bar moves along the thumbnail and the local Worker’s Processing Queue bar animates. Export can start as soon as the media is ready.
-
-Reprocessing a transcript makes its replacement eligible for tagging again. Existing tags stay on the shot. A Worker can add a previously removed tag if the new analysis returns it.
+In each exported Insights file, `dialogue.result.cues` contains verbatim speech, `sounds.result.windows` contains scored labels for each inspected interval, and `visual.result.frames` contains descriptions at sampled frame times. All times are integer milliseconds from the first playable picture. Each item in `synthesis.result.findings` names its evidence source and the zero-based index into the corresponding array. The SRT separately uses the source timecode for Resolve.
 
 ### Reprocess Library shots
 
-Select shots in **Library**, then choose **Advanced → Reprocess Shots**. **Proxies** and **Transcripts** are both checked by default. To redo only transcription, uncheck **Proxies**. This keeps existing proxies and clears the selected shots’ transcript records, including “no transcript” results. Review the filenames, use **×** to exclude a shot or **−** to include it again, and confirm with **Reprocess Shots**. You can confirm with Workers offline. The next available Worker rebuilds missing results from the Library originals, and Export waits for both.
+Select shots in **Library**, choose **Advanced → Reprocess Shots**, review the filenames and confirm. Workers rebuild the proxy and all Analysis stages. Existing tags stay on the shot. A later pass can add a previously removed tag again.
 
 ### Camera recognition
 
@@ -145,7 +119,7 @@ Optional Sony S-Log3 and Apple Log viewing LUTs apply to previews and thumbnails
 
 ### Export
 
-Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or transcript result. Ready shots export first. Speech produces a source-aligned subtitle file in `Transcripts/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
+Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or completed Analysis. Ready shots export first. Every exported shot includes `Insights/<fingerprint>.json` with its committed attributes, relative artifact paths, clip-relative millisecond observations and warnings. Speech produces a source-aligned subtitle file in `Transcripts/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
 
 When importing `_metadata.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 

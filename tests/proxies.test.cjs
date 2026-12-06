@@ -75,12 +75,12 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         assert.deepEqual((await queue.status()).errors, []);
         assert.equal(scanner.snapshot().shots.length, 0);
         assert.equal(encodeCount, 0);
-        assert.ok((await catalogue.refresh()).shots.every(shot => shot.mediaReadiness.state === 'none'));
+        assert.ok((await catalogue.refresh()).shots.every(shot => shot.mediaReadiness.state === 'empty'));
         await fs.rename(source, source + '-ejected');
         for (const id of ids) await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(loaded.exports.emptyTranscript(id, 400)));
         enabled = true;
         await catalogue.refresh();
-        await until(async () => (await catalogue.snapshot()).shots.every(shot => shot.mediaReadiness.state === 'filled'), 'Library proxies published');
+        await until(async () => (await catalogue.snapshot()).shots.every(shot => shot.libraryProxyReady), 'Library proxies published');
         assert.equal(encodeCount, 3);
         assert.equal(activeShot.mediaReadiness.state, 'claimed');
         assert.equal(activeShot.proxyState, 'encoding');
@@ -106,8 +106,8 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         await until(async () => (await readiness()).state === 'unavailable', 'failed encode is visible');
         assert.equal((await readiness()).detail, 'Synthetic encoder failure');
         assert.ok(!(await fs.readdir(library)).includes(first.id + '.proxy.mov'));
-        await catalogue.refresh(true);
-        await until(async () => (await readiness()).state === 'filled', 'next scan recovers without user intervention');
+        await catalogue.refresh();
+        await until(async () => (await catalogue.snapshot()).shots.find(s => s.id === first.id).libraryProxyReady, 'explicit retry publishes proxy');
         assert.equal(encodeCount, 5);
 
         await fs.unlink(join(library, first.id + '.proxy.mov'));

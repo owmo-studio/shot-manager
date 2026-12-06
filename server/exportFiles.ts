@@ -7,7 +7,7 @@ import { within } from './library';
 import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 
-const exportDirectories = ['Proxy', 'Transcripts'] as const;
+const exportDirectories = ['Proxy', 'Transcripts', 'Insights'] as const;
 export const exportMetadataFilename = '_metadata.csv';
 export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
 export function exportPath(root: string, name: string) {
@@ -29,7 +29,7 @@ export async function checkExportDirectories(root: string, expected: ExportDirec
         const path = join(root, name);
         let identity = await directoryIdentity(path);
         if (expected[name] && identity !== expected[name]) throw new Error('Export folder changed. Review Export again.');
-        const createDirectory = create && (name === 'Proxy' || subtitles);
+        const createDirectory = create && (name !== 'Transcripts' || subtitles);
         if (!identity && createDirectory) {
             await beforeCreate?.();
             try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -40,13 +40,13 @@ export async function checkExportDirectories(root: string, expected: ExportDirec
     }
 }
 function fileIdentity(info: BigIntStats, smbMedia = false) {
-    const fields = [info.dev, info.ino, info.size, info.mtimeNs, info.birthtimeNs];
-    // macOS SMB can temporarily report a new ctime after rsync only reads a file.
-    if (!smbMedia) fields.push(info.ctimeNs);
+    const fields = [info.dev, info.ino, info.size, info.mtimeNs];
+    // SMB can change its reported creation/status times on a read-only open.
+    if (!smbMedia) fields.push(info.birthtimeNs, info.ctimeNs);
     return fields.join(':');
 }
-export async function exportFileIdentity(path: string, sourceLibrary?: LibraryLocation) {
-    const smbMedia = sourceLibrary?.mount.endsWith(':smbfs') ?? false;
+export async function exportFileIdentity(path: string, sourceLibrary?: LibraryLocation, destination?: LibraryLocation) {
+    const smbMedia = (sourceLibrary ?? destination)?.mount.endsWith(':smbfs') ?? false;
     let handle;
     try {
         // A proxy is published by rename. For SMB inputs, review and recheck
@@ -78,27 +78,27 @@ export function checkReviewedMedia(path: string, expected: string, actual: strin
     throw new Error(`The reviewed Library ${role} changed (${changed.join(', ')}). Review Export again.`);
 }
 
-export async function readExportDocument(root: string, name: string) {
-    const path = exportPath(root, name), identity = await exportFileIdentity(path);
+export async function readExportDocument(root: string, name: string, location?: LibraryLocation) {
+    const path = exportPath(root, name), identity = await exportFileIdentity(path, undefined, location);
     if (!identity) return { identity, content: undefined };
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat({ bigint: true });
         if (!info.isFile() || info.nlink !== 1n || info.size > 16 * 1024 * 1024 ||
-            fileIdentity(info) !== identity) throw new Error('Invalid export metadata file.');
+            fileIdentity(info, location?.mount.endsWith(':smbfs')) !== identity) throw new Error('Invalid export metadata file.');
         const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile());
-        if (await exportFileIdentity(path) !== identity) throw new Error('Export metadata changed while reading.');
+        if (await exportFileIdentity(path, undefined, location) !== identity) throw new Error('Export metadata changed while reading.');
         return { identity, content };
     } catch (cause) { throw new Error('Existing export metadata could not be read. The file has been preserved.', { cause }); }
     finally { await file.close(); }
 }
-export async function readExportOwner(path: string) {
+export async function readExportOwner(path: string, location?: LibraryLocation) {
     // Match the app's sampled clip ID; this is filename ownership, not transfer verification.
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat({ bigint: true });
         if (!info.isFile() || info.nlink !== 1n) throw new Error('Invalid exported source.');
-        const identity = fileIdentity(info);
+        const identity = fileIdentity(info, location?.mount.endsWith(':smbfs'));
         const fileSize = Number(info.size);
         const ranges = videoSampleRanges(fileSize);
         const hash = createHash('sha256').update(JSON.stringify({ scheme: VIDEO_SAMPLE_SCHEME, fileSize, ranges }));
@@ -112,13 +112,13 @@ export async function readExportOwner(path: string) {
                 consumed += next.bytesRead;
             }
         }
-        if (identity !== await exportFileIdentity(path)) throw new Error('Exported source changed while reading.');
+        if (identity !== await exportFileIdentity(path, undefined, location)) throw new Error('Exported source changed while reading.');
         return hash.digest('hex');
     } catch (cause) { throw new Error('Existing exported source is unreadable. It has been preserved.', { cause }); }
     finally { await file.close(); }
 }
 export async function publishExportFile(root: string, name: string, content: string, expected: string | null, signal: AbortSignal,
-    guard: () => Promise<void>) {
+    guard: () => Promise<void>, location?: LibraryLocation) {
     const path = exportPath(root, name), staging = join(dirname(path), `.${randomUUID()}.partial`);
     let created = false;
     try {
@@ -126,9 +126,9 @@ export async function publishExportFile(root: string, name: string, content: str
         const file = await open(staging, 'wx', 0o600); created = true;
         try { await file.writeFile(content, 'utf8'); } finally { await file.close(); }
         await guard(); signal.throwIfAborted();
-        if (await exportFileIdentity(path) !== expected) throw new Error('Export file changed after review. Review Export again.');
+        if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
         await rename(staging, path); created = false;
-        return await exportFileIdentity(path);
+        return await exportFileIdentity(path, undefined, location);
     } finally {
         // Never follow a replaced parent when cleaning up a staging file.
         if (created) { try { await guard(); await unlink(staging); } catch { /* Ignore safely orphaned partials. */ } }

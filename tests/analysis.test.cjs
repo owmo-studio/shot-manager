@@ -18,21 +18,22 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         process.env.PATH = bin;
         process.env.SHOT_MANAGER_OLLAMA_MODELS = models;
         assert.equal(await analyzer.available({ startServer: false }), false);
-        assert.match(warnings[0], /brew install ollama/);
-        assert.match(warnings[0], /qwen3:4b-instruct --installed/);
+        assert.match(warnings[0], /ollama.*qwen3:4b-instruct.*qwen3-vl/i);
         assert.equal(await analyzer.available(), false);
-        assert.equal(warnings.length, 1, 'Repeating a probe does not flood diagnostics');
-        await fs.writeFile(join(bin, 'ollama'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-        assert.equal(await analyzer.available(), false);
-        assert.doesNotMatch(warnings[1], /brew install ollama/);
-        assert.match(warnings[1], /qwen3:4b-instruct --installed/);
-        await fs.mkdir(dirname(manifest), { recursive: true });
-        await fs.writeFile(manifest, '{}');
-        assert.equal(await analyzer.available({ startServer: false }), true, 'An idle Worker checks setup without starting Ollama');
-        await fs.unlink(join(bin, 'ollama'));
-        assert.equal(await analyzer.available(), false);
-        assert.match(warnings[2], /brew install ollama/);
-        assert.doesNotMatch(warnings[2], /setup-resources/);
+        assert.equal(warnings.length, 1);
+        await fs.writeFile(join(bin, 'ollama'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+        const blob = '0'.repeat(64);
+        await fs.mkdir(join(models,'blobs'), {recursive:true});
+        await fs.writeFile(join(models,'blobs','sha256-'+blob),'fixture');
+        const file = {digest:'sha256:'+blob,size:7};
+        for (const name of ['qwen3','qwen3-vl']) {
+            const dest = join(models,'manifests/registry.ollama.ai/library',name,'4b-instruct');
+            await fs.mkdir(dirname(dest), {recursive:true});
+            await fs.writeFile(dest,JSON.stringify({config:file,layers:[file]}));
+        }
+        assert.equal(await analyzer.available({startServer:false}),true);
+        await fs.unlink(join(models,'blobs','sha256-'+blob));
+        assert.equal(await analyzer.available({startServer:false}),false,'Incomplete models disable analysis');
     } finally {
         analyzer.stop();
         if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
@@ -47,7 +48,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
     try {
         const entry = join(root, 'entry.ts');
         await fs.writeFile(entry, ['server/catalogue','server/scanner','server/library','server/ingestion','server/proxies',
-            'server/transcriptAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
+            'server/transcriptAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
             'export * from ' + JSON.stringify(resolve(file + '.ts'))).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, output: { format: 'cjs' } } } });
@@ -77,98 +78,99 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         metadata.metadata.frameRate.average = 30000 / 1001;
         const readMeta = async () => JSON.parse(await fs.readFile(file('metadata.json'),'utf8'));
         await writeMeta(metadata);
-        await fs.writeFile(file('proxy.mov'),'proxy');
+        await require('node:util').promisify(require('node:child_process').execFile)('ffmpeg',
+            ['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','0.6','-c:v','prores_ks',file('proxy.mov')]);
         await fs.writeFile(file('thumb.jpg'),Buffer.from([255,216,255,217]));
         const empty = emptyTranscript(id,1000);
-        const speech = {...empty,outcome:'speech',executableSha256:'a'.repeat(64),recognition:{transcription:[
-            {text:' Test',tokens:[{text:' Test',t_dtw:4}]}]}};
         await fs.writeFile(file('transcript.json'),JSON.stringify(empty));
         const inspect = () => inspectLibrary(library);
         scanner = new ShotScanner(join(root,'thumbnails'),undefined,join(root,'draft.json'));
         worker = new ProxyQueue(scanner,async()=>({version:1,libraryPath:library}));
         queue = new IngestQueue(scanner,async()=>library,inspect,undefined,worker);
         catalogue = new LibraryCatalogue(scanner,async()=>library,inspect,queue,undefined,undefined,undefined,undefined,undefined,worker,async()=>true);
-        let calls=0, capable=false, fail=true;
-        worker.analyzer.available = async () => capable;
-        worker.analyzer.analyze = async () => {
+        let calls=0, frames=0, probes=0, capable=false, fail=true;
+        worker.inspectCapabilities = async () => { probes++; return {requirements:{cli:'unused',model:'unused'},missing:capable ? [] : ['YAMNet']}; };
+        const warnings=[];
+        worker.onRequirementsWarning = message => warnings.push(message);
+        let interrupted, framePath;
+        worker.analyzer.describeFrame = async (path, signal) => {
+            framePath = path;
+            interrupted = true;
+            await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+        };
+        worker.analyzer.summarize = async rows => {
             calls++;
-            await new Promise(done => { finish=done; });
-            if (fail) throw Error('Synthetic inference failure');
-            return calls===3 ? [] : ['audio','café','troubleshooting'];
+            assert.equal(rows[0].source,'visual');
+            await new Promise(done => {finish=done});
+            if(fail) throw Error('Synthetic synthesis failure');
+            return {findings:[],tags:['audio','interface']};
         };
         const refresh = async () => (await catalogue.refresh(true)).shots[0];
-        async function finishInference() {
-            for (let i = 0; i < 200 && !finish; i++) await sleep(25);
-            assert.ok(finish, 'Worker started inference within five seconds');
-            finish();
-            finish = undefined;
+        async function until(test) {
+            for(let i=0;i<200;i++){const shot=await refresh();if(test(shot)) return shot;await sleep(25);}
+            throw Error('Timed out waiting for shot state');
         }
-        async function until(state) {
-            for(let i=0;i<100;i++) {
-                const row = await refresh();
-                if(row.analysisTasks.transcript===state) return row;
-                await sleep(25);
-            }
-            throw Error('Timed out waiting for analysis '+state);
-        }
-        const noSpeech = await refresh();
-        assert.equal(noSpeech.analysisTasks.transcript,'complete');
-        assert.equal(noSpeech.hasInsights, false, 'A shot with no speech has no insights');
-        await catalogue.retryAnalysis(id);
-        assert.equal(calls,0);
-        await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
-        assert.equal((await refresh()).analysisTasks.transcript,'pending');
-        const location = await inspect();
-        const tokens = [randomUUID(),randomUUID()];
-        const claims = await Promise.all(tokens.map(token=>catalogue.analyzing.change(location,id,'claim',token)));
-        assert.deepEqual([...claims].sort(),[false,true]);
-        await catalogue.analyzing.change(location,id,'release',tokens[claims.indexOf(true)]);
-        capable=true;
-        const active=await until('processing');
-        assert.equal(active.mediaReadiness.state,'filled');
-        assert.equal(active.editable,true);
-        await finishInference();
-        const failed=await until('error');
-        assert.equal(failed.mediaReadiness.state,'filled');
-        assert.equal(failed.ingestState,undefined);
-        await catalogue.refresh(); await refresh();
-        assert.equal(calls,1,'Failed analysis stays dropped across refreshes');
-        fail=false;
-        await catalogue.retryAnalysis(id);
-        await until('processing');
-        await finishInference();
-        const done=await until('complete');
-        assert.equal(done.hasInsights, true);
-        assert.deepEqual((await readMeta()).tags,['audio','café','troubleshooting']);
-        assert.equal((await readMeta()).metadata.frameRate.average, metadata.metadata.frameRate.average);
+        await worker.setWorkerEnabled(true);
+        await refresh(); capable=true; await worker.setWorkerEnabled(true);
+        assert.equal(probes,1); assert.equal(worker.analysisCapable(),false); assert.equal(warnings.length,1);
+        await worker.setWorkerEnabled(false); await worker.setWorkerEnabled(true); assert.equal(probes,2);
+        await until(()=>interrupted);
+        const transcriptionBefore = await fs.stat(file('transcript.json'), {bigint:true});
+        await worker.setWorkerEnabled(false);
+        assert.equal((await refresh()).analysisTasks.shot,'pending');
+        await assert.rejects(fs.stat(dirname(framePath)),{code:'ENOENT'});
+        assert.equal(JSON.parse(await fs.readFile(file('insights.json'),'utf8')).dialogue.status,'complete');
+        worker.analyzer.describeFrame = async () => {frames++;return 'A blue audio interface.';};
+        await worker.setWorkerEnabled(true);
+        await until(()=>finish);
+        assert.equal((await fs.stat(file('transcript.json'),{bigint:true})).ino,transcriptionBefore.ino);
+        assert.equal((await refresh()).mediaReadiness.state,'claimed');
+        const {readFile}=fs;
+        const partial=JSON.parse(await readFile(file('insights.json'),'utf8'));
+        assert.equal(partial.dialogue.result.outcome,'no-audio-stream');
+        assert.equal(partial.visual.result.frames[0].timeMs,300);
+        assert.equal(partial.sounds.result.outcome,'no-audio-stream');
+        assert.equal(partial.status,'partial');
+        const token=randomUUID();
+        assert.equal(await catalogue.analyzing.change(await inspect(),id,'claim',token,'',id+'.source.mp4'),false);
+        finish(); finish=undefined;
+        await until(shot=>shot.analysisTasks.shot==='error');
+        assert.equal((await refresh()).mediaReadiness.state,'unavailable');
+        fail=false; await catalogue.retryAnalysis(id);
+        await until(()=>finish);
+        await writeMeta({...await readMeta(),tags:['manual','audio']});
+        finish();finish=undefined;
+        const done=await until(shot=>shot.analysisTasks.shot==='complete');
+        assert.equal(done.mediaReadiness.state,'filled'); assert.equal(frames,1,'Retry reuses completed visual stage');
+        assert.deepEqual((await readMeta()).tags,['manual','audio','interface']);
+        assert.equal((await readMeta()).metadata.frameRate.average,metadata.metadata.frameRate.average);
         assert.deepEqual((await readMeta()).extra,{keep:true});
-        assert.deepEqual(done.organization.tags,(await readMeta()).tags);
-        await writeMeta({...await readMeta(),tags:['audio']});
-        assert.equal((await refresh()).analysisTasks.transcript,'complete');
-        assert.equal(calls,2,'Manual tag removal leaves analysis complete');
-        const review=await catalogue.previewReprocess([id]);
-        await catalogue.submitReprocess(review.token,[id],['transcript']);
-        assert.equal((await refresh()).analysisTasks.transcript,'pending');
-        assert.deepEqual((await readMeta()).tags,['audio']);
-        await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
-        await until('processing');
-        await finishInference();
-        assert.equal((await until('complete')).hasInsights, false, 'Existing tags do not turn an empty analysis into insights');
-        await refresh();
-        assert.equal(calls,3,'An empty generated list counts as complete');
-        const restart = await catalogue.previewReprocess([id]);
-        await catalogue.submitReprocess(restart.token,[id],['transcript']);
-        await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
-        await until('processing');
-        const inFlight = await catalogue.previewReprocess([id]);
-        await catalogue.submitReprocess(inFlight.token,[id],['transcript']);
-        capable = false;
-        await finishInference();
-        await fs.writeFile(file('transcript.json'),JSON.stringify(speech));
-        await until('pending');
-        assert.deepEqual((await readMeta()).tags,['audio','café','troubleshooting'],
-            'The running analysis can publish tags while the replacement transcript stays eligible');
-        console.log('PASS: independent analysis claims, readiness, backfill, retry, Unicode tags, manual edits and retranscription.');
+        await worker.setWorkerEnabled(false);
+        const review=await catalogue.previewReprocess([id]); await catalogue.submitReprocess(review.token,[id]);
+        for(const suffix of ['proxy.mov','transcript.json','insights.json'])
+            await assert.rejects(fs.stat(file(suffix)),{code:'ENOENT'});
+        assert.deepEqual((await readMeta()).tags,['manual','audio','interface']);
+        const video = join(root,'six-seconds.mov'), samples = await fs.mkdtemp(join(root,'samples-'));
+        await require('node:util').promisify(require('node:child_process').execFile)('ffmpeg',
+            ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-t','6',video]);
+        const vision = new mod.exports.TranscriptAnalyzer();
+        vision.describeFrame = async path => { if(path.endsWith('000001.jpg')) throw Error('Unreadable sample'); return 'White field'; };
+        vision.summarize = async () => ({findings:[],tags:[]});
+        const warningsOnly = await mod.exports.analyzeShot({input:video,id,identity:await mod.exports.proxyIdentity(video),
+            scratch:samples,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            publish:async()=>{},progress:()=>{}});
+        assert.equal(warningsOnly.status,'complete-with-warnings');
+        assert.match(warningsOnly.warnings[0],/0 ms: Unreadable sample/);
+        assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:5000,description:'White field'}]);
+        const order=[];
+        const fifo = new ProxyQueue(scanner,async()=>({}));
+        const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};
+        fifo.setLibraryJobs([{shot:{id:'newer'},location:await inspect(),store:fakeStore,queuedAt:200,priority:true},
+            {shot:{id:'older'},location:await inspect(),store:fakeStore,queuedAt:100,priority:false}]);
+        for(let i=0;i<50 && order.length<2;i++) await sleep(10);
+        assert.deepEqual(order,['older','newer'],'Requesting Export does not jump a shot ahead of older work');
+        await fifo.close();
+        console.log('PASS: capability snapshot, single claim, timed frames, no audio, checkpoint reuse, concurrent tags, failure gate and reprocess.');
     } finally {
         finish?.(); await worker?.close(); await queue?.close(); await catalogue?.close(); await scanner?.close();
         await fs.rm(root,{recursive:true,force:true});

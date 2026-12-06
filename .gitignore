@@ -30,6 +30,7 @@ node_modules/
 /local-data/
 /tmp/
 /resources/Whisper/
+/resources/YAMNet/
 /resources/Ollama/
 /resources/luts/*.cube
 /resources/luts/apple-resource.sha256

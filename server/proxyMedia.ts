@@ -8,14 +8,14 @@ import { proxyColor, verifyProxyColor, type StreamColor } from './proxyColor';
 const execute = promisify(execFile);
 type Tags = Record<string, string>;
 type Stream = StreamColor & {
-    index: number; codec_type: string; codec_tag_string: string; id?: string; tags?: Tags;
+    sample_rate?: string; index: number; codec_type: string; codec_tag_string: string; id?: string; tags?: Tags;
     time_base: string; start_pts?: number; duration_ts?: number;
     start_time?: string; duration?: string; nb_frames?: string; r_frame_rate: string; avg_frame_rate: string;
 };
 
 async function probe(path: string, signal: AbortSignal) {
     const entries = [
-        'stream=index,id,codec_type,codec_tag_string,time_base,start_pts,duration_ts,start_time,duration,nb_frames,r_frame_rate,avg_frame_rate,pix_fmt,color_range,color_space,color_primaries,color_transfer',
+        'stream=index,id,sample_rate,codec_type,codec_tag_string,time_base,start_pts,duration_ts,start_time,duration,nb_frames,r_frame_rate,avg_frame_rate,pix_fmt,color_range,color_space,color_primaries,color_transfer',
         'stream_tags=timecode,com.apple.quicktime.colorSpace',
         'format_tags=timecode,com.apple.quicktime.colorSpace,CaptureGammaEquation,CaptureColorPrimaries,CodingEquations',
     ];
@@ -115,6 +115,7 @@ export async function inspectProxySource(path: string, signal: AbortSignal) {
         timecode, timecodeRate, unresolvedTimecode,
         copyTimecodeStream: variable && timecode && tracks.length === 1 && timecodeTag(tracks[0].tags) === timecode
             ? tracks[0].index : undefined,
+        audioRate: Number(streams.find(stream => stream.codec_type === 'audio')?.sample_rate),
         hasAudio: streams.some(stream => stream.codec_type === 'audio'),
         pictureStart: tickSeconds && video.start_pts !== undefined ? video.start_pts * tickSeconds : Number(video.start_time),
         constantRate,

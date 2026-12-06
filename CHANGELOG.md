@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.7.0-rc.1 - 2026-12-05
+
+- Each shot gets a FIFO Proxy job followed by a single Analysis claim. Analysis records timed dialogue, sound events and visual observations, and merges up to eight search tags into the current shot metadata.
+- Media Readiness gates Export. A completed shot exports its Insights JSON and, for spoken dialogue, source-aligned subtitles. Failed stages can be retried using saved checkpoints. Reprocess rebuilds the proxy and all Analysis stages.
+- Worker Mode checks encoding and analysis dependencies at enable time. An encoding-only Mac can share the Library with a full Analysis Worker. [Worker installation](README.md#requirements)
 
 - Workers now clean up their own temporary queue files when a queue record fails to save, including when a NAS refuses the final rename.
 

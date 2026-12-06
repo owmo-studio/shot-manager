@@ -1,3 +1,4 @@
+import { withMetadataPublication } from './libraryProcessing';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -675,9 +676,13 @@ export class IngestQueue {
             };
             await writeFile(temporaryJSON, JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', flush: true });
             await validate();
-            if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
-            signal.throwIfAborted();
-            await rename(temporaryJSON, metadataPath);
+            const publish = async (active: AbortSignal) => {
+                if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
+                active.throwIfAborted();
+                await rename(temporaryJSON, metadataPath);
+            };
+            if (previous) await withMetadataPublication(location, shot.id, signal, publish);
+            else await publish(signal);
             // Publication is the completion boundary. A concurrent Stop must preserve this success.
             await this.scanner.markIngested(shot.id, { libraryPath: location.path, signature, thumbnailDigest: shot.thumbnailDigest, ingestedAt });
             if (this.libraryRefresh?.path === location.path) {

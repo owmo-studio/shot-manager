@@ -1,3 +1,4 @@
+import { reclaimAnalysisScratch } from './analysisScratch';
 import { readConfiguration } from '../desktop/configuration';
 import { processingKinds, type ProcessingKind, type ReprocessProgress } from '../shared/library';
 import { ApplicationMonitor } from './applicationStatus';
@@ -42,7 +43,6 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     onDiagnostic?.(operation, message)
   }
   proxies.onRequirementsWarning = message => reportSetupWarning('Worker setup', message)
-  proxies.analyzer.onWarning = message => reportSetupWarning('Transcript Analysis', message)
   const application = new ApplicationMonitor(configuration, () => {
     const available = new Map(workspace.scanner.snapshot().shots.map(shot => [shot.id, shot.available]))
     return workspace.scanner.directoryAvailability().map(directory => ({
@@ -113,6 +113,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   let poll: ReturnType<typeof setInterval> | undefined
   const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
   server.addHook('onReady', async () => {
+    await reclaimAnalysisScratch().catch(error => onDiagnostic?.('Analysis cleanup', String(error)))
     await proxies.setWorkerEnabled(!!(await configuration().catch(() => null))?.workerMode)
     const scan = () => void refresh().catch(error => server.log.warn(error))
     poll = setInterval(scan, 10_000); poll.unref(); scan()

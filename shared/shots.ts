@@ -82,8 +82,9 @@ export interface VideoShot {
     libraryProxyReady?: boolean;
     analysisTasks?: import('./analysis').AnalysisTasks;
     hasInsights?: boolean;
-    transcriptPercent?: number;
-    remoteTranscript?: boolean;
+    remoteAnalysis?: boolean;
+    analysisStage?: string;
+    analysisPercent?: number;
     transcriptState?: 'missing' | 'processing' | 'speech' | 'empty';
     mediaReadiness?: MediaReadiness;
 }

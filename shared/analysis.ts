@@ -1,5 +1,5 @@
 export type AnalysisState = 'pending' | 'processing' | 'complete' | 'error';
-export type AnalysisTasks = { transcript: AnalysisState };
+export type AnalysisTasks = { shot: AnalysisState };
 
 export function analysisReadiness(tasks: AnalysisTasks): AnalysisState {
     const states = Object.values(tasks);

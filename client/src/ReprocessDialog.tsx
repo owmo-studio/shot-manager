@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../shared/errors';
-import { processingKinds, type ProcessingKind, type ReprocessProgress } from '../../shared/library';
-import { ConfirmationOption } from './ConfirmationOption';
+import { processingKinds, type ReprocessProgress } from '../../shared/library';
 import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { ModalDialog } from './ModalDialog';
 import { dangerButton, secondaryButton } from './buttonStyles';
@@ -13,8 +12,7 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
     const busy = progress !== null;
     const submitting = useRef(false);
     const [excluded, setExcluded] = useState<string[]>([]);
-    const [selected, setSelected] = useState<Record<ProcessingKind, boolean>>({ proxy: true, transcript: true });
-    const kinds = processingKinds.filter(kind => selected[kind]);
+    const kinds = [...processingKinds];
     const included = review?.clips.filter(clip => !excluded.includes(clip.id)) ?? [];
     useEffect(() => {
         let active = true;
@@ -38,13 +36,7 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
     }
     return <ModalDialog titleId="reprocess-title" title="Reprocess Shots?" busy={busy} onCancel={onClose}>
         {review && <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>}
-        <p className="mt-2 text-sm text-zinc-500">An available Worker will rebuild the checked items from the Library originals. Export waits for both results.</p>
-        {review && <div className="mt-4 space-y-3">
-            <ConfirmationOption label="Proxies" detail="Clear and regenerate the Library proxies." action="Reprocess proxies"
-                checked={selected.proxy} disabled={busy} onChange={proxy => setSelected(current => ({ ...current, proxy }))} />
-            <ConfirmationOption label="Transcripts" detail="Clear and regenerate transcripts, including “no transcript” results." action="Reprocess transcripts"
-                checked={selected.transcript} disabled={busy} onChange={transcript => setSelected(current => ({ ...current, transcript }))} />
-        </div>}
+        <p className="mt-2 text-sm text-zinc-500">Rebuild the proxy and run all Analysis stages for each included shot. Existing tags are kept. Export waits for both jobs.</p>
         {review && <ShotList label="Shots to reprocess">
             {review.clips.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} included={!excluded.includes(clip.id)}
                 busy={busy} onToggle={() => setExcluded(current => current.includes(clip.id)

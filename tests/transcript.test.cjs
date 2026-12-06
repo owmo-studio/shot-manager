@@ -34,6 +34,14 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             {text:'three',tokens:[token(' three',130)]}
         ] }, 1350);
         assert.deepEqual(grouped.map(c => [c.start,c.end]), [[0,400],[1250,1300],[1300,1350]]);
+        const safety = join(root,'safety.wav'), left = join(root,'left.wav');
+        await exec('ffmpeg',['-v','error','-f','lavfi','-i','aevalsrc=0|0.5:s=48000:d=0.2','-c:a','pcm_s24le',safety]);
+        await extractPictureAudio(safety,left,0,9600,new AbortController().signal,48000,true);
+        const probe = await exec('ffprobe',['-v','error','-show_entries','stream=sample_rate,channels,codec_name','-of','json',left]);
+        const mono = JSON.parse(probe.stdout).streams[0];
+        assert.deepEqual([mono.sample_rate,mono.channels,mono.codec_name],['48000',1,'pcm_s24le']);
+        const pcm = await exec('ffmpeg',['-v','error','-i',left,'-f','s24le','-'],{encoding:'buffer'});
+        assert.equal(pcm.stdout.length,9600*3); assert.ok(pcm.stdout.every(byte=>byte===0),'Right safety channel is discarded');
         const marker = emptyTranscript(fingerprint, 8000);
         assert.deepEqual(validateTranscript(marker, fingerprint), []);
         const legacy = { ...marker, buildCommit: '4979e04f5dcaccb36057e059bbaed8a2f5288315',
@@ -58,6 +66,7 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             text: ' [Door ' + action + ']',
             tokens: [' [', 'D', 'oor', ' ' + action, ']'].map(text => token(text, i === 0 ? 626 : 798))
         }));
+        assert.deepEqual(alignedCues({transcription:[{text:' (water splashing) [applause]',tokens:[]}]},1000),[]);
         const annotations = { transcription: [...doors, { text: '[footsteps] [applause]', tokens: [] }] };
         assert.deepEqual(alignedCues(annotations, 21522), []);
         for (const outcome of ['speech', 'empty']) {

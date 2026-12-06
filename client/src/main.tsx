@@ -153,7 +153,7 @@ function App() {
     const [reprocessIds, setReprocessIds] = useState<string[] | null>(null);
     const reprocessEnabled = tab === 'library' && selectedShots.length > 0 && !reprocessIds &&
         selectedShots.every(shot => shot.available && shot.editable && !shot.pendingProxy &&
-            shot.proxyState !== 'encoding' && shot.transcriptState !== 'processing');
+            shot.proxyState !== 'encoding' && shot.analysisTasks?.shot !== 'processing');
     useEffect(() => {
         void window.desktop.setReprocessEnabled(reprocessEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));
     }, [reprocessEnabled]);

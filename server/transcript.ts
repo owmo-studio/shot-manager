@@ -64,7 +64,7 @@ async function digest(path: string, signal: AbortSignal) {
     return hash.digest('hex');
 }
 let checkedModel: string | undefined;
-async function verifyModel(path: string, signal: AbortSignal) {
+export async function verifyModel(path: string, signal: AbortSignal) {
     const info = await stat(path, { bigint: true });
     const identity = [path, info.dev, info.ino, info.size, info.ctimeNs].join(':');
     if (identity !== checkedModel) {
@@ -84,7 +84,7 @@ export function emptyTranscript(fingerprint: string, durationMs: number): Transc
     return { version: 1, fingerprint, recipe, stream: '0:a:0', model: modelDigest, durationMs, outcome: 'empty' };
 }
 function isBracketOnly(text: string): boolean {
-    return /^(?:\[[^\[\]]+\]\s*)+$/u.test(text.trim());
+    return /^(?:(?:\[[^\[\]]+\]|\([^()]+\))\s*)+$/u.test(text.trim());
 }
 export function alignedCues(json: Whisper, durationMs: number): Cue[] {
     if (!Array.isArray(json?.transcription) || !Number.isSafeInteger(durationMs) || durationMs <= 0)
@@ -146,21 +146,21 @@ export function validateTranscript(data: TranscriptResult, id: string) {
     return cues;
 }
 
-export async function extractPictureAudio(input: string, wav: string, pictureStart: number, samples: number, signal: AbortSignal) {
+export async function extractPictureAudio(input: string, wav: string, pictureStart: number, samples: number, signal: AbortSignal, rate = 16000, native = false) {
     if (!Number.isFinite(pictureStart) || !Number.isSafeInteger(samples) || samples <= 0) throw new Error('Unknown picture timing.');
-    const filter = `asetpts=PTS-(${pictureStart})/TB,aresample=16000:async=1:min_comp=0:min_hard_comp=0:first_pts=0,apad,atrim=end_sample=${samples}`;
+    const filter = `pan=mono|c0=c0,asetpts=PTS-(${pictureStart})/TB,aresample=${rate}:async=1:min_comp=0:min_hard_comp=0:first_pts=0,apad,atrim=end_sample=${samples}`;
     await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-n', '-protocol_whitelist', 'file', '-copyts', '-i', input,
-        '-map', '0:a:0', '-af', filter, '-ac', '1', '-c:a', 'pcm_s16le', wav], { signal });
+        '-map', '0:a:0', '-af', filter, '-ac', '1', '-c:a', native ? 'pcm_s24le' : 'pcm_s16le', wav], { signal });
     const { stdout } = await execute('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
         'stream=duration_ts,time_base', '-of', 'json', wav], { signal });
     const stream = JSON.parse(stdout).streams?.[0];
-    if (stream?.time_base !== '1/16000' || Number(stream.duration_ts) !== samples)
+    if (stream?.time_base !== '1/' + rate || Number(stream.duration_ts) !== samples)
         throw new Error('Extracted audio does not cover the playable picture.');
 }
 
 // Matroska can omit the video track's bounds. Walk presentation timestamps without
 // buffering a packet per frame or including any trailing audio in the picture.
-async function packetPictureInterval(input: string, signal: AbortSignal) {
+export async function packetPictureInterval(input: string, signal: AbortSignal) {
     const child = spawn('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0',
         '-show_entries', 'packet=pts_time,duration_time,flags', '-of', 'csv=p=0', input], { signal, stdio: ['ignore', 'pipe', 'pipe'] });
     const completed = new Promise<void>((resolve, reject) => {
@@ -203,18 +203,7 @@ export async function transcribe(input: string, output: string, shot: VideoShot,
     try {
         await extractPictureAudio(input, wav, pictureStart, Math.round(duration * 16000), signal);
         progress(15);
-        const executableSha256 = await digest(cli, signal);
-        // Older CLIs lack --version. The executable digest identifies those builds too.
-        const version = await execute(cli, ['--version'], { signal, timeout: 5000 }).catch(() => undefined);
-        signal.throwIfAborted();
-        result.recognizerVersion = /whisper\.cpp version:\s*([\w.+-]+)/i.exec((version?.stdout ?? '') + (version?.stderr ?? ''))?.[1];
-        await execute(cli, ['-m', model, '-f', wav, '-ng', '-t', '4', '-l', 'en', '-ml', '64', '-sow', '-dtw', 'small.en',
-            '-nfa', '-np', '-ojf', '-osrt', '-of', prefix], { signal, maxBuffer: 32 * 1024 * 1024 });
-        if ((await stat(prefix + '.json')).size > transcriptSizeLimit) throw new Error('Whisper JSON exceeds the supported transcript size.');
-        const recognition: Whisper = JSON.parse(await readFile(prefix + '.json', 'utf8'));
-        result.recognition = recognition;
-        if (alignedCues(recognition, result.durationMs).length) result.outcome = 'speech';
-        result.executableSha256 = executableSha256;
+        await recognizeAudio(wav, result, prefix, cli, model, signal);
         signal.throwIfAborted();
         const json = JSON.stringify(result);
         if (Buffer.byteLength(json) > transcriptSizeLimit) throw new Error('Library transcript exceeds the supported size.');
@@ -224,6 +213,21 @@ export async function transcribe(input: string, output: string, shot: VideoShot,
         for (const file of [wav, prefix + '.json', prefix + '.srt'])
             await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
+}
+
+export async function recognizeAudio(wav: string, result: TranscriptResult, prefix: string, cli: string, model: string, signal: AbortSignal) {
+    const executableSha256 = await digest(cli, signal);
+    // Older CLIs lack --version. The executable digest identifies those builds too.
+    const version = await execute(cli, ['--version'], { signal, timeout: 5000 }).catch(() => undefined);
+    signal.throwIfAborted();
+    result.recognizerVersion = /whisper\.cpp version:\s*([\w.+-]+)/i.exec((version?.stdout ?? '') + (version?.stderr ?? ''))?.[1];
+    await execute(cli, ['-m', model, '-f', wav, '-ng', '-t', '4', '-l', 'en', '-ml', '64', '-sow', '-dtw', 'small.en',
+        '-nfa', '-np', '-ojf', '-osrt', '-of', prefix], { signal, maxBuffer: 32 * 1024 * 1024 });
+    if ((await stat(prefix + '.json')).size > transcriptSizeLimit) throw new Error('Whisper JSON exceeds the supported transcript size.');
+    const recognition: Whisper = JSON.parse(await readFile(prefix + '.json', 'utf8'));
+    result.recognition = recognition;
+    if (alignedCues(recognition, result.durationMs).length) result.outcome = 'speech';
+    result.executableSha256 = executableSha256;
 }
 
 export function formatTranscript(cues: Cue[], start?: string, rate?: string) {

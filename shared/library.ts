@@ -3,10 +3,10 @@ import type { ShotCollection, VideoFingerprint, VideoMetadata } from './shots';
 import { VIDEO_SAMPLE_SCHEME } from './shots';
 import { validateClipAttributes } from './organization';
 
-export type LibraryRole = 'source' | 'thumb' | 'metadata' | 'proxy' | 'transcript';
-export const processingKinds = ['proxy', 'transcript'] as const;
+export type LibraryRole = 'source' | 'thumb' | 'metadata' | 'proxy' | 'transcript' | 'insights';
+export const processingKinds = ['proxy', 'analysis'] as const;
 export type ProcessingKind = typeof processingKinds[number];
-export type WorkerTask = ProcessingKind | 'analysis';
+export type WorkerTask = ProcessingKind;
 export interface ReprocessProgress {
     token: string;
     total: number;
@@ -15,7 +15,7 @@ export interface ReprocessProgress {
 }
 
 export function libraryAssetName(id: string, role: LibraryRole, extension: string) {
-    if (!/^[a-f0-9]{64}$/.test(id) || !/^(source|thumb|metadata|proxy|transcript)$/.test(role) || !/^[a-z0-9]+$/.test(extension)) {
+    if (!/^[a-f0-9]{64}$/.test(id) || !/^(source|thumb|metadata|proxy|transcript|insights)$/.test(role) || !/^[a-z0-9]+$/.test(extension)) {
         throw new Error('Invalid Library asset identifier.');
     }
     return `${id}.${role}.${extension}`;
@@ -24,7 +24,7 @@ export function libraryAssetName(id: string, role: LibraryRole, extension: strin
 // Published reserved roles only. Temporary files and other tools' derived roles stay untouched.
 export function parseLibraryAssetName(name: string) {
     if (name.endsWith('.partial')) return null;
-    const match = /^([a-f0-9]{64})\.(source|thumb|metadata|proxy|transcript)\.([a-z0-9]+)$/.exec(name);
+    const match = /^([a-f0-9]{64})\.(source|thumb|metadata|proxy|transcript|insights)\.([a-z0-9]+)$/.exec(name);
     return match ? { id: match[1], role: match[2] as LibraryRole, extension: match[3] } : null;
 }
 

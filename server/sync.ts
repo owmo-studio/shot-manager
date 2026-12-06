@@ -15,13 +15,14 @@ import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
+import { completedInsights } from './libraryInsights';
 import { formatTranscript, transcriptSizeLimit, validateTranscript } from './transcript';
 import { rsyncFile } from './rsync';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
 
 interface FileCopy { from: string; to: string; sourceIdentity: string; targetIdentity: string | null; bytes: number; transferred?: boolean }
-interface Capture { subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null }; exportPlan?: ExportClipPlan; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
+interface Capture { insights?: { name: string; from: string; identity?: string; target: string | null }; subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
 interface Review { view: SyncReview; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
@@ -65,7 +66,7 @@ export class LibrarySync {
         if (this.scanner.snapshot().shots.some(shot => shot.filePath === path)) throw new Error('Export would overwrite original footage. Choose another destination.');
         if (identity && identity.split(':').slice(0, 2).join(':') === source.split(':').slice(0, 2).join(':')) throw new Error('Export destination aliases a Library asset. Choose another destination.');
     }
-    private async checkExportOwner(id: string, source: FileCopy, proxy: FileCopy) {
+    private async checkExportOwner(id: string, source: FileCopy, proxy: FileCopy, destination: LibraryLocation) {
         const identity = source.targetIdentity;
         if (!identity) {
             if (proxy.targetIdentity) throw new Error('An export proxy already exists without its source. Choose another destination.');
@@ -73,8 +74,8 @@ export class LibrarySync {
         }
         let owner = this.exportOwners.get(identity);
         if (!owner) {
-            owner = await readExportOwner(source.to);
-            if (await exportFileIdentity(source.to) !== identity) throw new Error('Exported source changed during review. Review Export again.');
+            owner = await readExportOwner(source.to, destination);
+            if (await exportFileIdentity(source.to, undefined, destination) !== identity) throw new Error('Exported source changed during review. Review Export again.');
             this.exportOwners.set(identity, owner);
             if (this.exportOwners.size > 1024) this.exportOwners.delete(this.exportOwners.keys().next().value!);
         }
@@ -91,7 +92,7 @@ export class LibrarySync {
             const library = await this.libraryLocation(), destination = choice.location;
             await this.locations(library, destination);
             const directories = await inspectExportDirectories(destination.path);
-            const document = await readExportDocument(destination.path, exportMetadataFilename);
+            const document = await readExportDocument(destination.path, exportMetadataFilename, destination);
             this.formatter.manifest([], destination.path, document.content);
             const collection = await this.catalogue.refresh();
             if (collection.error) throw new Error(collection.error);
@@ -116,7 +117,7 @@ export class LibrarySync {
                         if (!sourceIdentity && name === shot.relativePath) throw new Error('Source unavailable.');
                         if (!sourceIdentity) capture.waiting = true;
                         else if (name !== shot.relativePath && !Number(sourceIdentity.split(':')[2])) throw new Error('Library proxy is empty.');
-                        const targetIdentity = await exportFileIdentity(to);
+                        const targetIdentity = await exportFileIdentity(to, undefined, destination);
                         this.protectOriginal(to, targetIdentity, sourceIdentity ?? '');
                         capture.files.push({ from, to, sourceIdentity: sourceIdentity ?? '', targetIdentity, bytes: sourceIdentity ? Number(sourceIdentity.split(':')[2]) : 0 });
                     }
@@ -126,16 +127,26 @@ export class LibrarySync {
                     const to = exportPath(destination.path, name);
                     const from = join(library.path, libraryAssetName(id, 'transcript', 'json'));
                     const result = await libraryFileIdentity(from);
-                    const target = await exportFileIdentity(to);
+                    const target = await exportFileIdentity(to, undefined, destination);
                     if (target && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
                     if (shot.mediaReadiness?.state === 'unavailable') throw new Error(shot.mediaReadiness.detail ?? 'Library result unavailable.');
                     if (target) this.protectOriginal(to, target, await exportFileIdentity(from, library) ?? '');
                     capture.subtitle = { name, to, from, source: result, target };
-                    if (!result) capture.waiting = true;
+                    const insightsName = 'Insights/' + stem + '.json';
+                    const insightsTarget = await exportFileIdentity(exportPath(destination.path, insightsName), undefined, destination);
+                    if (insightsTarget && !sourceFile.targetIdentity) throw new Error('Export Insights already exist without their source.');
+                    const insights = proxyFile.sourceIdentity ? await completedInsights(library, id) : undefined;
+                    capture.insights = {name: insightsName, from: join(library.path, id + '.insights.json'),
+                        identity: insights?.identity, target: insightsTarget};
+                    if (!result || !insights) {
+                        capture.waiting = true;
+                        // An old or partial transcript can be replaced by the accepted Analysis job.
+                        capture.subtitle.source = null;
+                    }
                     if ((proxyFile.sourceIdentity && !shot.libraryProxyReady) ||
                         (result && shot.transcriptState !== 'speech' && shot.transcriptState !== 'empty'))
                         await this.catalogue.observeExportResults(library, id, proxyFile.sourceIdentity || null, result);
-                    await this.checkExportOwner(id, sourceFile, proxyFile);
+                    await this.checkExportOwner(id, sourceFile, proxyFile, destination);
                 } catch (error) { capture.issue = error instanceof Error ? error.message : String(error); }
                 captures.push(capture);
             }
@@ -149,14 +160,18 @@ export class LibrarySync {
             return structuredClone(view);
         } finally { this.busy = false; }
     }
-    private async validate(capture: Capture, library: LibraryLocation) {
+    private async validate(capture: Capture, library: LibraryLocation, destination: LibraryLocation) {
         if (!capture.plan) throw new Error('Review Export again.');
+        const insights = capture.insights;
+        if (!insights || insights.identity && await libraryFileIdentity(insights.from) !== insights.identity ||
+            await exportFileIdentity(exportPath(destination.path, insights.name), undefined, destination) !== insights.target)
+            throw new Error('Insights changed after review. Review Export again.');
         const subtitle = capture.subtitle;
         if (!subtitle || subtitle.source && await libraryFileIdentity(subtitle.from) !== subtitle.source ||
-            await exportFileIdentity(subtitle.to) !== subtitle.target) throw new Error('Transcript changed after review. Review Export again.');
+            await exportFileIdentity(subtitle.to, undefined, destination) !== subtitle.target) throw new Error('Transcript changed after review. Review Export again.');
         for (const file of capture.files) {
             if (file.sourceIdentity) checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, library));
-            const target = await exportFileIdentity(file.to);
+            const target = await exportFileIdentity(file.to, undefined, destination);
             this.protectOriginal(file.to, target, file.sourceIdentity);
             if (target !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
         }
@@ -214,20 +229,26 @@ export class LibrarySync {
                 if (proxy.sourceIdentity) checkReviewedMedia(proxy.from, proxy.sourceIdentity, identity);
                 if (identity && !Number(identity.split(':')[2])) throw new Error('Library proxy is empty.');
                 if (subtitle.source && subtitle.source !== result) throw new Error('Transcript changed after review.');
-                if ((identity && !proxy.sourceIdentity) || (result && !subtitle.source)) {
+                if (identity && !proxy.sourceIdentity || result && !subtitle.source) {
                     await this.catalogue.observeExportResults(library, capture.id, identity, result);
                     if (!this.waiting.has(job)) return;
                     if (identity) {
                         proxy.sourceIdentity = identity;
                         proxy.bytes = Number(identity.split(':')[2]);
                     }
-                    subtitle.source = result;
+
                 }
-                if (identity && result) wake();
+                if (identity && result) {
+                    const insights = await completedInsights(library, capture.id);
+                    if (insights && this.waiting.has(job)) {
+                        await this.catalogue.observeExportResults(library, capture.id, identity, result, insights.identity);
+                        subtitle.source = result;
+                        capture.insights!.identity = insights.identity; wake();
+                    }
+                }
                 else if (!identity && waitingForProxy && Date.now() - renewed > 20000) {
                     renewed = Date.now();
-                    // Priority is a hint. A failed renewal cannot invalidate an
-                    // accepted Export; keep checking for the actual proxy.
+                    // A missed request lease leaves the submitted Export waiting for the proxy.
                     renewal = store.change(library, capture.id, 'request', token).catch(() => false);
                     await renewal;
                 }
@@ -242,7 +263,7 @@ export class LibrarySync {
                 this.waiting.delete(job);
                 if (!this.waiting.size) { clearTimeout(this.poll); this.poll = undefined; }
                 await renewal?.catch(() => undefined);
-                // A disconnected exporter's priority also expires by itself.
+                // A disconnected exporter's request lease also expires by itself.
                 if (waitingForProxy) await store.change(library, capture.id, 'withdraw', token).catch(() => undefined);
             },
         };
@@ -264,7 +285,7 @@ export class LibrarySync {
             for (const capture of captures as Capture[]) {
                 const shot = collection.shots.find(s => s.id === capture.id);
                 if (!shot?.editable || shot.ingestState === 'changes-pending') throw new Error('Shots changed. Commit or Revert, then review Export again.');
-                await this.validate(capture, review.library);
+                await this.validate(capture, review.library, review.destination);
             }
             // Re-read drafts after filesystem awaits. A save racing the subsequent
             // synchronous lock is rejected by the organization's own lock guard.
@@ -289,15 +310,14 @@ export class LibrarySync {
                     return withSourceInUse(review.library, capture.id, basename(capture.files[0].from), transferSignal, async signal => {
                         await checkExportDirectories(review.destination.path, directories, true, () => this.locations(review.library, review.destination, signal, storageWait));
                         waits.get(capture.id)?.validate();
-                        await this.validate(capture, review.library);
+                        await this.validate(capture, review.library, review.destination);
                         // Read the latest document when this serial Export job starts,
                         // including rows written by earlier submissions to this folder.
-                        const document = await readExportDocument(review.destination.path, exportMetadataFilename);
-                        if (!capture.exportPlan) {
-                            const { metadata } = await readLibraryMetadata(review.library, capture.id);
-                            capture.exportPlan = this.formatter.clip(metadata, capture.extension!);
-                        }
-                        const plan = capture.exportPlan;
+                        const document = await readExportDocument(review.destination.path, exportMetadataFilename, review.destination);
+                        const insights = await completedInsights(review.library, capture.id);
+                        if (!insights || insights.identity !== capture.insights!.identity) throw new Error('Analysis changed. Review Export again.');
+                        const { metadata } = await readLibraryMetadata(review.library, capture.id);
+                        const plan = this.formatter.clip(metadata, capture.extension!);
                         if (plan.source !== capture.plan!.source || plan.proxy !== capture.plan!.proxy)
                             throw new Error('Export filenames changed. Review Export again.');
                         const subtitle = capture.subtitle!;
@@ -318,24 +338,30 @@ export class LibrarySync {
                         for (const file of capture.files) {
                             signal.throwIfAborted(); await guard(signal);
                             checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, review.library));
-                            if (await exportFileIdentity(file.to) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
+                            if (await exportFileIdentity(file.to, undefined, review.destination) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
                             this.protectOriginal(file.to, file.targetIdentity, file.sourceIdentity);
                             if (!file.transferred) {
                                 await this.transfer(file.from, file.to, signal, percent => progress((completed + file.bytes * percent / 100) / total * 99));
                                 await guard();
-                                file.targetIdentity = await exportFileIdentity(file.to);
+                                file.targetIdentity = await exportFileIdentity(file.to, undefined, review.destination);
                                 file.transferred = true;
                             }
                             completed += file.bytes;
                         }
                         const publicationGuard = async () => {
                             await guard(signal);
-                            await this.validate(capture, review.library);
+                            await this.validate(capture, review.library, review.destination);
                         };
-                        if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, publicationGuard);
+                        if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, publicationGuard, review.destination);
+                        const insightsFile = capture.insights!;
+                        const snapshot = { ...insights.report, originalFilename: metadata.originalFilename,
+                            attributes: ingestAttributes(metadata), paths: { source: plan.source, proxy: plan.proxy,
+                                insights: insightsFile.name, ...(srt ? { transcript: subtitle.name } : {}) } };
+                        insightsFile.target = await publishExportFile(review.destination.path, insightsFile.name,
+                            JSON.stringify(snapshot, null, 2) + '\n', insightsFile.target, signal, publicationGuard, review.destination);
                         // Publish the row only after this clip's media has succeeded.
                         await publishExportFile(review.destination.path, exportMetadataFilename,
-                            content, document.identity, signal, publicationGuard);
+                            content, document.identity, signal, publicationGuard, review.destination);
                     });
                 }
             })), token);

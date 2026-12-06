@@ -8,8 +8,9 @@ import type { VideoShot } from '../shared/shots';
 import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
-import { transcribe, workerRequirements, workerSetupWarning } from './transcript';
+import { verifyModel, workerRequirements } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
+import { analyzeSound } from './soundAnalysis';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
 import type { WorkerTask } from '../shared/library';
 import { inspectProxySource, verifyProxy } from './proxyMedia';
@@ -91,7 +92,7 @@ export async function encodeProxy(input: string, output: string, shot: VideoShot
     await verifyProxy(output, source, signal);
 }
 
-interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: ProcessingStore; priority: boolean }
+interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: ProcessingStore; queuedAt: number }
 
 export class ProxyQueue {
     onChange?: () => void;
@@ -99,29 +100,48 @@ export class ProxyQueue {
     onProgressChanged?: () => void;
     onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
     readonly analyzer = new TranscriptAnalyzer();
-    private probe?: Promise<void>;
     private canAnalyze = false;
-    analysisCapable() {
-        // Start/probe the optional server off the catalogue scan's critical path.
-        this.probe ??= this.analyzer.available().then(available => { this.canAnalyze = available; })
-            .finally(() => { this.probe = undefined; });
-        return this.canAnalyze;
-    }
+    private whisper?: {cli: string; model: string};
+    analysisCapable() { return this.canAnalyze; }
     lastCompletedTask?: string;
     private jobs: ProcessingJob[] = [];
     private paused = false;
     private workerEnabled = true;
 
+    private enableGeneration = 0;
+    private checkedEnabled?: boolean;
     private missingRequirements: string[] = [];
+    async inspectCapabilities() {
+        const requirements = await workerRequirements();
+        const missing = [...requirements.missing];
+        const [ollama, sound, whisper] = await Promise.allSettled([this.analyzer.available(),
+            analyzeSound(undefined, AbortSignal.timeout(95000)),
+            missing.includes('ggml-small.en.bin') ? Promise.resolve() : verifyModel(requirements.model, AbortSignal.timeout(60000))]);
+        if (ollama.status === 'rejected' || !ollama.value) missing.push(this.analyzer.lastWarning ?? 'Ollama text and vision models');
+        if (sound.status === 'rejected') missing.push('YAMNet / TensorFlow: ' + String(sound.reason).slice(0, 400));
+        if (whisper.status === 'rejected') missing.push('Whisper model checksum');
+        return {requirements, missing};
+    }
     async setWorkerEnabled(enabled: boolean) {
-        this.workerEnabled = enabled;
+        if (this.checkedEnabled === enabled) return;
+        this.checkedEnabled = enabled;
+        const generation = ++this.enableGeneration;
+        this.workerEnabled = false;
+        this.canAnalyze = false;
         if (enabled) {
-            const [requirements] = await Promise.all([workerRequirements(), this.analyzer.available({ startServer: false })]);
-            if (!this.workerEnabled) return;
-            const { missing, model } = requirements;
-            if (missing.length && missing.join(',') !== this.missingRequirements.join(','))
-                this.onRequirementsWarning?.(workerSetupWarning(missing, model));
+            const {requirements, missing} = await this.inspectCapabilities();
+            if (generation !== this.enableGeneration) return;
             this.missingRequirements = missing;
+            this.canAnalyze = !missing.length;
+            this.whisper = requirements.cli ? {cli: requirements.cli, model: requirements.model} : undefined;
+            if (generation !== this.enableGeneration) return;
+            this.workerEnabled = true;
+            if (missing.length) {
+                const proxy = missing.includes('ffmpeg') || missing.includes('ffprobe');
+                this.onRequirementsWarning?.((proxy ? 'Proxy and Analysis unavailable. ' : 'Analysis unavailable. ') +
+                    missing.join(', ') + '. Run `brew install ffmpeg whisper.cpp ollama libtensorflow python` and ' +
+                    '`python3 scripts/setup-resources.py worker --installed`, then toggle Worker Mode off and on.');
+            }
             this.schedule();
         } else {
             this.missingRequirements = [];
@@ -135,15 +155,15 @@ export class ProxyQueue {
     }
     private closed = false;
     private error?: string;
-    private current?: { kind: WorkerTask; id: string; key: string; claimed: boolean; controller: AbortController; percent: number; run: Promise<void> };
+    private current?: { kind: WorkerTask; id: string; key: string; claimed: boolean; controller: AbortController; percent: number; stage?: string; run: Promise<void> };
     private timer?: ReturnType<typeof setTimeout>;
 
     constructor(private scanner: ShotScanner, private configuration: () => Promise<AppConfiguration>, private encode = encodeProxy) {}
     status(): NonNullable<IngestStatus['work']> {
         const current = this.current;
         const queued = this.jobs.length;
-        return { missingRequirements: this.missingRequirements, workerEnabled: this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
-            current: current?.claimed ? { id: current.id, percent: current.percent, kind: current.kind } : undefined, queued, scratchPath: null, error: this.error };
+        return { missingRequirements: this.missingRequirements, workerEnabled: this.checkedEnabled ?? this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+            current: current?.claimed ? { id: current.id, percent: current.percent, kind: current.kind, stage: current.stage } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
         const current = await inspectScratch(await this.configuration(), this.scanner.mediaDirectories(), false);
@@ -157,7 +177,7 @@ export class ProxyQueue {
     }
     async replacementScratch() { return inspectScratch(await this.configuration(), this.scanner.mediaDirectories()); }
     setLibraryJobs(jobs: ProcessingJob[], { cancelActive = false } = {}) {
-        this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id || job.store.kind !== this.current.kind).sort((a,b) => Number(b.priority) - Number(a.priority));
+        this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id || job.store.kind !== this.current.kind).sort((a,b) => a.queuedAt - b.queuedAt || a.shot.id.localeCompare(b.shot.id));
         if (cancelActive && this.current) this.current.controller.abort();
         this.onChange?.(); this.schedule();
     }
@@ -177,22 +197,22 @@ export class ProxyQueue {
         const { shot, store, location } = job;
         const kind = store.kind;
         const current = { kind, id: shot.id, key: 'library:' + kind + ':' + shot.id, claimed: false,
-            percent: 0, controller: new AbortController(), run: Promise.resolve() };
+            stage: undefined as string | undefined, percent: 0, controller: new AbortController(), run: Promise.resolve() };
         this.current = current;
         const notify = () => { this.onChange?.(); this.onProgressChanged?.(); };
-        const progress = (percent: number) => { if (percent !== current.percent) { current.percent = percent; notify(); } };
+        const progress = (percent: number, stage?: string) => { if (percent !== current.percent || stage !== current.stage) { current.percent = percent; current.stage = stage; notify(); } };
         current.run = (async () => {
             try {
-                if (kind === 'analysis' && !await this.analyzer.available()) return;
+                if (kind === 'analysis' && !this.canAnalyze) return;
                 current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
-                    () => { current.claimed = true; notify(); }, kind === 'transcript' ? transcribe : this.encode, this.analyzer);
+                    () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper);
                 await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;
                 if (kind !== 'analysis') this.error = undefined;
             } catch (error) {
                 if (!current.controller.signal.aborted) {
-                    if (kind === 'analysis') console.error('Transcript Analysis:', error);
+                    if (kind === 'analysis') console.error('Shot Analysis:', error);
                     else this.error = error instanceof Error ? error.message : String(error);
                 }
             } finally {

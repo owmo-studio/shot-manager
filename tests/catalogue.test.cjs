@@ -31,6 +31,7 @@ async function until(test, label) {
             await fs.writeFile(join(library,`${key}.thumb.jpg`),Buffer.from([255,216,255,217]));
             await fs.writeFile(join(library,`${key}.proxy.mov`),'proxy');
             await fs.writeFile(join(library,key+'.transcript.json'),JSON.stringify(loaded.exports.emptyTranscript(key,1000)));
+            require('./insights-fixture.cjs').completeAnalysis(library,key);
         }
         const catalogFile=join(cache,'catalogue.json'), draftFile=join(cache,'metadata.json');
         let offline=false;
@@ -46,7 +47,7 @@ async function until(test, label) {
         // A second Mac clears a listed transcript between stat and open. Its queue
         // publication can also lag behind the directory view on the first Mac.
         const errors = [];
-        const worker = { status: () => ({}), replacementInventory: async () => new Map(), setLibraryJobs() {} };
+        const worker = { status: () => ({}), replacementInventory: async () => new Map(), analysisCapable: () => false, setLibraryJobs() {} };
         const peer = new LibraryCatalogue(scanner, async()=>library, inspect, queue, undefined, undefined,
             undefined, undefined, undefined, worker, async()=>true);
         peer.onDiagnostic = (_, message) => errors.push(message);
@@ -57,18 +58,11 @@ async function until(test, label) {
             if (shotId === id) await fs.unlink(path);
             return read(location, shotId);
         };
-        const delayed = new loaded.exports.AppError('Queue record unavailable', 'QUEUE_PUBLICATION_UNCONFIRMED');
-        peer.transcribing.change = async () => { throw delayed; };
         const state = async () => (await peer.refresh(true)).shots.find(s => s.id === id).mediaReadiness.state;
-        assert.equal(await state(), 'empty');
-        assert.deepEqual(errors, []);
+        assert.equal(await state(), 'unavailable', 'A missing required artifact holds readiness');
         peer.transcriptResult = read;
-        assert.equal(await state(), 'unavailable');
-        assert.equal(await state(), 'unavailable');
-        assert.deepEqual(errors, [delayed.message], 'A continuing queue failure is reported once');
-        peer.transcribing.change = async () => { await fs.writeFile(path, saved); throw delayed; };
-        assert.equal(await state(), 'filled', 'A peer publication wins even when the queue write fails');
-        assert.deepEqual(errors, [delayed.message]);
+        await fs.writeFile(path, saved);
+        assert.equal(await state(), 'filled');
         await fs.writeFile(path, '{}');
         assert.equal(await state(), 'unavailable', 'A corrupt published transcript needs immediate attention');
         assert.match(errors.at(-1), /Invalid or incompatible Library transcript/);

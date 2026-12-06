@@ -11,13 +11,21 @@ Run the setup script from the repository root. Use the row for the app you launc
 
 | Resource | Development (`npm run dev`) | Installed app (Applications) |
 | --- | --- | --- |
-| English model for transcription | `python3 scripts/setup-resources.py small.en` | `python3 scripts/setup-resources.py small.en --installed` |
-| Qwen model for transcript analysis | `python3 scripts/setup-resources.py qwen3:4b-instruct` | `python3 scripts/setup-resources.py qwen3:4b-instruct --installed` |
+| Full Worker model set | `python3 scripts/setup-resources.py worker` | `python3 scripts/setup-resources.py worker --installed` |
 | Optional Sony LUT | `python3 scripts/setup-resources.py sony-lut` | `python3 scripts/setup-resources.py sony-lut --installed` |
 | Optional Apple LUT | Copy `apple-log-rec709.cube` into `resources/luts/` | Choose **Advanced → Open Resources Folder** and copy `apple-log-rec709.cube` into `LUT/` |
 
-Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. Both read the model from `Whisper/ggml-small.en.bin` within their respective folders. The setup script verifies the 466 MiB model download and reuses an existing verified file. For a custom app profile, use `--destination` with the path to its `Resources/Whisper` directory. [Worker prerequisites](../README.md#requirements) · [Model download](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en.bin)
+Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. For a custom profile, pass `worker --destination "/path/to/Resources"`. To install just one model, substitute its target from the table for `worker`. For an individual target, `--destination` points directly to its resource directory, such as `Resources/Whisper` or `Resources/Ollama`.
 
-For transcript analysis, install the runtime with `brew install ollama`. The setup script pulls the model into `Ollama/` under the build’s Resources folder and verifies its blobs. For custom profiles, pass `--destination` with the profile’s `Resources/Ollama` path. Both setup and the Worker start their own loopback Ollama server using that store.
+| Model target | Location under Resources | Purpose |
+| --- | --- | --- |
+| `small.en` | `Whisper/ggml-small.en.bin` | Timed English dialogue |
+| `yamnet` | `YAMNet/1/` | TensorFlow SavedModel with its weights and sound class map |
+| `qwen3:4b-instruct` | `Ollama/` | Text analysis and tag suggestions |
+| `qwen3-vl:4b-instruct` | `Ollama/` | Sampled frame descriptions |
+
+The script verifies the Whisper checkpoint, the pinned YAMNet v1 archive and its extracted files, and the blobs for each Ollama manifest. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
+
+Google publishes YAMNet under Apache 2.0. Its class names come from Google’s AudioSet ontology, available under CC BY-SA 4.0. [YAMNet model](https://www.kaggle.com/models/google/yamnet) · [AudioSet attribution and license](https://research.google.com/audioset/download.html)
 
 For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Reselect the shot after installing the file.

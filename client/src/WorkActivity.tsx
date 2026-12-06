@@ -76,22 +76,18 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                     </button>
                     <div className="min-w-0 flex-1">
                         <div className="mb-1 flex items-center gap-2">
-                            <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{label}</span>
+                            <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{analyzing ? current.stage ?? 'Analysis' : label}</span>
                             <span className={`font-medium ${count > 0 ? 'text-white' : 'text-zinc-600'}`}>{count}</span>
                         </div>
-                        <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={analyzing ? undefined : percent}
-                            aria-valuetext={analyzing ? 'Analyzing transcript' : paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
-                            className={'h-1.5 overflow-hidden rounded-full bg-white/8' + (analyzing ? ' analysis-progress text-yellow-400' : '')}>
-                            {!analyzing && <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />}
+                        <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
+                            aria-valuetext={analyzing ? current.stage ?? 'Analyzing shot' : paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
+                            className="h-1.5 overflow-hidden rounded-full bg-white/8">
+                            <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />
                         </div>
                     </div>
                 </div>;
             })}
         </div>
-        {worker && !!status.work?.missingRequirements?.length && <div role="status" className="mt-1 text-xs text-amber-200">
-            Missing: {status.work.missingRequirements.join(', ')}.{' '}
-            <button type="button" className="underline" onClick={() => void window.desktop.openWorkerRequirements()}>Read the installation requirements</button>
-        </div>}
         {controlTarget && createPortal(<button type="button" aria-label="Refresh Library" title="Refresh Library"
             aria-busy={checking} disabled={disabled || !status.libraryPath || checking}
             onClick={onRefresh} className={`${controlStyle} enabled:hover:bg-white/8 enabled:hover:text-zinc-100`}>

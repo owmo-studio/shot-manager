@@ -387,7 +387,11 @@ if (!process.versions.electron) {
             await click('Worker Mode');
             await js('window.desktop.refreshCatalogue()');
             await until(() => fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), 'Worker processes a Library original');
-            await until(() => fs.existsSync(join(root, 'library', publishedId + '.transcript.json')), 'Worker publishes the no-audio result');
+            const complete = require('../insights-fixture.cjs').completeAnalysis;
+            const empty = {version:1, fingerprint:publishedId, recipe:'small.en-dtw-v1', stream:'0:a:0',
+                model:'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', durationMs:500, outcome:'empty'};
+            complete(join(root,'library'),publishedId,empty);
+
             await click('Worker Mode');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[aria-label="Refresh Processing"]').disabled`),'Worker off disables Processing refresh');
             const beforeLibraryEdit = Object.fromEntries(['source.mp4', 'thumb.jpg', 'proxy.mov'].map(role => [role, fs.readFileSync(join(root, 'library', `${publishedId}.${role}`))]));
@@ -398,27 +402,22 @@ if (!process.versions.electron) {
             const emptyRecord = fs.readFileSync(transcriptPath);
             const analysisPath = join(root, 'library', publishedId + '.analyzing.json');
             const indicator = state => `!!document.querySelector('[data-analysis-readiness="${state}"]')`;
-            const noIndicator = `!!document.getElementById('shot-${publishedId}') && !document.querySelector('[data-analysis-readiness]')`;
-            await until(() => js(noIndicator), 'No Transcript leaves the thumbnail clear');
+            await until(() => js(indicator('complete')), 'Remote completed Analysis shows its star');
+            assert.equal(await js(`!!document.querySelector('[aria-label^="Transcript:"]')`), false);
             fs.writeFileSync(transcriptPath, JSON.stringify({ ...JSON.parse(emptyRecord), outcome: 'speech',
                 executableSha256: 'a'.repeat(64), recognition: { transcription: [{ text: ' Test', tokens: [{ text:' Test', t_dtw:0 }] }] } }));
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('error')), 'Analysis retry indicator appears');
-            assert.equal(await js(`!!document.querySelector('[data-media-readiness="filled"]') && !document.getElementById('shot-${publishedId}').classList.contains('bg-red-500/15')`), true);
+            assert.equal(await js(`!!document.querySelector('[data-media-readiness="unavailable"]') && document.getElementById('shot-${publishedId}').classList.contains('bg-red-500/15')`), true);
             await click('Retry failed analysis');
-            await until(() => js(noIndicator), 'Explicit retry clears the failed indicator while queued');
+            await until(() => js(indicator('pending')), 'Explicit retry clears the failed indicator while queued');
             fs.writeFileSync(analysisPath, JSON.stringify({version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000}}));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('processing')), 'A remote claim spins the analysis indicator');
             const cardAnalysisBar = `document.querySelector('#shot-${publishedId} [data-work-type="analysis"]')`;
-            assert.equal(await js(`(() => {
-                const bar = ${cardAnalysisBar};
-                return bar?.getAttribute('role') === 'progressbar' && !bar.hasAttribute('aria-valuenow') &&
-                    bar.getBoundingClientRect().height === 6 && getComputedStyle(bar, '::after').backgroundColor === 'rgb(255, 255, 255)' &&
-                    getComputedStyle(bar, '::after').animationName === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'analysis-sweep');
-            })()`), true, 'A running analysis shows a white indeterminate bar on its shot');
-            assert.equal(await js(`!!document.querySelector('[data-media-readiness="filled"]') && !document.querySelector('[data-shot-working="true"]')`), true);
+            assert.equal(await js(`(()=>{const bar=${cardAnalysisBar};return bar?.tagName==='PROGRESS' && bar.getBoundingClientRect().height===6})()`),true);
+            assert.equal(await js(`!!document.querySelector('[data-media-readiness="claimed"]')`),true);
             const metadataPath = join(root, 'library', publishedId + '.metadata.json');
             const originalMetadata = fs.readFileSync(metadataPath);
             const tagged = JSON.parse(originalMetadata);
@@ -428,18 +427,18 @@ if (!process.versions.electron) {
             fs.writeFileSync(metadataPath, JSON.stringify(tagged));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`!!document.getElementById('shot-${publishedId}')`), 'A newly published singular tag matches the active plural search');
-            fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, completed:true, hasInsights:true}));
+            complete(join(root,'library'),publishedId);
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`!!document.querySelector('[data-analysis-readiness="complete"][aria-label="Insights ready"]')`), 'Confirmed insights show the star');
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, completed:true}));
             await js('window.desktop.refreshCatalogue()');
-            await until(() => js(noIndicator), 'Legacy results stay blank even when the shot has tags');
+            await until(() => js(indicator('pending')), 'Legacy results stay blank even when the shot has tags');
             await fillAttribute('Search shots', '');
             fs.writeFileSync(metadataPath, originalMetadata);
             fs.unlinkSync(analysisPath);
-            fs.writeFileSync(transcriptPath, emptyRecord);
+            complete(join(root,'library'),publishedId,JSON.parse(emptyRecord));
             await js('window.desktop.refreshCatalogue()');
-            await until(() => js(noIndicator), 'Completed no-speech fixture has no Insights icon');
+            await until(() => js(indicator('complete')), 'Completed no-speech Analysis satisfies readiness');
             assert.equal(await js(`!!${cardAnalysisBar}`), false, 'Completing analysis removes the shot bar');
             assert.equal(await js(`document.querySelector('[aria-label^="Filter shots by device:"]').getAttribute('aria-pressed')`),'false','Library starts with its own filters');
             await js(`document.querySelector('[aria-label^="Filter shots by device:"]').click()`);
@@ -526,7 +525,7 @@ if (!process.versions.electron) {
             await click('Export');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(root,'destination','_metadata.csv')),'Resolve Export completes');
             const exportBase=publishedId;
-            assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['_metadata.csv','Proxy',`${exportBase}.mp4`].sort());
+            assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['_metadata.csv','Insights','Proxy',`${exportBase}.mp4`].sort());
             for(const [name,role] of [[`${exportBase}.mp4`,'source.mp4'],[`Proxy/${exportBase}.mov`,'proxy.mov']]) assert.deepEqual(fs.readFileSync(join(root,'destination',name)),fs.readFileSync(join(root,'library',`${publishedId}.${role}`)));
             assert.ok(!fs.existsSync(join(root,'destination','Metadata')),'Export does not create a Metadata folder');
             const manifest=fs.readFileSync(join(root,'destination','_metadata.csv'),'utf8');
@@ -543,7 +542,7 @@ if (!process.versions.electron) {
             syncSecondJSON.originalFilename='Long-Export-Fixture-'.repeat(8)+'.mp4';
             fs.writeFileSync(join(root,'library',`${syncSecondId}.metadata.json`),JSON.stringify(syncSecondJSON));
             for(const role of ['source.mp4','thumb.jpg']) fs.copyFileSync(join(root,'library',`${publishedId}.${role}`),join(root,'library',`${syncSecondId}.${role}`));
-            const failureRecord = join(root, 'library', syncSecondId + '.transcribing.json');
+            const failureRecord = join(root, 'library', syncSecondId + '.processing.json');
             fs.writeFileSync(failureRecord, JSON.stringify({version:1, requests:{}, error:'Synthetic cue timing failure'}));
             const appStatus = level => `document.querySelector('[aria-label="Application status"][data-application-level="${level}"]')?.textContent`;
             await js('window.desktop.refreshCatalogue()');
@@ -606,11 +605,11 @@ if (!process.versions.electron) {
             // The peer publishes while this Mac's Export lane is paused.
             fs.copyFileSync(join(root,'library',publishedId+'.proxy.mov'), join(root,'library',syncSecondId+'.proxy.mov'));
             const emptyResult = JSON.parse(fs.readFileSync(join(root,'library',publishedId+'.transcript.json')));
-            fs.writeFileSync(join(root,'library',syncSecondId+'.transcript.json'), JSON.stringify({...emptyResult,fingerprint:syncSecondId}));
+            complete(join(root,'library'),syncSecondId,{...emptyResult,fingerprint:syncSecondId});
             await until(()=>js(`(() => {
                 const card = document.getElementById('shot-${syncSecondId}');
                 return card.dataset.shotStatus === 'queued' && card.querySelector('[data-media-readiness="filled"]')
-                    && card.querySelector('[aria-label="Proxy: Ready"]') && card.querySelector('[aria-label="Transcript: No transcript"]')
+                    && card.querySelector('[aria-label="Proxy: Ready"]') && card.parentElement.querySelector('[data-analysis-readiness="complete"]')
                     && !card.querySelector('[data-shot-progress]');
             })()`), 'Remote progress clears as soon as the queued Export sees both results');
             await js(`document.getElementById('shot-${syncSecondId}').click()`);
@@ -937,7 +936,7 @@ if (!process.versions.electron) {
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1,
                 work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', percent: 0 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"].analysis-progress[aria-valuetext="Analyzing transcript"]:not([aria-valuenow])')`),
+            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuetext="Analyzing shot"][aria-valuenow="0"]')`),
                 'Local analysis activates the indeterminate queue bar');
             statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...statusOverride.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });

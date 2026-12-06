@@ -93,18 +93,22 @@ export async function inspectLibrary(configured: string, sources: string[] = [])
 }
 
 export async function libraryFileIdentity(path: string): Promise<string | null> {
+    let handle;
     try {
-        const info = await lstat(path);
-        if (!info.isFile() || info.isSymbolicLink()) throw new Error(`Library asset is not a regular file: ${path}`);
+        // SMB directory attributes can lag an atomic publication. Inspect the opened name.
+        handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+        const info = await handle.stat();
+        if (!info.isFile()) throw new Error(`Library asset is not a regular file: ${path}`);
         return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        if ((error as NodeJS.ErrnoException).code === 'ELOOP') throw new Error(`Library asset is not a regular file: ${path}`);
         throw error;
-    }
+    } finally { await handle?.close(); }
 }
 
 // Selected Revert assets only; never read source videos or enumerate Library contents.
-export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb' | 'transcript', extension: string, limit: number) {
+export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb' | 'transcript' | 'insights', extension: string, limit: number) {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID.');
     const label = role === 'thumb' ? 'thumbnail' : role;
     const path = join(location.path, libraryAssetName(id, role, extension));

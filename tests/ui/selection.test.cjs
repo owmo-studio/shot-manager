@@ -343,25 +343,11 @@ if (!process.versions.electron) {
             };
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "]').length===6`);
             const originals = structuredClone(collection.shots);
-            for (const local of ['proxy', 'transcript']) {
-                const remote = local === 'proxy' ? 'transcript' : 'proxy';
-                const shot = { ...originals[0], proxyState: 'encoding', transcriptState: 'processing',
-                    remoteProxy: remote === 'proxy', remoteTranscript: remote === 'transcript',
-                    proxyPercent: local === 'proxy' ? 25 : 70, transcriptPercent: local === 'transcript' ? 25 : 70 };
-                await push([shot, ...originals.slice(1)]);
-                assert.deepEqual(await js(`(() => {
-                    const card = document.getElementById('shot-${shot.id}');
-                    const front = card.querySelector('[data-overlay="true"]'), back = card.querySelector('[data-remote="true"]');
-                    front.scrollIntoView({block:'nearest'});
-                    const rect = front.getBoundingClientRect();
-                    return [front.dataset.workType, front.value, back.dataset.workType, back.value,
-                        document.elementFromPoint(rect.left + 1, rect.top + 1) === front, getComputedStyle(front).backgroundColor];
-                })()`), [local,25,remote,70,true,'rgba(0, 0, 0, 0)']);
-                const completed = local === 'proxy' ? {proxyState:'ready'} : {transcriptState:'speech'};
-                await push([{...shot,...completed}, ...originals.slice(1)]);
-                assert.equal(await js(`document.querySelectorAll('[data-shot-progress]').length`),1);
-                assert.equal(await js(`document.querySelector('[data-remote="true"]').dataset.workType`),remote);
-            }
+            const encoding = {...originals[0],proxyState:'encoding',remoteProxy:true,proxyPercent:70};
+            await push([encoding,...originals.slice(1)]);
+            assert.equal(await js(`document.querySelector('[data-work-type="proxy"][data-remote="true"]').value`),70);
+            await push([{...encoding,proxyState:'ready'},...originals.slice(1)]);
+            assert.equal(await js(`document.querySelectorAll('[data-shot-progress]').length`),0);
             await push(originals);
             assert.equal(await js(`!!document.querySelector('aside [aria-label="Total clips"]')`), false, 'Sidebar has no redundant total');
             assert.equal(await js(`document.querySelector('[aria-label="Clear filters"]').hasAttribute('aria-pressed')`),false,'Clear is a neutral action');

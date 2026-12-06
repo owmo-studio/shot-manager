@@ -1,4 +1,4 @@
-"""Install optional camera and Worker resources for Shot Manager."""
+"""Install Shot Manager Worker models and optional camera resources."""
 import argparse
 import hashlib
 import io
@@ -8,25 +8,27 @@ import time
 import os
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import urllib.request
 import zipfile
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
 
 def install_small_en(folder):
     name = 'ggml-small.en.bin'
     expected = 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'
 
-    def verified(path):
-        digest = hashlib.sha256()
-        with path.open('rb') as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b''):
-                digest.update(chunk)
-        return digest.hexdigest() == expected
-
     target = folder / name
     if target.exists() or target.is_symlink():
-        if target.is_file() and verified(target):
+        if target.is_file() and sha256(target) == expected:
             print(f'Already installed: {target}')
             return
         raise SystemExit(f'Unexpected file at {target}. Move it aside before installing the model.')
@@ -34,7 +36,7 @@ def install_small_en(folder):
     folder.mkdir(parents=True, exist_ok=True)
     previous = Path.home() / 'Library/Application Support/Shot Manager/Whisper' / name
     with NamedTemporaryFile(dir=folder) as temporary:
-        if previous.is_file() and verified(previous):
+        if previous.is_file() and sha256(previous) == expected:
             print('Reusing the verified model from the earlier worker setup.')
             with previous.open('rb') as source:
                 shutil.copyfileobj(source, temporary)
@@ -42,19 +44,18 @@ def install_small_en(folder):
         else:
             subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', temporary.name,
                             f'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{name}'], check=True)
-        if not verified(Path(temporary.name)):
+        if sha256(Path(temporary.name)) != expected:
             raise SystemExit('Model checksum verification failed.')
         try:
             os.link(temporary.name, target)
         except FileExistsError:
-            if not target.is_file() or not verified(target):
+            if not target.is_file() or sha256(target) != expected:
                 raise SystemExit(f'Another file appeared at {target} during setup.')
     print(f'Installed: {target}')
 
 
-def install_ollama_model(folder):
-    model = 'qwen3:4b-instruct'
-    manifest = folder / 'manifests/registry.ollama.ai/library/qwen3/4b-instruct'
+def install_ollama_model(folder, model):
+    manifest = folder.joinpath('manifests/registry.ollama.ai/library', *model.split(':'))
 
     def verify():
         data = json.loads(manifest.read_bytes())
@@ -65,11 +66,7 @@ def install_ollama_model(folder):
             if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
                 raise ValueError('Invalid Ollama model digest')
             blob = folder / 'blobs' / digest.replace(':', '-')
-            checksum = hashlib.sha256()
-            with blob.open('rb') as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b''):
-                    checksum.update(chunk)
-            if blob.stat().st_size != layer['size'] or checksum.hexdigest() != digest[7:]:
+            if blob.stat().st_size != layer['size'] or sha256(blob) != digest[7:]:
                 raise ValueError(f'Ollama model verification failed: {blob}')
 
     if manifest.exists():
@@ -106,6 +103,53 @@ def install_ollama_model(folder):
                 server.wait()
 
 
+def install_yamnet(folder):
+    target = folder / '1'
+    files = {
+        'saved_model.pb': '672af6e1e34fe15a42d45d70217fd39f97e10aef9b0effbf9b0bf7826fccd462',
+        'assets/yamnet_class_map.csv': 'cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2',
+        'variables/variables.index': '0bc2ca10e56e8a71b96a2cad26adbbabff927e9344fbd2df8ae7275ddf76ae1e',
+        'variables/variables.data-00000-of-00001': 'd6753f22f173b2a8b1ce78918eaae79bf0a41ca61f4cfe9a1b948c97ff094ddc',
+    }
+
+    def verify(directory):
+        for name, digest in files.items():
+            path = directory / name
+            if not path.is_file() or sha256(path) != digest:
+                raise SystemExit(f'Missing or unexpected YAMNet file: {path}')
+
+    if target.exists() or target.is_symlink():
+        verify(target)
+        print(f'Already installed: {target}')
+        return
+
+    folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
+        archive = Path(tmp) / 'download.tar.gz'
+        subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', str(archive),
+                        'https://tfhub.dev/google/yamnet/1?tf-hub-format=compressed'], check=True)
+        if sha256(archive) != 'b80da2a1a56926fb0767205051a200dd7b3beaf3ea1ea126c42a53943996e5e0':
+            raise SystemExit('YAMNet archive checksum verification failed.')
+        staged = Path(tmp) / 'model'
+        with tarfile.open(archive, 'r:gz') as model:
+            for name in files:
+                entry = model.getmember(name)
+                if not entry.isfile():
+                    raise SystemExit(f'Unexpected YAMNet archive entry: {name}')
+                path = staged / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with model.extractfile(entry) as source, path.open('xb') as output:
+                    shutil.copyfileobj(source, output)
+        verify(staged)
+        try:
+            staged.rename(target)
+        except OSError:
+            if not target.is_dir():
+                raise
+            verify(target)
+    print(f'Installed: {target}')
+
+
 def install_sony_lut(folder):
     target = folder / 'sony-s709.cube'
     if target.exists():
@@ -132,23 +176,26 @@ def install_sony_lut(folder):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('resource', nargs='?', choices=['sony-lut', 'small.en', 'qwen3:4b-instruct'], default='sony-lut')
+worker_models = {'small.en': 'Whisper', 'yamnet': 'YAMNet', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
+parser.add_argument('resource', nargs='?', choices=['worker', *worker_models, 'sony-lut'], default='sony-lut',
+                    help='Use worker for the full Worker model set (default: sony-lut).')
 location = parser.add_mutually_exclusive_group()
 location.add_argument('--installed', action='store_true', help='Target the standard installed macOS app.')
-location.add_argument('--destination', type=Path, help='Install directly in this directory.')
+location.add_argument('--destination', type=Path, help='Resources root for worker, or the model/LUT directory for one resource.')
 args = parser.parse_args()
+resources = (Path.home() / 'Library/Application Support/shot-manager/Resources' if args.installed
+             else Path(__file__).resolve().parents[1] / 'resources')
 if args.destination:
-    folder = args.destination.expanduser()
-elif args.installed:
-    resources = Path.home() / 'Library/Application Support/shot-manager/Resources'
-    folder = resources / {'small.en': 'Whisper', 'sony-lut': 'LUT', 'qwen3:4b-instruct': 'Ollama'}[args.resource]
-else:
-    resources = Path(__file__).resolve().parents[1] / 'resources'
-    folder = resources / {'small.en': 'Whisper', 'sony-lut': 'luts', 'qwen3:4b-instruct': 'Ollama'}[args.resource]
-
-if args.resource == 'small.en':
-    install_small_en(folder)
-elif args.resource == 'qwen3:4b-instruct':
-    install_ollama_model(folder)
-else:
-    install_sony_lut(folder)
+    resources = args.destination.expanduser()
+folders = {**worker_models, 'sony-lut': 'LUT' if args.installed else 'luts'}
+selected = worker_models if args.resource == 'worker' else [args.resource]
+for resource in selected:
+    folder = resources if args.destination and args.resource != 'worker' else resources / folders[resource]
+    if resource == 'small.en':
+        install_small_en(folder)
+    elif resource == 'yamnet':
+        install_yamnet(folder)
+    elif resource == 'sony-lut':
+        install_sony_lut(folder)
+    else:
+        install_ollama_model(folder, resource)
