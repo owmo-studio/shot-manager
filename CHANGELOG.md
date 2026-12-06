@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.5 - 2026-12-06
+
+- Analysis asks for individual English search words an editor would use to find a shot. The tagging prompt prioritizes distinctive subjects, actions, equipment, dialogue topics, and sounds, and asks the model to avoid hyphenated terms.
+
 ## 1.7.0-rc.4 - 2026-12-06
 
 - Processing shows the Library’s queued and running jobs even with Worker Mode off or paused.

@@ -143,7 +143,7 @@ export class TranscriptAnalyzer {
         const candidates = ranked.slice(0, 80).map(({source, description, suggestions, importance}) =>
             ({source, description, suggestions, importance}));
         const rankPrompt = [
-            'Tag one video shot for an editor searching a footage library. Return JSON with an entries array. Write each tag as a separate ordinary English word, in English spelling. Keep proper names when useful.',
+            'Tag one video shot for an editor searching a footage library. Return JSON with an entries array. Write each tag as a separate ordinary English word, in English spelling. Avoid hyphenated terms. Choose words that are useful on their own and put each in its own entry. Keep proper names when useful.',
             'Read the descriptions. Choose the main subject and action first. Add an identifiable piece of equipment, setting, dialogue topic or distinctive sound if it gives the editor another good reason to retrieve this shot.',
             'Example: a cyclist in a blue jacket repairs a silver bicycle. Good entries: ["cyclist","bicycle","repair"]. The jacket color and metal finish are incidental. Color can matter when it is itself a subject.',
             'Aim for a short list. Stop when the important concepts are covered, even after one or two words. Maximum eight. Use an empty array if nothing is distinctive.',
