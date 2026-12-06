@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0-rc.2 - 2026-12-05
+
+- Preserve newly published Analysis tags when a shot has pending edits or a reviewed Commit. Explicit tag removals still take effect.
+- Keep the app available during Worker model checks at startup. Report the cause of sound-model loading failures in Worker diagnostics.
+- Retry can recover a missing Insights or transcript file after a previously completed Analysis.
+
 ## 1.7.0-rc.1 - 2026-12-05
 
 - Each shot gets a FIFO Proxy job followed by a single Analysis claim. Analysis records timed dialogue, sound events and visual observations, and merges up to eight search tags into the current shot metadata.

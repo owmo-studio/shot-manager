@@ -153,7 +153,6 @@ export class ProcessingStore {
         if (!sourceIdentity || !await this.change(location, shot.id, 'claim', token, '', basename(source))) return false;
         const controller = new AbortController();
         const combined = AbortSignal.any([controller.signal, signal]);
-        const filename = this.kind === 'proxy' ? 'proxy.mov' : 'transcript.json';
         let scratch: string | undefined;
         let partialIdentity: string | undefined;
         let expectedBytes = 0;
@@ -219,7 +218,7 @@ export class ProcessingStore {
                 return await this.change(location, shot.id, 'finish-analysis', token, '', basename(source), identity);
             }
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
-            const local = join(scratch, filename);
+            const local = join(scratch, 'proxy.mov');
             const free = await statfs(scratch);
             if (free.bavail * free.bsize < minimumFreeBytes) throw new Error('Insufficient space for Library processing.');
             await encode(source, local, shot, combined, value => {
@@ -263,7 +262,7 @@ export class ProcessingStore {
             }).catch(() => undefined);
             if (scratch && this.kind === 'analysis') await clearAnalysisScratch(scratch).catch(error => this.reportFailure?.(String(error), shot.filename));
             else if (scratch) {
-                await unlink(join(scratch, filename)).catch(() => undefined);
+                await unlink(join(scratch, 'proxy.mov')).catch(() => undefined);
                 await rmdir(scratch).catch(() => undefined);
             }
         }

@@ -66,3 +66,9 @@ export function descriptiveStateChanged(
 ): boolean {
     return attributesChanged(attributes, baseline) || thumbnailChanged(thumbnailDigest, baselineThumbnailDigest);
 }
+
+// Keep additions published by a peer while preserving removals the editor made from the known baseline.
+export function mergeAddedTags(edited: string[], baseline: string[], published: string[]) {
+    const known = new Set(baseline);
+    return [...new Set([...edited, ...published.filter(tag => !known.has(tag))])];
+}

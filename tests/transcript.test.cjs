@@ -15,12 +15,6 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
         loaded.paths = module.paths;
         loaded._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
         const { alignedCues, formatTranscript, validateTranscript, emptyTranscript, extractPictureAudio, transcribe } = loaded.exports;
-        const modelPath = join(root, 'ggml-small.en.bin');
-        const installCommands = missing => [...loaded.exports.workerSetupWarning(missing, modelPath).matchAll(/`([^`]+)`/g)].map(match => match[1]);
-        for (const missing of [['ffmpeg'], ['ffprobe'], ['ffmpeg', 'ffprobe']])
-            assert.deepEqual(installCommands(missing), ['brew install ffmpeg']);
-        assert.deepEqual(installCommands(['whisper-cli']), ['brew install whisper.cpp']);
-        assert.deepEqual(installCommands(['ggml-small.en.bin']), ['python3 scripts/setup-resources.py small.en --installed']);
         const token = (text, t_dtw) => ({ text, t_dtw });
         const recognition = { transcription: [{ text: ' Hey there!', offsets: { from: 16780 },
             tokens: [token('[_BEG_]', -1), token(' Hey', 2300), token(' the', 2400), token('re', 2530), token('!', 2580)] }] };

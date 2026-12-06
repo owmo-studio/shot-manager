@@ -114,11 +114,13 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
   server.addHook('onReady', async () => {
     await reclaimAnalysisScratch().catch(error => onDiagnostic?.('Analysis cleanup', String(error)))
-    await proxies.setWorkerEnabled(!!(await configuration().catch(() => null))?.workerMode)
+    const enabled = !!(await configuration().catch(() => null))?.workerMode
     const scan = () => void refresh().catch(error => server.log.warn(error))
-    poll = setInterval(scan, 10_000); poll.unref(); scan()
+    // A cold model check can outlast Fastify's startup deadline. Claims stay disabled until it finishes.
+    void proxies.setWorkerEnabled(enabled).then(() => { if (poll) scan() }).catch(error => server.log.warn(error))
+    poll = setInterval(scan, 10_000); poll.unref()
   })
-  server.addHook('preClose', async () => { clearInterval(poll); catalogue.stopRefreshing() })
+  server.addHook('preClose', async () => { clearInterval(poll); poll = undefined; catalogue.stopRefreshing() })
   server.get('/api/library/vocabulary', () => catalogue.vocabulary())
   server.post<{ Body: { shotIds: string[] } }>('/api/library/review', { schema: clipIdsBody }, request => catalogue.preview(request.body.shotIds))
   server.post<{ Body: { token: string; shotIds: string[] } }>('/api/library/commit', {

@@ -23,7 +23,7 @@ export function analysisTags(content: string): string[] {
     const result = JSON.parse(content);
     if (!result || Object.keys(result).length !== 1 || !Array.isArray(result.entries) || result.entries.length > 8 ||
         !result.entries.every((entry: unknown) => typeof entry === 'string' && entryPattern.test(entry)))
-        throw new Error('Transcript Analysis returned invalid tag entries.');
+        throw new Error('Shot Analysis returned invalid tag entries.');
     const entries: string[] = result.entries;
     return [...new Set(entries.flatMap(entry => entry.split(/[ /_-]/u).map(normalizeTag)))].slice(0, 8);
 }

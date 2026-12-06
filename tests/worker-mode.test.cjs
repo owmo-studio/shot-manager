@@ -41,12 +41,12 @@ async function until(read, label) {
         const library = join(root, 'Library'), source = join(root, 'Source'), destination = join(root, 'Export');
         for (const path of [library, source, destination]) await fs.mkdir(path);
         const location = await inspectLibrary(library);
-        async function peer(name) {
+        async function peer(name, initiallyEnabled = false) {
             const dir = join(root, name); await fs.mkdir(dir);
             const file = join(dir, 'configuration.json');
             const config = {version:1,libraryPath:library,libraryMount:location.mount};
             const setWorker = enabled => fs.writeFile(file, JSON.stringify({...config,workerMode:enabled}));
-            await setWorker(false);
+            await setWorker(initiallyEnabled);
             const processingErrors = [];
             const server = createServer(name, undefined, join(dir,'thumbnails'),join(dir,'fingerprints'),join(dir,'drafts.json'),file,
                 undefined, undefined, (operation, message, shot) => {
@@ -60,6 +60,26 @@ async function until(read, label) {
                 return response.json();
             };
             return { request, processingErrors, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
+        }
+        if (!speech) {
+            const proto = moduleFile.exports.ProxyQueue.prototype;
+            const inspect = proto.inspectCapabilities;
+            let probing, resume;
+            const started = new Promise(resolve => { probing = resolve; });
+            const gate = new Promise(resolve => { resume = resolve; });
+            proto.inspectCapabilities = async function () { probing(); await gate; return inspect.call(this); };
+            const restarting = await peer('restarting', true);
+            const health = restarting.request('health');
+            try {
+                await started;
+                assert.ok(await Promise.race([health.then(() => true), sleep(1000).then(() => false)]),
+                    'A saved Worker setting and a slow model check must not block backend startup');
+            } finally {
+                resume();
+                await health;
+                proto.inspectCapabilities = inspect;
+                await servers.pop().close();
+            }
         }
         const laptop = await peer('laptop');
         if (speech) await exec('/usr/bin/say', ['-v', 'Samantha', '-o', join(root,'speech.aiff'), 'The blue camera records a clear picture.']);

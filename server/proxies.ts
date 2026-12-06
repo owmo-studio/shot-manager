@@ -112,8 +112,10 @@ export class ProxyQueue {
     private checkedEnabled?: boolean;
     private missingRequirements: string[] = [];
     async inspectCapabilities() {
+        const generation = this.enableGeneration;
         const requirements = await workerRequirements();
         const missing = [...requirements.missing];
+        if (generation !== this.enableGeneration) return {requirements, missing};
         const [ollama, sound, whisper] = await Promise.allSettled([this.analyzer.available(),
             analyzeSound(undefined, AbortSignal.timeout(95000)),
             missing.includes('ggml-small.en.bin') ? Promise.resolve() : verifyModel(requirements.model, AbortSignal.timeout(60000))]);
@@ -134,7 +136,6 @@ export class ProxyQueue {
             this.missingRequirements = missing;
             this.canAnalyze = !missing.length;
             this.whisper = requirements.cli ? {cli: requirements.cli, model: requirements.model} : undefined;
-            if (generation !== this.enableGeneration) return;
             this.workerEnabled = true;
             if (missing.length) {
                 const proxy = missing.includes('ffmpeg') || missing.includes('ffprobe');
@@ -148,8 +149,7 @@ export class ProxyQueue {
             this.jobs = [];
             this.current?.controller.abort(pauseInterruption);
             await this.current?.run;
-            this.analyzer.stop();
-            this.canAnalyze = false;
+            if (generation === this.enableGeneration) this.analyzer.stop();
         }
         this.onChange?.();
     }
@@ -230,5 +230,5 @@ export class ProxyQueue {
         this.onChange?.();
     }
     resume() { this.paused = false; this.error = undefined; this.schedule(); this.onChange?.(); }
-    async close() { this.closed = true; clearTimeout(this.timer); await this.stop(); this.analyzer.stop(); }
+    async close() { this.closed = true; this.enableGeneration++; clearTimeout(this.timer); await this.stop(); this.analyzer.stop(); }
 }

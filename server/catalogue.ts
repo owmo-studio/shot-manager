@@ -1,4 +1,4 @@
-import { withMetadataPublication } from './libraryProcessing';
+import { isDeepStrictEqual } from 'node:util';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -22,8 +22,8 @@ import type { MediaReadiness } from '../shared/mediaReadiness';
 import { completedInsights } from './libraryInsights';
 import { analysisRecipe, proxyIdentity } from './shotAnalysis';
 import { transcriptSizeLimit, validateTranscript } from './transcript';
-import { ProcessingStore, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
-import { attributesChanged, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
+import { ProcessingStore, withMetadataPublication, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
+import { attributesChanged, mergeAddedTags, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
 import { hasLibraryMetadata, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
 import type { DeleteAsset, OrphanAsset } from './libraryDeletion';
 import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageRecovery';
@@ -55,7 +55,7 @@ export class LibraryCatalogue {
     private error?: string;
     private warnings: string[] = [];
     private verified = new Map<string, { path: string; error?: string }>();
-    private review?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; attributes: ReturnType<typeof ingestAttributes>; thumbnailDigest?: string; proxy?: ReplacementCapture }[] };
+    private review?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; attributes: ReturnType<typeof ingestAttributes>; baselineTags: string[]; thumbnailDigest?: string; proxy?: ReplacementCapture }[] };
     private pulledIdentities = new Map<string, string>();
     private metadataIdentities = new Map<string, string>();
     private records = new Map<string, ProcessingRecord>();
@@ -487,7 +487,9 @@ export class LibraryCatalogue {
             if (!entry.proxy) return;
             await this.analyzing.change(location, id, 'retry-analysis', randomUUID());
         });
-        await this.refresh(true);
+        const shot = (await this.refresh(true)).shots.find(item => item.id === id);
+        if (shot?.analysisTasks?.shot === 'error')
+            throw new Error(shot.mediaReadiness?.detail || 'Analysis could not be retried. Review Reprocess Shots.');
     }
 
     async previewReprocess(ids: string[]) {
@@ -847,7 +849,7 @@ export class LibraryCatalogue {
         const token = randomUUID();
         if (generation !== this.queue.workRevision) throw new Error('Work was stopped. Commit again when ready.');
         const entries = await Promise.all(shots.map(async shot => ({ id: shot.id, attributes: ingestAttributes(shot.organization!),
-            thumbnailDigest: shot.hasCustomThumbnail ? shot.thumbnailDigest : undefined, proxy: await this.captureReplacement(shot, location) })));
+            baselineTags: [...shot.libraryBaseline!.tags], thumbnailDigest: shot.hasCustomThumbnail ? shot.thumbnailDigest : undefined, proxy: await this.captureReplacement(shot, location) })));
         this.review = { token, location, generation, created: Date.now(), entries };
         return { token, libraryEdits: true, metadataOnly: !entries.some(entry => entry.thumbnailDigest || entry.proxy), libraryPath: location.path,
             clips: shots.map((shot, index) => ({ id: shot.id, filename: shot.filename, bytes: entries[index].proxy?.bytes ?? 0,
@@ -869,7 +871,7 @@ export class LibraryCatalogue {
                 (shot.hasCustomThumbnail ? shot.thumbnailDigest : undefined) !== entry.thumbnailDigest) throw new Error('Local edits changed. Review again.');
             const thumbnail = entry.thumbnailDigest ? await this.scanner.cachedThumbnail(id, shot.metadata) : null;
             if (entry.thumbnailDigest && (!thumbnail || createHash('sha256').update(thumbnail).digest('hex') !== entry.thumbnailDigest)) throw new Error('Pending thumbnail is missing or changed. Set Thumb again.');
-            return { id, filename: shot.filename, source: shot.relativePath, proxy: entry.proxy, attributes: structuredClone(entry.attributes), thumbnail: thumbnail ? Buffer.from(thumbnail) : undefined };
+            return { id, filename: shot.filename, source: shot.relativePath, proxy: entry.proxy, attributes: structuredClone(entry.attributes), baselineTags: entry.baselineTags, thumbnail: thumbnail ? Buffer.from(thumbnail) : undefined };
         }));
         await this.queue.status();
         if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Commit again when ready.');
@@ -920,7 +922,7 @@ export class LibraryCatalogue {
             }).catch(() => undefined);
         }
     }
-    private async commit(capture: { id: string; attributes: ReturnType<typeof ingestAttributes>; thumbnail?: Buffer; proxy?: ReplacementCapture }, location: LibraryLocation, signal: AbortSignal, progress: (percent: number) => void, configuredWait: number, attempt: CommitAttempt = {}) {
+    private async commit(capture: { id: string; attributes: ReturnType<typeof ingestAttributes>; baselineTags: string[]; thumbnail?: Buffer; proxy?: ReplacementCapture }, location: LibraryLocation, signal: AbortSignal, progress: (percent: number) => void, configuredWait: number, attempt: CommitAttempt = {}) {
         const { id, attributes } = capture;
         signal.throwIfAborted(); await this.validateLocation(location, signal, configuredWait);
         const { metadata, identity } = await readLibraryMetadata(location, id);
@@ -949,15 +951,13 @@ export class LibraryCatalogue {
                     previous.transferred = true;
                 }
             }
-            await this.validateLocation(location, signal, configuredWait);
-            signal.throwIfAborted();
             await this.validateLocation(location, signal, configuredWait); signal.throwIfAborted();
             if (await libraryFileIdentity(path) !== identity) {
                 if (!metadataOnly) throw new Error('Library metadata changed during Commit. Commit again.');
                 // Concurrent descriptive edits use the last Commit. Re-read the
                 // same clip to retain other tools' fields and verify its identity.
                 const latest = await readLibraryMetadata(location, id);
-                if (JSON.stringify({ ...latest.metadata, ...attributes }) !== JSON.stringify(updated))
+                if (!isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
                     throw new Error('Library source metadata changed during Commit. Review again.');
             }
             if (capture.proxy) {
@@ -970,11 +970,10 @@ export class LibraryCatalogue {
             await withMetadataPublication(location, id, capture.proxy ? new AbortController().signal : signal, async active => {
                 const latest = await readLibraryMetadata(location, id);
                 if (latest.identity !== identity) {
-                    if (!metadataOnly || JSON.stringify({...latest.metadata, ...attributes}) !== JSON.stringify(updated))
+                    if (!metadataOnly || !isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
                         throw new Error('Library metadata changed during Commit. Review again.');
-                    const added = latest.metadata.tags.filter(tag => !metadata.tags.includes(tag) && !updated.tags.includes(tag));
-                    if (added.length) updated.tags = [...updated.tags, ...added];
                 }
+                updated.tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);
                 await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', {flag:'wx', flush:true});
                 await this.validateLocation(location, active, configuredWait);
                 if (await libraryFileIdentity(path) !== latest.identity) throw new Error('Library metadata changed during Commit. Review again.');
@@ -983,7 +982,7 @@ export class LibraryCatalogue {
             });
             // Publication won a possible Stop race; persist that success without an abort check.
             await this.scanner.organization.markIngested(metadata.fingerprint, { libraryPath: location.path,
-                signature: ingestionSignature(attributes, digest), thumbnailDigest: digest, ingestedAt: new Date().toISOString() });
+                signature: ingestionSignature(updated, digest), thumbnailDigest: digest, ingestedAt: new Date().toISOString() }, updated);
             await this.serialize(async () => {
                 if (capture.proxy) {
                     await this.validateReplacement(id, capture.proxy, location, attempt.publishedProxy!);

@@ -9,7 +9,6 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 async function checkAnalysisSetup(TranscriptAnalyzer, root) {
     const previousPath = process.env.PATH, previousModels = process.env.SHOT_MANAGER_OLLAMA_MODELS;
     const bin = join(root, 'tools'), models = join(root, 'models');
-    const manifest = join(models, 'manifests/registry.ollama.ai/library/qwen3/4b-instruct');
     const analyzer = new TranscriptAnalyzer();
     const warnings = [];
     analyzer.onWarning = message => warnings.push(message);
@@ -48,7 +47,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
     try {
         const entry = join(root, 'entry.ts');
         await fs.writeFile(entry, ['server/catalogue','server/scanner','server/library','server/ingestion','server/proxies',
-            'server/transcriptAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
+            'server/transcriptAnalysis','server/soundAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
             'export * from ' + JSON.stringify(resolve(file + '.ts'))).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, output: { format: 'cjs' } } } });
@@ -56,6 +55,16 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         mod.paths = module.paths;
         mod._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
         await checkAnalysisSetup(mod.exports.TranscriptAnalyzer, root);
+        // An interpreter error must surface the model-loader cause rather than the embedded adapter source.
+        const original = process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
+        try {
+            process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = join(root, 'missing-tensorflow.dylib');
+            await assert.rejects(mod.exports.analyzeSound(undefined, new AbortController().signal),
+                error => error.message.includes('missing-tensorflow.dylib') && !error.message.includes('import ctypes'));
+        } finally {
+            if (original === undefined) delete process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
+            else process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = original;
+        }
         const { analysisTags, emptyTranscript, emptyVideoMetadata, inspectLibrary, readExportOwner,
             LibraryCatalogue, ShotScanner, ProxyQueue, IngestQueue, analysisReadiness } = mod.exports;
         assert.deepEqual(analysisTags(JSON.stringify({ entries: ['audio troubleshooting', 'usb-c', 'audio/mic', 'café_録音'] })),
@@ -138,6 +147,8 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal((await refresh()).mediaReadiness.state,'unavailable');
         fail=false; await catalogue.retryAnalysis(id);
         await until(()=>finish);
+        await catalogue.update([id],{field:'notes',operation:'set',value:'Pending review note'});
+        await catalogue.update([id],{field:'tags',operation:'remove',value:'audio'});
         await writeMeta({...await readMeta(),tags:['manual','audio']});
         finish();finish=undefined;
         const done=await until(shot=>shot.analysisTasks.shot==='complete');
@@ -145,11 +156,31 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.deepEqual((await readMeta()).tags,['manual','audio','interface']);
         assert.equal((await readMeta()).metadata.frameRate.average,metadata.metadata.frameRate.average);
         assert.deepEqual((await readMeta()).extra,{keep:true});
+        assert.deepEqual(done.organization.tags,['manual','interface'], 'Analysis additions survive alongside an unsaved edit and an explicit tag removal');
+        const edits = await catalogue.preview([id]);
+        await writeMeta({...await readMeta(),tags:[...(await readMeta()).tags,'peer']});
+        await catalogue.submit(edits.token,[id]);
+        for(let i=0;i<200 && (await queue.status()).active;i++) await sleep(25);
+        assert.deepEqual((await queue.status()).errors,[]);
+        assert.deepEqual((await readMeta()).tags,['manual','interface','peer'], 'Commit keeps tags published after review');
+        assert.equal((await readMeta()).notes,'Pending review note');
         await worker.setWorkerEnabled(false);
+        await fs.unlink(file('transcript.json'));
+        assert.equal((await refresh()).analysisTasks.shot,'error');
+        await catalogue.retryAnalysis(id);
+        worker.analyzer.summarize = async () => ({findings:[],tags:['interface']});
+        await worker.setWorkerEnabled(true);
+        await until(shot=>shot.mediaReadiness.state==='filled');
+        assert.equal(frames,1, 'Repairing a missing transcript retains the completed frame analysis');
+        await worker.setWorkerEnabled(false);
+        await fs.unlink(file('insights.json'));
+        assert.equal((await refresh()).analysisTasks.shot,'error');
+        await catalogue.retryAnalysis(id);
+        assert.equal((await refresh()).analysisTasks.shot,'pending','Retry queues Analysis when a completed result is missing');
         const review=await catalogue.previewReprocess([id]); await catalogue.submitReprocess(review.token,[id]);
         for(const suffix of ['proxy.mov','transcript.json','insights.json'])
             await assert.rejects(fs.stat(file(suffix)),{code:'ENOENT'});
-        assert.deepEqual((await readMeta()).tags,['manual','audio','interface']);
+        assert.deepEqual((await readMeta()).tags,['manual','interface','peer']);
         const video = join(root,'six-seconds.mov'), samples = await fs.mkdtemp(join(root,'samples-'));
         await require('node:util').promisify(require('node:child_process').execFile)('ffmpeg',
             ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-t','6',video]);

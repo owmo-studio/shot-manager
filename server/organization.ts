@@ -9,7 +9,7 @@ import type { VideoFingerprint } from '../shared/shots';
 import { ingestAttributes } from '../shared/ingestion';
 import type { LibraryMetadata } from '../shared/library';
 import { ingestionSignature } from './processingState';
-import { attributesChanged, receiptMatchesLibrary } from '../shared/clipState';
+import { attributesChanged, mergeAddedTags, receiptMatchesLibrary } from '../shared/clipState';
 
 const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
@@ -163,11 +163,12 @@ export class OrganizationStore {
         return this.serialize(async () => structuredClone((await this.load()).drafts[organizationKey(fingerprint)]?.ingestion));
     }
 
-    markIngested(fingerprint: VideoFingerprint, receipt: IngestionReceipt) {
+    markIngested(fingerprint: VideoFingerprint, receipt: IngestionReceipt, published?: ClipAttributes) {
         return this.serialize(async () => {
             const next = await this.nextState();
             const record = next.drafts[organizationKey(fingerprint)];
             if (!record) throw new Error('Local draft no longer exists.');
+            if (published) record.data = ingestAttributes(published);
             record.ingestion = structuredClone(receipt);
             record.pendingAttributes = false;
             record.libraryBaseline = ingestAttributes(record.data);
@@ -350,6 +351,9 @@ export class OrganizationStore {
                 const pending = previous && (previous.pendingAttributes ?? previous.lastEditedAt > 0);
                 const record = previous ?? { data: emptyOrganization(), lastScannedAt: 0, lastEditedAt: 0 };
                 if (!pending) record.data = ingestAttributes(metadata);
+                else if (record.libraryBaseline) {
+                    record.data.tags = mergeAddedTags(record.data.tags, record.libraryBaseline.tags, metadata.tags);
+                }
                 record.pendingAttributes = attributesChanged(record.data, metadata);
                 record.libraryBaseline = ingestAttributes(metadata);
                 if (!pending && receiptMatchesLibrary(record.ingestion, libraryPath ?? null) && record.ingestion?.thumbnailDigest) {

@@ -46,18 +46,6 @@ export async function workerRequirements() {
     return { missing, cli, model };
 }
 
-export function workerSetupWarning(missing: string[], model: string) {
-    const instructions = [];
-    if (missing.includes('ffmpeg') || missing.includes('ffprobe'))
-        instructions.push('Run `brew install ffmpeg` for FFmpeg and FFprobe.');
-    if (missing.includes('whisper-cli'))
-        instructions.push('Run `brew install whisper.cpp` for whisper-cli.');
-    if (missing.includes('ggml-small.en.bin'))
-        instructions.push(`The English Whisper model is expected at ${model}. For the installed app, run ` +
-            '`python3 scripts/setup-resources.py small.en --installed` from the Shot Manager source checkout.');
-    return [`This Mac is missing ${missing.join(', ')}.`, ...instructions].join(' ');
-}
-
 async function digest(path: string, signal: AbortSignal) {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);

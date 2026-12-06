@@ -183,10 +183,13 @@ elsif ($operation eq 'invalidate-input' && $kind eq 'analysis') {
     } else { $ok = $changed = 0; }
 }
 elsif ($operation eq 'retry-analysis' && $kind eq 'analysis') {
-    if ($record->{error} && -f "$id.metadata.json" && !-l "$id.metadata.json") {
-        delete $record->{error}; delete $record->{claim};
-    }
-    else { $ok = $changed = 0; }
+    if ($live || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }
+    elsif ($record->{error}) { delete $record->{error}; delete $record->{claim}; }
+    elsif ($record->{completed} && grep { !defined reviewed_identity($_) } ("$id.insights.json", "$id.transcript.json")) {
+        # Recheck under the claim lock so a stale Retry cannot invalidate a peer's successful repair.
+        delete @{$record}{qw(completed hasInsights claim recipe inputIdentity)};
+        $record->{queuedAt} = int($now);
+    } else { $ok = $changed = 0; }
 }
 elsif (!$owns) { $ok = $changed = 0; }
 elsif ($operation eq 'renew') {
