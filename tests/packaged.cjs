@@ -4,6 +4,8 @@ const { join, resolve } = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const version = require('../package.json').version;
 const testSpeech = process.env.SHOT_MANAGER_TEST_WHISPER === '1';
+// Full-model coverage runs Analysis twice, including a cold Worker restart between passes.
+const checkTimeout = testSpeech ? 20 * 60_000 : 55_000;
 if (!process.versions.electron) {
     const root = fs.realpathSync(fs.mkdtempSync(join(require('node:os').tmpdir(), 'shot-manager-package-check-')));
     const bundle = resolve(process.argv[2] || `release/${process.arch === 'arm64' ? 'mac-arm64' : 'mac'}/Shot Manager.app`);
@@ -24,7 +26,7 @@ if (!process.versions.electron) {
         const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,...require('./worker-fixture.cjs').workerEnv(root, '/usr/bin:/bin:/usr/sbin:/sbin')};
         delete env.SHOT_MANAGER_WHISPER_MODEL;
         delete env.ELECTRON_RUN_AS_NODE; env.ELECTRON_RENDERER_URL='about:blank';
-        const result=spawnSync(require('electron'),[__filename],{env,stdio:'inherit',timeout:testSpeech ? 480000 : 60000});
+        const result=spawnSync(require('electron'),[__filename],{env,stdio:'inherit',timeout:checkTimeout + 5000});
         if(result.error)console.error(result.error);
         if(result.status!==0 || !fs.existsSync(join(root,'validated')))process.exitCode=1;
     } finally { fs.rmSync(root,{recursive:true,force:true}); }
@@ -58,11 +60,18 @@ if (!process.versions.electron) {
         dialog:{...electron.dialog,showOpenDialog:async(_window,options)=>({canceled:false,filePaths:[join(root,options.title==='Set Library Location'?'library':options.title==='Choose Export Destination'?'export':'source')]})},
     };
     require('node:module')._load=function(request,parent,isMain){return request==='electron'?wrapped:originalLoad.call(this,request,parent,isMain);};
-    const timer=setTimeout(()=>{console.error('Packaged launch timed out');backend?.kill();app.exit(1);},testSpeech ? 450000 : 55000);
+    const timer=setTimeout(()=>{console.error('Packaged launch timed out');backend?.kill();app.exit(1);},checkTimeout);
     require(join(archive,'out/main/index.cjs'));
     app.whenReady().then(async()=>{
         const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-        const until=async(test,label)=>{for(let i=0;i<(testSpeech ? 15000 : 1000);i++){if(await test())return;await sleep(20);}throw new Error(label);};
+        const until = async (test, label) => {
+            const deadline = Date.now() + (testSpeech ? 10 * 60_000 : 20_000);
+            while (Date.now() < deadline) {
+                if (await test()) return;
+                await sleep(testSpeech ? 100 : 20);
+            }
+            throw new Error(label);
+        };
         const js=code=>window.webContents.executeJavaScript(code,true).catch(error=>{console.error('Failed renderer check:',code);throw error;});
         try {
             const plist = join(resources, '..', 'Info.plist');
