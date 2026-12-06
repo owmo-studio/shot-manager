@@ -183,9 +183,20 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await fs.unlink(file('transcript.json'));
         assert.equal((await refresh()).analysisTasks.shot,'error');
         await catalogue.retryAnalysis(id);
-        worker.analyzer.summarize = async () => ({findings:[],tags:['interface']});
+        worker.analyzer.summarize = async () => ({findings:[],tags:['repair']});
         await worker.setWorkerEnabled(true);
-        await until(shot=>shot.mediaReadiness.state==='filled');
+        await refresh();
+        // Observe publication before a Library refresh can reconcile the draft.
+        let repaired;
+        for (let i=0; i<200; i++) {
+            repaired=(await catalogue.snapshot()).shots[0];
+            if (repaired.mediaReadiness.state==='filled') break;
+            await sleep(25);
+        }
+        assert.equal(repaired.mediaReadiness.state,'filled');
+        assert.ok((await readMeta()).tags.includes('repair'));
+        assert.equal(repaired.ingestState,undefined,'Background tag publication keeps a clean card neutral');
+        assert.ok((await refresh()).organization.tags.includes('repair'));
         assert.equal(frames,1, 'Repairing a missing transcript retains the completed frame analysis');
         await worker.setWorkerEnabled(false);
         await fs.unlink(file('insights.json'));
@@ -195,7 +206,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const review=await catalogue.previewReprocess([id]); await catalogue.submitReprocess(review.token,[id]);
         for(const suffix of ['proxy.mov','transcript.json','insights.json'])
             await assert.rejects(fs.stat(file(suffix)),{code:'ENOENT'});
-        assert.deepEqual((await readMeta()).tags,['manual','interface','peer']);
+        assert.deepEqual((await readMeta()).tags,['manual','interface','peer','repair']);
         const video = join(root,'six-seconds.mov'), samples = await fs.mkdtemp(join(root,'samples-'));
         await require('node:util').promisify(require('node:child_process').execFile)('ffmpeg',
             ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-t','6',video]);

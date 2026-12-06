@@ -151,6 +151,8 @@ if (!process.versions.electron) {
             await js(`document.querySelector('[data-shot-card] > button').click()`);
             await until(()=>js(`!!document.querySelector('input[aria-label="Scene"]:not(:disabled)')`),'Editable Scene field missing');
             await until(()=>js(`document.querySelector('video')?.readyState >= 2`), 'Import preview unavailable after source metadata changed');
+            assert.equal(await js(`!!document.querySelector('.preview-player [aria-label="Toggle viewing LUT"], .preview-player [role="status"]')`), false,
+                'Preview without a matching LUT has no LUT button or warning');
             assert.equal(await js(`getComputedStyle(document.querySelector('input[aria-label="Scene"]')).userSelect`),'text','Editable text fields still allow selection');
             assert.equal(fs.existsSync(join(archive,'out/resources/luts')),false,'Development LUT output must never leak into the archive');
             assert.equal(fs.existsSync(join(resources,'luts')),false,'Packages must exclude camera LUTs');

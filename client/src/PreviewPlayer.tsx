@@ -137,7 +137,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
     } finally { gpu.draw(player, enabled.current) }
   } }), [gpuError, lut, profile])
 
-  const unsupportedColor = !profile && shot.metadata.color.transfer !== 'bt709'
+  const previewWarning = error ?? (gpuError && lut ? 'Viewing LUT unavailable. Showing original video.' : lutError)
   return <div ref={container} className="preview-player bg-black">
     <div className="preview-image relative aspect-video overflow-hidden">
       {lut && !gpuError && <button type="button" aria-label="Toggle viewing LUT" aria-pressed={lutEnabled}
@@ -178,8 +178,8 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>
       </button>
     </div>}
-    {(error || gpuError || lutError || (lutEnabled && unsupportedColor)) && <p role="status" className="px-3 pb-3 text-xs leading-5 text-amber-300">
-      {error ?? (gpuError ? 'Viewing LUT unavailable. Showing original video.' : lutError ?? 'No matching LUT. Showing original video.')}
+    {previewWarning && <p role="status" className="px-3 pb-3 text-xs leading-5 text-amber-300">
+      {previewWarning}
     </p>}
   </div>
 }

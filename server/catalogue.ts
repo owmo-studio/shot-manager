@@ -266,13 +266,16 @@ export class LibraryCatalogue {
             const m = entry.metadata;
             const draft = drafts[organizationKey(m.fingerprint)];
             const organization = draft?.data ?? ingestAttributes(m);
+            const baseline = draft?.libraryBaseline ?? ingestAttributes(m);
             const lock = this.scanner.commitLock(m.id);
             const baselineDigest = entry.thumbnailDigest ?? (receiptMatchesLibrary(draft?.ingestion, path) ? draft?.ingestion?.thumbnailDigest : undefined);
             const pendingThumbnail = thumbnailDraftChanged(draft?.thumbnailDraft?.digest, entry.thumbnail, baselineDigest);
             const pendingProxy = this.stagedLibrary?.path === path && this.staged.has(m.id);
             const workKind = this.scanner.workKind(m.id);
             const current = currentProxy?.id === m.id ? currentProxy : undefined;
-            const changed = attributesChanged(organization, m) || pendingThumbnail || pendingProxy;
+            // Analysis can publish tags between draft refreshes. Only edits relative to
+            // the draft's own baseline belong in the interactive Commit state.
+            const changed = attributesChanged(organization, baseline) || pendingThumbnail || pendingProxy;
             const verification = this.verified.get(m.id);
             const checked = verification?.path === path;
             const record = entry.proxy ? undefined : this.records.get(m.id);
@@ -297,7 +300,7 @@ export class LibraryCatalogue {
                 dateEvidence: m.dateEvidence, dateConfidence: m.dateConfidence, cameraModel: m.metadata.device.model,
                 durationSeconds: m.durationSeconds, metadata: m.metadata, fingerprint: m.fingerprint,
                 organization,
-                libraryBaseline: draft?.libraryBaseline ?? ingestAttributes(m),
+                libraryBaseline: baseline,
                 libraryCommitRevision: commitRevisions.get(m.id),
                 ingestion: draft?.ingestion,
                 hasThumbnail: entry.thumbnail || !!draft?.thumbnailDraft,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0-rc.6 - 2026-12-06
+
+- Publishing Analysis tags in the background keeps a clean Library shot neutral while the local draft refreshes.
+- The preview shows the original without a warning when no viewing LUT matches, with the LUT control hidden.
+
 ## 1.7.0-rc.5 - 2026-12-06
 
 - Analysis asks for individual English search words an editor would use to find a shot. The tagging prompt prioritizes distinctive subjects, actions, equipment, dialogue topics, and sounds, and asks the model to avoid hyphenated terms.
