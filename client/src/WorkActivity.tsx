@@ -49,15 +49,14 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
             {queues.map(({ queue, kind, label, progressLabel, count, current, paused, working, color }) => {
                 const stop = !paused && (working || count > 0);
                 const spinning = stop && working;
-                const analyzing = queue === 'proxy' && spinning && current?.kind === 'analysis';
                 const action = stop ? `Stop ${label}` : paused ? `Resume ${label}` : `Refresh ${label}`;
                 const percent = Math.max(0, Math.min(100, current?.percent ?? 0));
                 return <div key={queue} data-work-kind={kind} data-active={count > 0} data-paused={!!paused} className="flex min-w-0 items-center gap-2">
-                    {queue === 'proxy' && <button type="button" role="switch" aria-label="Worker Mode" aria-checked={worker === true}
+                    {queue === 'proxy' && <button type="button" role="switch" aria-label="Worker Mode" aria-checked={worker === true} aria-busy={saving}
                         title={worker ? 'Turn Worker Mode off' : 'Turn Worker Mode on'} disabled={disabled || worker === undefined || saving}
                         onClick={() => void toggleWorker()}
-                        className="group grid h-8 w-9 shrink-0 place-items-center rounded-md focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40">
-                        <span aria-hidden="true" className="flex h-5 w-9 items-center rounded-full bg-zinc-600 p-0.5 transition-colors group-aria-checked:bg-blue-500">
+                        className="group grid h-8 w-9 shrink-0 place-items-center rounded-md enabled:hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40">
+                        <span aria-hidden="true" className="flex h-5 w-9 items-center rounded-full bg-zinc-600 p-0.5 transition-colors group-enabled:group-hover:ring-1 group-enabled:group-hover:ring-zinc-300 group-aria-checked:bg-blue-500">
                             <span className="size-4 rounded-full bg-white shadow-sm motion-safe:transition-transform group-aria-checked:translate-x-4" />
                         </span>
                     </button>}
@@ -76,11 +75,11 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                     </button>
                     <div className="min-w-0 flex-1">
                         <div className="mb-1 flex items-center gap-2">
-                            <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{analyzing ? current.stage ?? 'Analysis' : label}</span>
+                            <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{label}</span>
                             <span className={`font-medium ${count > 0 ? 'text-white' : 'text-zinc-600'}`}>{count}</span>
                         </div>
                         <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
-                            aria-valuetext={analyzing ? current.stage ?? 'Analyzing shot' : paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
+                            aria-valuetext={paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
                             className="h-1.5 overflow-hidden rounded-full bg-white/8">
                             <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />
                         </div>

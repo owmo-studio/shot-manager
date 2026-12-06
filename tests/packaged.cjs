@@ -162,6 +162,10 @@ if (!process.versions.electron) {
                 await window.desktop.startLibrarySync(review.token, ['${id}']);
             })()`);
             assert.ok(!fs.existsSync(join(root, 'export', '_metadata.csv')), 'Export waits for the missing proxy');
+            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]:enabled')?.getAttribute('aria-checked') === 'false' &&
+                !!document.querySelector('[data-work-kind="proxy"] button:not([role="switch"]):disabled') &&
+                !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
+                'A waiting Export can be stopped and Worker Mode can be enabled');
             await setWorker(true);
             await until(() => js(`window.desktop.getDiagnostics().then(entries => entries.some(entry =>
                 entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') &&

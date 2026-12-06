@@ -934,11 +934,14 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit bar shows the active clip');
             const commitOnlyStatus = statusOverride;
             statusOverride = { ...statusOverride, revision: statusOverride.revision + 1,
-                work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', percent: 0 } } };
+                tasks: { ...statusOverride.tasks, proxiesRemaining: 3 },
+                work: { ...statusOverride.work, current: { id: ingested.id, kind: 'analysis', stage: 'Selecting shot tags', percent: 90 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
-            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuetext="Analyzing shot"][aria-valuenow="0"]')`),
-                'Local analysis activates the indeterminate queue bar');
-            statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...statusOverride.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
+            await until(() => js(`!!document.querySelector('[aria-label="Processing progress"][aria-valuenow="90"]')`),
+                'Analysis advances the Processing bar');
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-work-kind="proxy"] div > span'), s => s.textContent)`),
+                ['Processing', '3'], 'The queue heading shows its name and total during Analysis');
+            statusOverride = { ...commitOnlyStatus, revision: statusOverride.revision + 1, exportCurrent:{...statusOverride.current,id:'e'.repeat(64),kind:'sync',percent:73}, tasks: { ...commitOnlyStatus.tasks, syncsRemaining: 2, sync: { completed: 1, total: 3, percent: 47 } } };
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             await until(()=>js(`document.querySelector('[data-work-progress]')?.getAttribute('aria-label')==='1 processing job, 2 commits, 2 exports' && document.querySelector('[aria-label="Export progress"]')?.getAttribute('aria-valuenow')==='73'`),'Export progress coexists with proxy/Commit counts');
             assert.equal(await js(`document.querySelector('[aria-label="Commit progress"]').getAttribute('aria-valuenow')`),'42','Commit and Export report separate simultaneous percentages');

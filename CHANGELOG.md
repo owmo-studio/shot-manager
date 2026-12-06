@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.3 - 2026-12-06
+
+- The Processing header shows the total task count throughout Analysis. The Worker Mode switch highlights on hover when available and reports when it is busy applying a change.
+
 ## 1.7.0-rc.2 - 2026-12-05
 
 - Preserve newly published Analysis tags when a shot has pending edits or a reviewed Commit. Explicit tag removals still take effect.

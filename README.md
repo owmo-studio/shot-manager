@@ -95,7 +95,7 @@ Enable **Worker Mode** beside Processing on each Mac that should pick up Library
 
 ### Shot Analysis and Media Readiness
 
-Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. The Processing queue shows the active stage. A red **!** on the star retries failed Analysis. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
+Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. A red **!** on the star retries failed Analysis. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
 
 Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and samples one frame every five seconds, or the midpoint of a shorter shot. Whisper aligns spoken dialogue to the picture. YAMNet classifies sound windows. Ollama describes individual frames and ranks findings from all three sources. Up to eight normalized tags per pass are added to the current shot tags. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
 
