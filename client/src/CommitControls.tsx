@@ -129,7 +129,7 @@ export function CommitControls({
     const checkingLibrary = status.libraryScan?.state === "checking" || catalogueRefreshing;
     return (
         <>
-            <WorkActivity status={status} controlTarget={workControlTarget} disabled={!connected} checking={checkingLibrary || refreshing}
+            <WorkActivity status={status} receiveStatus={receiveStatus} controlTarget={workControlTarget} disabled={!connected} checking={checkingLibrary || refreshing}
                 onError={message => { setErrorTitle("Worker Mode"); setError(message); }} onRefresh={() => void refreshLibrary()} onQueueControl={(queue, pause) => void controlQueue(queue, pause)} busyQueues={busyQueues} />
             <div className="col-start-3 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-4 gap-y-2">
                 <span role="status" aria-label="Shot selection summary">

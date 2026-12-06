@@ -47,7 +47,7 @@ async function until(test, label) {
         // A second Mac clears a listed transcript between stat and open. Its queue
         // publication can also lag behind the directory view on the first Mac.
         const errors = [];
-        const worker = { status: () => ({}), replacementInventory: async () => new Map(), analysisCapable: () => false, setLibraryJobs() {} };
+        const worker = { status: () => ({}), replacementInventory: async () => new Map(), setLibraryProcessingCount() {}, canProcess: () => true, setLibraryJobs() {} };
         const peer = new LibraryCatalogue(scanner, async()=>library, inspect, queue, undefined, undefined,
             undefined, undefined, undefined, worker, async()=>true);
         peer.onDiagnostic = (_, message) => errors.push(message);

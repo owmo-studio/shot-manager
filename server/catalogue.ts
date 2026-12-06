@@ -98,6 +98,8 @@ export class LibraryCatalogue {
                     if (entry && kind === 'proxy') {
                         entry.proxy = true;
                         await this.analyzing.change(location, id, 'queue', randomUUID());
+                        const analysis = await readProcessing(location, id, 'analysis');
+                        if (analysis) this.analysisRecords.set(id, analysis);
                     }
                     if (entry && kind === 'analysis') {
                         entry.transcript = await this.transcriptResult(location, id);
@@ -105,6 +107,7 @@ export class LibraryCatalogue {
                         entry.metadata = (await readLibraryMetadata(location, id)).metadata;
                     }
                 }
+                this.updateProcessingCount();
                 this.changed();
             });
         }
@@ -171,8 +174,22 @@ export class LibraryCatalogue {
             }
             if (updateProxy) { entry.proxy = true; this.records.delete(id); }
             if (result) entry.transcript = result;
+            this.updateProcessingCount();
             this.changed();
         });
+    }
+
+    private updateProcessingCount() {
+        if (!this.proxies) return;
+        let count = 0;
+        for (const entry of this.state.entries) {
+            const id = entry.metadata.id;
+            const verified = this.verified.get(id);
+            if (!verified || verified.error || !entry.source || !entry.thumbnail) continue;
+            const job = entry.proxy ? this.analysisRecords.get(id) : this.records.get(id);
+            if (job && !job.error && !job.completed) count++;
+        }
+        this.proxies.setLibraryProcessingCount(count);
     }
 
     changed() { this.revision++; this.onChange?.(); }
@@ -326,9 +343,8 @@ export class LibraryCatalogue {
                 const records = new Map<string, ProcessingRecord>();
                 const analysisRecords = new Map<string, ProcessingRecord>();
                 const deferred = new Set<string>();
-                const requirements = this.proxies?.status().missingRequirements ?? [];
                 const worker = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
-                const enabled = worker && !requirements.some(name => name === 'ffmpeg' || name === 'ffprobe');
+                const enabled = worker && this.proxies!.canProcess();
                 const warnings: string[] = [];
                 let next = 0;
                 // Small fixed pool: hundreds of JSON opens must not swamp an SMB share.
@@ -443,17 +459,17 @@ export class LibraryCatalogue {
                 this.metadataIdentities = metadataIdentities; this.records = records; this.analysisRecords = analysisRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
                 if (this.proxies) {
-                    const shots = worker ? (await this.snapshot()).shots : [];
-                    const canAnalyze = worker && this.proxies.analysisCapable();
+                    this.updateProcessingCount();
+                    const shots = enabled ? (await this.snapshot()).shots : [];
                     const jobs = shots.flatMap(shot => {
                         const readyToClaim = (record?: ProcessingRecord) => record && !record.error && (!record.claim || record.claim.until <= Date.now());
                         if (verified.get(shot.id)?.error || !shot.available) return [];
                         const jobs = [];
                         const proxy = records.get(shot.id);
-                        if (enabled && readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
+                        if (readyToClaim(proxy)) jobs.push({ shot, location, store: this.processing,
                             queuedAt: proxy!.queuedAt ?? Date.parse(shot.timestamp) });
                         const analysis = analysisRecords.get(shot.id);
-                        if (canAnalyze && shot.libraryProxyReady && shot.analysisTasks?.shot === 'pending' && readyToClaim(analysis))
+                        if (shot.libraryProxyReady && shot.analysisTasks?.shot === 'pending' && readyToClaim(analysis))
                             jobs.push({ shot, location, store: this.analyzing, queuedAt: analysis!.queuedAt ?? 0 });
                         return jobs;
                     });
@@ -464,6 +480,7 @@ export class LibraryCatalogue {
                 if (!signal.aborted && this.error && this.error !== 'Library Not Configured') this.onDiagnostic?.('Library refresh', this.error);
                 // A failed scan cannot schedule new work. The current Worker
                 // checks its own Library and claim before renewal and publication.
+                this.proxies?.setLibraryProcessingCount(0);
                 this.proxies?.setLibraryJobs([]);
             }
             finally { this.refreshing = false; this.changed(); }
@@ -742,8 +759,12 @@ export class LibraryCatalogue {
             this.verified.set(metadata.id, { path: location.path });
             const store = entries.at(-1)!.proxy ? this.analyzing : this.processing;
             // Publication already succeeded. A later scan can recover an unconfirmed queue write.
-            await store.change(location, metadata.id, 'queue', randomUUID(), String(Date.parse(metadata.ingestion.completedAt)))
-                .catch(error => this.onDiagnostic?.('Processing', String(error), metadata.originalFilename));
+            try {
+                await store.change(location, metadata.id, 'queue', randomUUID(), String(Date.parse(metadata.ingestion.completedAt)));
+                const record = await readProcessing(location, metadata.id, store.kind);
+                if (record) (store.kind === 'proxy' ? this.records : this.analysisRecords).set(metadata.id, record);
+                this.updateProcessingCount();
+            } catch (error) { this.onDiagnostic?.('Processing', String(error), metadata.originalFilename); }
         });
     }
     async update(ids: string[], action: OrganizationAction) {

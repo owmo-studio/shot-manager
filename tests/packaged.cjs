@@ -11,6 +11,8 @@ if (!process.versions.electron) {
         for (const name of ['existing-profile','library','source','export']) fs.mkdirSync(join(root,name));
         // An existing installation can reuse its profile through a directory symlink.
         fs.symlinkSync('existing-profile', join(root, 'profile'));
+        if (!testSpeech) fs.writeFileSync(join(root,'profile','configuration.json'),
+            JSON.stringify({version:1,libraryPath:null,workerMode:true}));
         const audio = join(root,'speech.aiff');
         if (testSpeech) {
             execFileSync('/usr/bin/say',['-v','Samantha','-o',audio,'The blue camera records a clear picture.']);
@@ -82,6 +84,8 @@ if (!process.versions.electron) {
             await until(()=>window&&!window.webContents.isLoadingMainFrame(),'Renderer did not load');
             assert.equal(require('node:url').fileURLToPath(window.webContents.getURL()), join(archive,'out/renderer/index.html'), 'Packaged app uses its own renderer');
             await until(()=>js(`!!window.desktop && window.desktop.getBackendStatus().then(s=>s.state==='connected')`),'Bundled backend did not start');
+            if (!testSpeech) await until(() => js('window.desktop.getConfiguration().then(c => c.workerMode === false)'),
+                'A failed startup check persists Worker Mode off');
             assert.equal(app.commandLine.hasSwitch('disable-audio-input'), true);
             assert.equal(await js(`navigator.permissions.query({name:'microphone'}).then(permission => permission.state)`), 'denied');
             const appMenu = electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
@@ -166,26 +170,27 @@ if (!process.versions.electron) {
                 !!document.querySelector('[data-work-kind="proxy"] button:not([role="switch"]):disabled') &&
                 !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
                 'A waiting Export can be stopped and Worker Mode can be enabled');
-            await setWorker(true);
-            await until(() => js(`window.desktop.getDiagnostics().then(entries => entries.some(entry =>
-                entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') &&
-                entry.message.includes('python3 scripts/setup-resources.py worker --installed')))`),
-                'Consolidated Worker setup warning identifies the missing model and install command');
-            await js('window.desktop.saveConfigurationLocations({workerMode:true})');
+            const workerSwitch = '[aria-label="Worker Mode"]';
+            await js(`document.querySelector('${workerSwitch}').click()`);
+            assert.ok(await js(`(() => { const w = document.querySelector('${workerSwitch}'); return w.getAttribute('aria-checked') === 'true' &&
+                w.getAttribute('aria-busy') === 'true' && getComputedStyle(w).opacity === '1'; })()`), 'Switch is visibly on during validation');
+            await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('ggml-small.en.bin')`), 'Missing dependency explains why Worker Mode turned off');
+            assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
+            assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);
+            await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
+            await js('window.desktop.refreshCatalogue()');
             assert.deepEqual(await js(`window.desktop.getDiagnostics().then(entries =>
-                entries.filter(entry => entry.operation === 'Worker setup').map(entry => entry.count))`), [1]);
-            await until(() => fs.existsSync(target), 'Missing Whisper must still allow proxy encoding');
-            assert.ok(!fs.existsSync(join(root, 'library', id + '.transcript.json')));
-            await setWorker(false);
-            await until(() => js('window.desktop.getIngestStatus().then(s => !s.work.workerEnabled)'), 'Worker did not turn off');
-            if (!testSpeech) require('./worker-fixture.cjs').provisionWorker(root);
-            else {
+                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('worker --installed')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
+            assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
+            assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
+            const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
+            if (testSpeech) {
                 fs.symlinkSync(process.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
                 if (!process.env.SHOT_MANAGER_YAMNET_MODEL) throw new Error('Set SHOT_MANAGER_YAMNET_MODEL to the installed SavedModel');
-            }
-            fs.mkdirSync(join(userResources,'Whisper'));
-            fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
-            await setWorker(true);
+                fs.mkdirSync(join(userResources,'Whisper'));
+                fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
+                await setWorker(true);
+            } else peerProxy();
             window.close();
             assert.ok(!window.isVisible() && !window.isDestroyed(), 'Close preserves the running workspace');
             await js("window.desktop.refreshCatalogue()");
@@ -264,7 +269,8 @@ if (!process.versions.electron) {
             await until(() => js(`!document.querySelector('dialog[open]')`), 'Completed reprocess dialog did not close');
             await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Reprocess clears both jobs');
             assert.ok(!fs.existsSync(join(root,'library',id+'.insights.json')));
-            await setWorker(true);
+            if (testSpeech) await setWorker(true);
+            else peerProxy();
             await until(()=>fs.existsSync(target),'Worker rebuilds the proxy');
             if(!testSpeech) remote();
             await js('window.desktop.refreshCatalogue()');

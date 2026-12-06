@@ -116,6 +116,18 @@ async function until(read, label) {
         const before = await fs.stat(join(library, proxyReady+'.proxy.mov'));
         const mini = await peer('mini');
         await mini.request('library/refresh',{});
+        assert.equal((await mini.request('ingestion')).work.libraryProcessingCount, 3,
+            'An offline Worker sees the two pending proxies and one queued Analysis');
+        const peerAnalysis = new ProcessingStore(async () => location, 90000, 'analysis');
+        const claim = require('node:crypto').randomUUID();
+        assert.ok(await peerAnalysis.change(location, proxyReady, 'claim', claim, '', proxyReady+'.source.mp4'));
+        const peerShot = (await mini.request('library/refresh', {})).shots.find(shot => shot.id === proxyReady);
+        assert.equal(peerShot.remoteAnalysis, true);
+        assert.equal((await mini.request('ingestion')).work.libraryProcessingCount, 3, 'A peer claim counts exactly once');
+        await mini.request('work/queue', {queue:'proxy',pause:true});
+        await mini.request('library/refresh', {});
+        assert.equal((await mini.request('ingestion')).work.libraryProcessingCount, 3, 'Pausing local Processing preserves the Library count');
+        assert.ok(await peerAnalysis.change(location, proxyReady, 'release', claim));
         const editScene = async value => {
             await mini.request('library/organization',{shotIds:[waiting],action:{field:'scene',operation:'set',value}},'PATCH');
             await submit(mini,'library/review','library/commit',[waiting]);

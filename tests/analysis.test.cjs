@@ -120,9 +120,24 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             throw Error('Timed out waiting for shot state');
         }
         await worker.setWorkerEnabled(true);
-        await refresh(); capable=true; await worker.setWorkerEnabled(true);
-        assert.equal(probes,1); assert.equal(worker.analysisCapable(),false); assert.equal(warnings.length,1);
-        await worker.setWorkerEnabled(false); await worker.setWorkerEnabled(true); assert.equal(probes,2);
+        await refresh(); await refresh();
+        assert.equal(worker.status().workerEnabled,false);
+        assert.equal(worker.status().libraryProcessingCount,1);
+        capable=true;
+        assert.equal(probes,1); assert.equal(worker.canProcess(),false); assert.equal(warnings.length,1);
+        const probe = worker.inspectCapabilities;
+        let resumeProbe;
+        const gate = new Promise(resolve => { resumeProbe=resolve; });
+        worker.inspectCapabilities = async () => { await gate; return probe(); };
+        const enabling = worker.setWorkerEnabled(true);
+        assert.equal(worker.status().workerEnabled,true);
+        await refresh();
+        assert.equal(worker.status().queued,0);
+        assert.equal(worker.canProcess(),false);
+        resumeProbe();
+        await enabling;
+        assert.equal(probes,2);
+        worker.inspectCapabilities = probe;
         await until(()=>interrupted);
         const transcriptionBefore = await fs.stat(file('transcript.json'), {bigint:true});
         await worker.setWorkerEnabled(false);
@@ -196,6 +211,8 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
         const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};
+        fifo.inspectCapabilities = worker.inspectCapabilities;
+        await fifo.setWorkerEnabled(true);
         fifo.setLibraryJobs([{shot:{id:'newer'},location:await inspect(),store:fakeStore,queuedAt:200,priority:true},
             {shot:{id:'older'},location:await inspect(),store:fakeStore,queuedAt:100,priority:false}]);
         for(let i=0;i<50 && order.length<2;i++) await sleep(10);

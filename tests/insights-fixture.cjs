@@ -13,4 +13,9 @@ function completeAnalysis(library, id, transcript) {
     fs.writeFileSync(file('insights.json'), JSON.stringify(report));
     fs.writeFileSync(file('analyzing.json'), JSON.stringify({version:1,requests:{},recipe:report.recipe,inputIdentity:report.proxyIdentity,completed:true,hasInsights:true}));
 }
-module.exports = { completeAnalysis };
+function publishPeerProxy(library, id) {
+    const { execFileSync } = require('node:child_process');
+    execFileSync('ffmpeg', ['-v','error','-i',join(library,id+'.source.mp4'),'-c:v','prores_ks','-profile:v','0',
+        join(library,id+'.proxy.mov')], {env:{...process.env,PATH:process.env.PATH+':/opt/homebrew/bin:/usr/local/bin'}});
+}
+module.exports = { completeAnalysis, publishPeerProxy };

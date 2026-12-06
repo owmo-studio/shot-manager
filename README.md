@@ -9,13 +9,13 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 - To run Shot Manager: macOS, FFmpeg, and FFprobe. Proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
-For a full Analysis Worker, install the command-line dependencies in one Homebrew command. Python runs the model setup script.
+For a Worker, install the command-line dependencies in one Homebrew command. Python runs the model setup script.
 
 ```sh
 brew install ffmpeg whisper.cpp ollama libtensorflow python
 ```
 
-A Mac used only to encode proxies needs `brew install ffmpeg`. The full Worker model setup below provisions Whisper for dialogue, YAMNet for sound events, and Ollama models for text and video frames.
+The Worker model setup below provisions Whisper for dialogue, YAMNet for sound events, and Ollama models for text and video frames.
 
 Homebrew tools are shared by both builds. Run the model setup command from the repository root for each build you use. [Development](#development) · [Installed app](#install)
 
@@ -91,7 +91,7 @@ Close the main window or press **Command–Q** to hide it. Processing, Commits, 
 
 ### Worker Mode
 
-Enable **Worker Mode** beside Processing on each Mac that should pick up Library jobs. A Worker runs one eligible job at a time, in queue order. A Mac with FFmpeg alone can encode proxies. Analysis requires the full Worker installation above. Enabling Worker Mode checks the local tools and models once. After installing missing items, toggle Worker Mode off and on to check again.
+Enable **Worker Mode** beside Processing on each Mac that should pick up Library jobs. A Worker runs one eligible job at a time, in queue order. The Processing count includes queued and running Proxy and Analysis jobs across the Library, even when this Mac is offline as a Worker. The switch turns on while Shot Manager checks all required tools and models. Jobs start after the check passes. If anything is missing, the switch turns off and a warning lists what needs attention. After installing the missing items, turn Worker Mode on again.
 
 ### Shot Analysis and Media Readiness
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0-rc.4 - 2026-12-06
+
+- Processing shows the Library’s queued and running jobs even with Worker Mode off or paused.
+- Worker Mode switches on immediately while checking the full installation. A failed check turns it off, reports the missing requirements, and leaves the jobs queued.
+
 ## 1.7.0-rc.3 - 2026-12-06
 
 - The Processing header shows the total task count throughout Analysis. The Worker Mode switch highlights on hover when available and reports when it is busy applying a change.

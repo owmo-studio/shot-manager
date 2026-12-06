@@ -233,7 +233,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post('/api/work/configure', async () => {
     const saved = await configuration()
     await proxies.setWorkerEnabled(!!saved.workerMode)
-    if (saved.workerMode) {
+    if (proxies.canProcess()) {
       await ingestion.controlQueue('proxy', false)
       await refresh()
     }

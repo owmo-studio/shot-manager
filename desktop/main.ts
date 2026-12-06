@@ -165,6 +165,14 @@ async function startBackend(): Promise<void> {
     if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'diagnostic' &&
         'operation' in message && typeof message.operation === 'string' && 'message' in message && typeof message.message === 'string') {
       diagnostics.record(message.operation, message.message, 'shot' in message && typeof message.shot === 'string' ? message.shot : undefined)
+      // Startup also validates a saved Worker setting. Serialize the correction with user settings changes.
+      if (message.operation === 'Worker setup') void started.then(() => organizationWrites.run(async () => {
+        const saved = await readConfiguration(configurationPath)
+        if (!saved.workerMode) return
+        const { work } = await backendRequest<IngestStatus>('/api/ingestion')
+        if (work?.workerEnabled === false && work.missingRequirements?.length)
+          await saveConfiguration(configurationPath, { ...saved, workerMode: false })
+      })).catch(error => diagnostics.record('Saving Worker Mode', String(error)))
       return
     }
     if (typeof message === 'object' && message !== null && 'type' in message &&
@@ -605,7 +613,15 @@ if (!app.requestSingleInstanceLock()) {
         }
         if (!('library' in changes)) {
           await saveConfiguration(configurationPath, next)
-          if ('workerMode' in changes) await backendRequest('/api/work/configure', { method: 'POST' })
+          if ('workerMode' in changes) {
+            const { work } = await backendRequest<IngestStatus>('/api/work/configure', { method: 'POST' })
+            if (next.workerMode && work?.workerEnabled === false) {
+              next.workerMode = false
+              await saveConfiguration(configurationPath, next)
+              return { configuration: next, warning: 'Worker Mode turned off. Check the Worker installation and try again.\n\n' +
+                (work.missingRequirements ?? []).join('\n') }
+            }
+          }
           return { configuration: next }
         }
         const selected = []

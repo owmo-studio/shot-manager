@@ -12,25 +12,28 @@ function RefreshIcon({ spinning = false }: { spinning?: boolean }) {
     </svg>;
 }
 
-export function WorkActivity({ status, disabled, checking, onRefresh, onQueueControl, busyQueues, controlTarget, onError }: {
-    status: IngestStatus; disabled: boolean; checking: boolean; onRefresh: () => void;
+export function WorkActivity({ status, receiveStatus, disabled, checking, onRefresh, onQueueControl, busyQueues, controlTarget, onError }: {
+    status: IngestStatus; receiveStatus: (status: IngestStatus) => void; disabled: boolean; checking: boolean; onRefresh: () => void;
     onQueueControl: (queue: WorkQueue, pause: boolean) => void;
     onError: (message: string) => void;
     busyQueues: ReadonlySet<WorkQueue>;
     controlTarget: HTMLDivElement | null;
 }) {
-    const worker = status.work?.workerEnabled;
-    const [saving, setSaving] = useState(false);
+    const [requested, setRequested] = useState<boolean>();
+    const worker = requested ?? status.work?.workerEnabled;
+    const saving = requested !== undefined;
     async function toggleWorker() {
         if (worker === undefined || saving) return;
-        setSaving(true);
+        setRequested(!worker);
         try {
-            await window.desktop.saveConfigurationLocations({ workerMode: !worker });
+            const result = await window.desktop.saveConfigurationLocations({ workerMode: !worker });
+            receiveStatus(await window.desktop.getIngestStatus());
+            if (result.warning) onError(result.warning);
         } catch (error) {
             onError(errorMessage(error, 'Could not change Worker Mode.'));
-        } finally { setSaving(false); }
+        } finally { setRequested(undefined); }
     }
-    const proxies = status.tasks?.proxiesRemaining ?? 0;
+    const proxies = status.work?.libraryProcessingCount ?? status.tasks?.proxiesRemaining ?? 0;
     const commits = (status.tasks?.transfersRemaining ?? 0) + (status.metadataPending ?? 0);
     const exports = status.tasks?.syncsRemaining ?? 0;
     const queues = [
@@ -55,7 +58,7 @@ export function WorkActivity({ status, disabled, checking, onRefresh, onQueueCon
                     {queue === 'proxy' && <button type="button" role="switch" aria-label="Worker Mode" aria-checked={worker === true} aria-busy={saving}
                         title={worker ? 'Turn Worker Mode off' : 'Turn Worker Mode on'} disabled={disabled || worker === undefined || saving}
                         onClick={() => void toggleWorker()}
-                        className="group grid h-8 w-9 shrink-0 place-items-center rounded-md enabled:hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-40">
+                        className="group grid h-8 w-9 shrink-0 place-items-center rounded-md enabled:hover:bg-white/8 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:aria-[busy=false]:opacity-40">
                         <span aria-hidden="true" className="flex h-5 w-9 items-center rounded-full bg-zinc-600 p-0.5 transition-colors group-enabled:group-hover:ring-1 group-enabled:group-hover:ring-zinc-300 group-aria-checked:bg-blue-500">
                             <span className="size-4 rounded-full bg-white shadow-sm motion-safe:transition-transform group-aria-checked:translate-x-4" />
                         </span>

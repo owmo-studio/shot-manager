@@ -385,15 +385,16 @@ if (!process.versions.electron) {
             const publishedId = fs.readdirSync(join(root, 'library')).find(name => name.endsWith('.metadata.json')).split('.')[0];
             assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
             await click('Worker Mode');
-            await js('window.desktop.refreshCatalogue()');
-            await until(() => fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), 'Worker processes a Library original');
-            const complete = require('../insights-fixture.cjs').completeAnalysis;
+            await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('Worker Mode turned off')`), 'Incomplete Worker shows a setup warning');
+            assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
+            await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
+            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[data-work-kind="proxy"] button:not([role="switch"])').disabled`),'Rejected Worker leaves queue control disabled');
+            const {completeAnalysis, publishPeerProxy} = require('../insights-fixture.cjs');
+            publishPeerProxy(join(root,'library'),publishedId);
             const empty = {version:1, fingerprint:publishedId, recipe:'small.en-dtw-v1', stream:'0:a:0',
                 model:'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', durationMs:500, outcome:'empty'};
-            complete(join(root,'library'),publishedId,empty);
-
-            await click('Worker Mode');
-            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[aria-label="Refresh Processing"]').disabled`),'Worker off disables Processing refresh');
+            completeAnalysis(join(root,'library'),publishedId,empty);
+            await js('window.desktop.refreshCatalogue()');
             const beforeLibraryEdit = Object.fromEntries(['source.mp4', 'thumb.jpg', 'proxy.mov'].map(role => [role, fs.readFileSync(join(root, 'library', `${publishedId}.${role}`))]));
             await js(`document.querySelector('[aria-label^="Filter shots by device:"]').click()`);
             await click('Library');
@@ -427,7 +428,7 @@ if (!process.versions.electron) {
             fs.writeFileSync(metadataPath, JSON.stringify(tagged));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`!!document.getElementById('shot-${publishedId}')`), 'A newly published singular tag matches the active plural search');
-            complete(join(root,'library'),publishedId);
+            completeAnalysis(join(root,'library'),publishedId);
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`!!document.querySelector('[data-analysis-readiness="complete"][aria-label="Insights ready"]')`), 'Confirmed insights show the star');
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, completed:true}));
@@ -436,7 +437,7 @@ if (!process.versions.electron) {
             await fillAttribute('Search shots', '');
             fs.writeFileSync(metadataPath, originalMetadata);
             fs.unlinkSync(analysisPath);
-            complete(join(root,'library'),publishedId,JSON.parse(emptyRecord));
+            completeAnalysis(join(root,'library'),publishedId,JSON.parse(emptyRecord));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('complete')), 'Completed no-speech Analysis satisfies readiness');
             assert.equal(await js(`!!${cardAnalysisBar}`), false, 'Completing analysis removes the shot bar');
@@ -605,7 +606,7 @@ if (!process.versions.electron) {
             // The peer publishes while this Mac's Export lane is paused.
             fs.copyFileSync(join(root,'library',publishedId+'.proxy.mov'), join(root,'library',syncSecondId+'.proxy.mov'));
             const emptyResult = JSON.parse(fs.readFileSync(join(root,'library',publishedId+'.transcript.json')));
-            complete(join(root,'library'),syncSecondId,{...emptyResult,fingerprint:syncSecondId});
+            completeAnalysis(join(root,'library'),syncSecondId,{...emptyResult,fingerprint:syncSecondId});
             await until(()=>js(`(() => {
                 const card = document.getElementById('shot-${syncSecondId}');
                 return card.dataset.shotStatus === 'queued' && card.querySelector('[data-media-readiness="filled"]')

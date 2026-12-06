@@ -100,13 +100,14 @@ export class ProxyQueue {
     onProgressChanged?: () => void;
     onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
     readonly analyzer = new TranscriptAnalyzer();
-    private canAnalyze = false;
     private whisper?: {cli: string; model: string};
-    analysisCapable() { return this.canAnalyze; }
+    canProcess() { return this.workerEnabled; }
     lastCompletedTask?: string;
     private jobs: ProcessingJob[] = [];
     private paused = false;
-    private workerEnabled = true;
+    private workerEnabled = false;
+    private libraryProcessingCount = 0;
+    private checking?: Promise<void>;
 
     private enableGeneration = 0;
     private checkedEnabled?: boolean;
@@ -124,33 +125,49 @@ export class ProxyQueue {
         if (whisper.status === 'rejected') missing.push('Whisper model checksum');
         return {requirements, missing};
     }
-    async setWorkerEnabled(enabled: boolean) {
-        if (this.checkedEnabled === enabled) return;
+    setWorkerEnabled(enabled: boolean): Promise<void> {
+        if (this.checkedEnabled === enabled) return this.checking ?? Promise.resolve();
         this.checkedEnabled = enabled;
         const generation = ++this.enableGeneration;
         this.workerEnabled = false;
-        this.canAnalyze = false;
-        if (enabled) {
-            const {requirements, missing} = await this.inspectCapabilities();
-            if (generation !== this.enableGeneration) return;
-            this.missingRequirements = missing;
-            this.canAnalyze = !missing.length;
-            this.whisper = requirements.cli ? {cli: requirements.cli, model: requirements.model} : undefined;
-            this.workerEnabled = true;
-            if (missing.length) {
-                const proxy = missing.includes('ffmpeg') || missing.includes('ffprobe');
-                this.onRequirementsWarning?.((proxy ? 'Proxy and Analysis unavailable. ' : 'Analysis unavailable. ') +
-                    missing.join(', ') + '. Run `brew install ffmpeg whisper.cpp ollama libtensorflow python` and ' +
-                    '`python3 scripts/setup-resources.py worker --installed`, then toggle Worker Mode off and on.');
-            }
-            this.schedule();
-        } else {
-            this.missingRequirements = [];
-            this.jobs = [];
+        this.missingRequirements = [];
+        this.jobs = [];
+        this.onChange?.();
+        const run = this.applyWorkerMode(enabled, generation);
+        this.checking = run;
+        return run;
+    }
+    private async applyWorkerMode(enabled: boolean, generation: number) {
+        if (!enabled) {
             this.current?.controller.abort(pauseInterruption);
             await this.current?.run;
             if (generation === this.enableGeneration) this.analyzer.stop();
+            return;
         }
+        try {
+            const {requirements, missing} = await this.inspectCapabilities();
+            if (generation !== this.enableGeneration) return;
+            this.missingRequirements = missing;
+            if (!missing.length && requirements.cli) {
+                this.whisper = {cli: requirements.cli, model: requirements.model};
+                this.workerEnabled = true;
+            }
+        } catch (error) {
+            if (generation !== this.enableGeneration) return;
+            this.missingRequirements = [error instanceof Error ? error.message : String(error)];
+        }
+        if (!this.workerEnabled) {
+            this.checkedEnabled = false;
+            this.analyzer.stop();
+            this.onRequirementsWarning?.('Worker Mode turned off. ' + this.missingRequirements.join(', ') +
+                '. Run `brew install ffmpeg whisper.cpp ollama libtensorflow python` and ' +
+                '`python3 scripts/setup-resources.py worker --installed`, then turn Worker Mode on again.');
+        }
+        this.onChange?.();
+    }
+    setLibraryProcessingCount(count: number) {
+        if (count === this.libraryProcessingCount) return;
+        this.libraryProcessingCount = count;
         this.onChange?.();
     }
     private closed = false;
@@ -162,7 +179,7 @@ export class ProxyQueue {
     status(): NonNullable<IngestStatus['work']> {
         const current = this.current;
         const queued = this.jobs.length;
-        return { missingRequirements: this.missingRequirements, workerEnabled: this.checkedEnabled ?? this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+        return { libraryProcessingCount: this.libraryProcessingCount, missingRequirements: this.missingRequirements, workerEnabled: this.checkedEnabled ?? this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
             current: current?.claimed ? { id: current.id, percent: current.percent, kind: current.kind, stage: current.stage } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
@@ -203,7 +220,6 @@ export class ProxyQueue {
         const progress = (percent: number, stage?: string) => { if (percent !== current.percent || stage !== current.stage) { current.percent = percent; current.stage = stage; notify(); } };
         current.run = (async () => {
             try {
-                if (kind === 'analysis' && !this.canAnalyze) return;
                 current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
                     () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper);
