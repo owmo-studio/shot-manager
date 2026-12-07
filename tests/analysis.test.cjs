@@ -47,7 +47,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
     try {
         const entry = join(root, 'entry.ts');
         await fs.writeFile(entry, ['server/catalogue','server/scanner','server/library','server/ingestion','server/proxies',
-            'server/transcriptAnalysis','server/soundAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
+            'server/transcriptAnalysis','server/tagJudge','server/soundAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
             'export * from ' + JSON.stringify(resolve(file + '.ts'))).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, output: { format: 'cjs' } } } });
@@ -65,12 +65,40 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             if (original === undefined) delete process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
             else process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = original;
         }
-        const { analysisTags, emptyTranscript, emptyVideoMetadata, inspectLibrary, readExportOwner,
+        const { judgeTags, validTagSelection, emptyTranscript, emptyVideoMetadata, inspectLibrary, readExportOwner,
             LibraryCatalogue, ShotScanner, ProxyQueue, IngestQueue, analysisReadiness } = mod.exports;
-        assert.deepEqual(analysisTags(JSON.stringify({ entries: ['audio troubleshooting', 'usb-c', 'audio/mic', 'café_録音'] })),
-            ['audio','troubleshooting','usb','c','mic','café','録音']);
-        for (const bad of [{entries:['a,b']},{entries:Array(9).fill('abc')},{entries:['four word long phrase']},{entries:[],extra:1}])
-            assert.throws(() => analysisTags(JSON.stringify(bad)));
+        const sources = ['dialogue','sounds','visual'];
+        const entries = [['usb-c','audio troubleshooting','audio/mic','café_録音','camera'], ['wind','cough'], ['camera','stand','guitar','lamp','blue']];
+        const evidence = sources.flatMap((source,i) => entries[i].map((text,index) => ({source,index,text:'Observation: '+text})));
+        let pass = 0;
+        const judged = await judgeTags(evidence, async (prompt,schema,input) => {
+            const rows = JSON.parse(input);
+            if (schema.properties.nominations) {
+                const i = pass++;
+                assert.deepEqual(rows.map(r=>r.text),evidence.filter(e=>e.source===sources[i]).map(e=>e.text));
+                return JSON.stringify({nominations:entries[i].map((entry,ref)=>({ref,entry,importance:1,description:'Model interpretation'}))});
+            }
+            assert.equal(rows.find(r=>r.term==='camera').evidence.length,2);
+            assert.ok(rows.every(r=>r.evidence.every(e=>e.text.startsWith('Observation:'))));
+            const grades=Object.fromEntries(rows.map(r=>[r.term,r.term==='cough' ? 0 : 5]));
+            return JSON.stringify({grades,preferred:['usb-c','stand']});
+        });
+        assert.equal(pass,3);
+        assert.equal(judged.tagJudge.selectedEntries.length,10);
+        assert.deepEqual(judged.tags,['usb','c','stand','audio','troubleshooting','mic','blue','café','録音','camera','guitar','lamp','wind']);
+        assert.ok(validTagSelection(judged));
+        assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='cough').score,0);
+        assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='camera').findingIndexes.length,2);
+        for (const corrupt of [
+            s=>s.tags.pop(), s=>s.tagJudge.candidates[0].findingIndexes=[99],
+            s=>s.tagJudge.selectedEntries[0]='cough', s=>s.tagJudge.selectedEntries.push('eleventh'),
+        ]) {const broken=structuredClone(judged);corrupt(broken);assert.equal(validTagSelection(broken),false);}
+        assert.deepEqual((await judgeTags([],()=>assert.fail('Empty evidence requires no inference'))).tags,[]);
+        for (const bad of ['a,b','four word long phrase']) {
+            await assert.rejects(judgeTags(evidence,async()=>JSON.stringify({nominations:[{ref:0,entry:bad,description:'Invalid',importance:5}]})));
+        }
+        await assert.rejects(judgeTags(evidence,async (_,schema)=>schema.properties.grades ? '{"grades":{},"preferred":[]}' :
+            '{"nominations":[{"ref":0,"entry":"arm","importance":3,"description":"An arm"}]}'), /Invalid common tag grades/);
         assert.equal(analysisReadiness({ transcript: 'processing', other: 'error' }), 'error');
         const library = join(root, 'Library');
         await fs.mkdir(library);

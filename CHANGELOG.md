@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.12 - 2026-12-06
+
+- Dialogue, sound and visual observations nominate search terms separately. The existing local Ollama text model judges them against their cited evidence and selects up to ten entries before splitting. Insights include grades and evidence references for selected and rejected terms.
+
 ## 1.7.0-rc.11 - 2026-12-06
 
 - Restored the 6-pixel thumbnail progress bar along the bottom edge, below the Group and Camera labels. The upper-right icons identify whether Proxy or Insights is running.

@@ -7,7 +7,8 @@ import { inspectProxySource } from './proxyMedia';
 import { analyzeSound } from './soundAnalysis';
 import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript,
     type TranscriptResult } from './transcript';
-import { TranscriptAnalyzer, visionModel, type Evidence, type Finding } from './transcriptAnalysis';
+import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
+import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
@@ -19,7 +20,7 @@ export interface Insights {
     timebase: 'milliseconds-from-first-picture'; status: 'partial' | 'complete' | 'complete-with-warnings';
     dialogue?: Stage<{ outcome: 'speech' | 'no-spoken-dialogue' | 'no-audio-stream'; cues: { startMs: number; endMs: number; text: string }[] }>;
     sounds?: Stage<{ outcome: 'findings' | 'no-findings' | 'no-audio-stream'; windows: SoundWindow[] }>;
-    visual?: Stage<{ frames: Frame[] }>; synthesis?: Stage<{ findings: Finding[]; tags: string[] }>;
+    visual?: Stage<{ frames: Frame[] }>; synthesis?: Stage<Synthesis>;
     warnings: string[];
 }
 
@@ -54,9 +55,11 @@ export function isComplete(insights: Insights, id: string, identity: string) {
         frame && time(frame.timeMs) && frame.timeMs < insights.durationMs && text(frame.description))) return false;
 
     const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: frames.length};
-    return Array.isArray(synthesis?.tags) && synthesis.tags.length <= 8 && synthesis.tags.every(text) &&
+    return Array.isArray(synthesis?.tags) && synthesis.tags.every(text) &&
         Array.isArray(synthesis.findings) && synthesis.findings.every(finding =>
-            finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source]);
+            finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source] &&
+            (finding.endIndex === undefined || (Number.isSafeInteger(finding.endIndex) && finding.endIndex >= finding.index &&
+                finding.endIndex < evidenceCounts[finding.source]))) && validTagSelection(synthesis);
 }
 
 async function extractFrames(input: string, scratch: string, duration: number, start: number, signal: AbortSignal) {
@@ -107,7 +110,7 @@ export async function analyzeShot(options: {
         delete report.visual;
         delete report.synthesis;
     }
-    if (report.synthesis?.model !== textRecipe || !options.transcript) delete report.synthesis;
+    if (report.synthesis?.model !== textRecipe || !report.synthesis.result?.tagJudge || !options.transcript) delete report.synthesis;
     report.status = 'partial';
     const checkpoint = () => publish('insights', report);
     const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -175,7 +178,15 @@ export async function analyzeShot(options: {
         progress(90, 'Selecting shot tags');
         const model = textRecipe;
         try {
-            const evidence: Evidence[] = report.dialogue!.result!.cues.map((cue, index) => ({source: 'dialogue', index, text: cue.text}));
+            const evidence: Evidence[] = [];
+            const cues = report.dialogue!.result!.cues;
+            for (const [index, cue] of cues.entries()) {
+                const passage = evidence.at(-1);
+                if (passage && cue.startMs - cues[index - 1].endMs < 2200 && cue.endMs - cues[passage.index].startMs <= 12000) {
+                    passage.text += ' ' + cue.text;
+                    passage.endIndex = index;
+                } else evidence.push({source: 'dialogue', index, text: cue.text});
+            }
             const strongest = new Map<string, {score: number; index: number}>();
             for (const [index, window] of report.sounds!.result!.windows.entries()) for (const {label, score} of window.labels) {
                 if (score >= .35 && !['Speech','Silence'].includes(label) && score > (strongest.get(label)?.score ?? 0))

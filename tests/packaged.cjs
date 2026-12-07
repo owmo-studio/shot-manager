@@ -243,6 +243,11 @@ if (!process.versions.electron) {
                 assert.ok(windows.every(w => w.startMs < 6000), 'The right-only safety chime contributes no sound evidence');
                 assert.equal(insights.audio.sampleRateHz, Number(execFileSync('ffprobe', ['-v','error','-select_streams','a:0',
                     '-show_entries','stream=sample_rate','-of','csv=p=0',target], {env:{...process.env,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin'}})));
+                const judge = insights.synthesis.result.tagJudge;
+                assert.equal(judge.version,1);
+                assert.ok(judge.candidates.length && judge.candidates.every(c => c.findingIndexes.length &&
+                    c.findingIndexes.every(i => insights.synthesis.result.findings[i].suggestions.includes(c.entry))));
+                assert.ok(judge.selectedEntries.length <= 10);
                 assert.ok(insights.synthesis.result.tags.every(tag => insights.attributes.tags.includes(tag)));
                 for (const path of Object.values(insights.paths)) assert.ok(fs.existsSync(join(root,'export',path)));
                 const srt = fs.readFileSync(join(root,'export','Transcripts',id+'.srt'),'utf8');
