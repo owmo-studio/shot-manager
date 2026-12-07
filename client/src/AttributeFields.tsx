@@ -6,6 +6,7 @@ import { emptyVocabulary, normalizeOption, normalizeScene, normalizeTag, SCENE_M
 import type { OrganizationAction, TagField, TagVocabulary } from '../../shared/organization';
 import { ClearOrganizationButton } from './ClearOrganizationButton';
 import { RevertOrganizationButton } from './RevertOrganizationButton';
+import { AttributeLabel } from './AttributeLabel';
 import { ClipGroupingFields } from './ClipGroupingFields';
 import { libraryAttributeChanged } from './libraryDiff';
 
@@ -107,7 +108,10 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
         className={`min-w-20 flex-1 bg-transparent px-1 py-1 text-xs text-zinc-200 outline-none placeholder:text-zinc-600 disabled:opacity-40 ${selectedTag ? 'caret-transparent' : ''}`} />;
 
     return <div data-attribute-field={field} data-library-diff={changed ? 'true' : undefined} className={`relative${diffClass(changed)}`} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setFocused(false); setSelectedTag(null); } }}>
-        <span className="attribute-label block text-xs text-zinc-400">{labels[field]}</span>
+        <AttributeLabel className="block text-xs text-zinc-400" onClear={() => {
+            setQuery(''); setSelectedTag(null); setFocused(false); setHighlight(0); setOptionChosen(false); setError(null);
+            submit({field, operation: 'clear', value: ''});
+        }}>{labels[field]}</AttributeLabel>
         {single ? <div className="tag-control mt-1.5 flex min-h-10 items-center rounded-lg border border-white/10 bg-black/10 focus-within:border-blue-400/50">
             <button type="button" id={`${id}-trigger`} disabled={disabled} aria-label={`${labels[field]} selection`}
                 aria-haspopup="listbox" aria-expanded={showSuggestions} aria-controls={`${id}-options`}
@@ -239,7 +243,9 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
         <fieldset disabled={disabled} className={`flex min-w-0 flex-col gap-2.5 ${disabled ? 'opacity-50' : ''}`}>
             {(['identity', 'project'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots} vocabulary={vocabulary[field]} disabled={disabled} submit={action => void submit(action)} />)}
             <div data-attribute-field="scene" data-library-diff={libraryAttributeChanged(shots, 'scene') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'scene'))}`}>
-                <span className="attribute-label flex items-center justify-between gap-1">Scene <span className="text-[10px] text-zinc-600">{scene.length}/{SCENE_MAX_LENGTH}</span></span>
+                <AttributeLabel className="flex items-center justify-between gap-1" onClear={() => {
+                    setScene(''); setSceneError(null); void submit({field:'scene', operation:'set', value:''});
+                }}>Scene <span className="text-[10px] text-zinc-600">{scene.length}/{SCENE_MAX_LENGTH}</span></AttributeLabel>
                 <input aria-label="Scene" type="text" autoComplete="off" maxLength={SCENE_MAX_LENGTH} value={scene}
                     aria-describedby={sceneHintId} aria-invalid={!!sceneError}
                     title="A short sentence. Letters, numbers, spaces, apostrophes, commas, periods, and hyphens."
@@ -260,7 +266,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
             </div>
             <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
                 flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
-            <div data-attribute-field="notes" data-library-diff={libraryAttributeChanged(shots, 'notes') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'notes'))}`}><span className="attribute-label">Notes</span>
+            <div data-attribute-field="notes" data-library-diff={libraryAttributeChanged(shots, 'notes') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'notes'))}`}><AttributeLabel onClear={() => { setNotes(''); void submit({field:'notes', operation:'set', value:''}); }}>Notes</AttributeLabel>
                 <textarea aria-label="Notes" rows={3} maxLength={10000} value={notes}
                     onBlur={() => { void api.flushOrganizationText().catch(() => undefined); }}
                     placeholder={mixedNotes ? 'Mixed notes — typing replaces selected values' : shots.length ? 'Optional notes' : ''}

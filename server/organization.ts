@@ -201,7 +201,7 @@ export class OrganizationStore {
         return this.serialize(async () => {
             let action = validateOrganizationAction(change);
             const next = await this.nextState();
-            if (action.field === 'identity' || action.field === 'project') {
+            if ((action.field === 'identity' || action.field === 'project') && action.operation !== 'clear') {
                 const existing = next.vocabulary[action.field].find(value => value.toLocaleLowerCase() === action.value.toLocaleLowerCase());
                 if (existing) action = { ...action, value: existing };
             }
@@ -212,6 +212,10 @@ export class OrganizationStore {
                 const record = next.drafts[key];
                 if (!record) throw new Error('Draft unavailable. Refresh the source to retry.');
                 if (action.field === 'all') { record.data = emptyAttributes(); delete record.previousProjects; }
+                else if (action.operation === 'clear') {
+                    if (action.field === 'tags') record.data.tags = [];
+                    else record.data[action.field] = null;
+                }
                 else if (action.field === 'notes' || action.field === 'scene') record.data[action.field] = action.value;
                 else if (action.field === 'group' || action.field === 'camera') record.data[action.field] = action.value;
                 else if (action.field === 'rating') record.data.rating = action.value === '' ? null : action.value as 'preferred' | 'usable' | 'low';

@@ -89,6 +89,21 @@ const { tmpdir } = require('node:os');
         assert.deepEqual((await restarted.vocabulary()).tags, [], 'The durable store never builds a global Tags list');
         assert.deepEqual(restored.tags, ['music/rock', 'studio']);
         assert.equal(restored.notes, 'Keep this take');
+        // Field Clear is one edit for the whole selection, including mixed values.
+        await edit([b], 'tags', 'add', 'only-on-b');
+        result = await edit([a,b], 'tags', 'clear', '');
+        for (const shot of [a,b]) assert.deepEqual(result.drafts[organizationKey(shot)].tags, []);
+        assert.equal(result.drafts[organizationKey(a)].notes, 'Keep this take');
+        await edit([b], 'identity', 'add', 'Different');
+        await edit([a,b], 'project', 'add', 'Keep project');
+        result = await edit([a,b], 'identity', 'clear', '');
+        for (const shot of [a,b]) {
+            assert.equal(result.drafts[organizationKey(shot)].identity, null);
+            assert.equal(result.drafts[organizationKey(shot)].project, 'Keep project');
+        }
+        result = await edit([a,b], 'project', 'clear', '');
+        assert.ok(result.vocabulary.project.includes('Keep project'));
+        assert.equal(result.drafts[organizationKey(b)].project,null);
         await edit([a], 'all', 'clear', '');
         assert.equal((await store.scanned(a,signal)).scene,'','Clear removes Scene as well as the other attributes');
         await edit([a],'tags','add','music/rock'); await edit([a],'tags','add','studio');

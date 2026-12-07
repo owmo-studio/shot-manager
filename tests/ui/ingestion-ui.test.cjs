@@ -327,6 +327,30 @@ if (!process.versions.electron) {
             await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization.rating==='low')`),'Low Quality saves through Electron IPC and backend');
             const importGrouping=await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization)`);
             assert.equal(importGrouping.group,'TH01-T02');assert.equal(importGrouping.camera,'A');
+            const openFieldMenu = async field => {
+                await js(`document.querySelector('[data-attribute-field="${field}"] .attribute-label').dispatchEvent(
+                    new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:200}))`);
+                await until(()=>js(`document.querySelector('[role="menu"]:popover-open')?.textContent==='Clear'`),'Single Clear menu item for '+field);
+            };
+            const clearField = async field => {
+                await openFieldMenu(field);
+                await js(`document.querySelector('[role="menu"]:popover-open [role="menuitem"]').click()`);
+            };
+            await openFieldMenu('group');
+            await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+            assert.equal(await js(`document.querySelector('[aria-label="Group"]').value`),'TH01-T02','Escape dismisses without clearing or deselecting');
+            await clearField('camera');
+            const shotIds=cardIds.map(value=>value.slice(5));
+            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.camera==='')`),'Single-field clear saved');
+            for(const [index,id] of shotIds.entries()) {
+                await js(`window.desktop.updateOrganization(['${id}'],{field:'tags',operation:'add',value:'unique-${index}'})`);
+            }
+            await selectCard(1,true);
+            await until(()=>js(`!!document.querySelector('[data-tag="unique-0"][data-shared="false"]')`),'Multi-selection shows mixed tags');
+            await clearField('tags');
+            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.every(s=>s.organization.tags.length===0))`),'All mixed tags removed in one action');
+            assert.equal(await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.group)`),'TH01-T02','Clearing Tags preserves Group');
+            await selectCard(0);
             await js(`window.desktop.updateOrganization([${JSON.stringify(cardIds[0].replace('shot-',''))}],{field:'all',operation:'clear',value:''})`);
             await until(()=>js(`document.querySelector('[aria-label="Group"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Quality"]').value===''`),'Clear resets grouping controls');
             assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button, #clip-inspector header input')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Eject selected shot','Import icon button order');
@@ -504,6 +528,10 @@ if (!process.versions.electron) {
             await fillAttribute('Group','Studio/Intro-T02');await fillAttribute('Camera','B');await fillAttribute('Quality','low');await js('window.desktop.flushOrganizationText()');
             await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.rating==='low')`),'Low Quality saves in Library');
             await until(()=>js(`document.querySelector('[data-shot-status="changes-pending"]') && document.querySelector('[aria-label="Notes"]').value==='Library draft'`),'Library edits show yellow');
+            await clearField('group');
+            await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.group==='')`),'Library field clear saved to draft');
+            assert.equal(await js(`document.querySelector('[aria-label="Notes"]').value`),'Library draft');
+            assert.equal(await js(`document.querySelector('[aria-label="Quality"]').value`),'low');
             await click('Revert');await js(`document.querySelector('[aria-label="Confirm revert shot attributes"]').click()`);
             await until(()=>js(`!document.querySelector('dialog[open]') && !document.querySelector('[data-shot-status="changes-pending"]') && document.querySelector('[aria-label="Notes"]').value===''`),'Library Revert restores committed metadata');
             await until(()=>js(`document.querySelector('[aria-label="Group"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Quality"]').value===''`),'Library Revert restores blank grouping fields');

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.13 - 2026-12-06
+
+- Right-click an editable shot attribute label and choose Clear to empty that field for the selected shots. Library edits can be reviewed and committed as usual.
+
 ## 1.7.0-rc.12 - 2026-12-06
 
 - Dialogue, sound and visual observations nominate search terms separately. The existing local Ollama text model judges them against their cited evidence and selects up to ten entries before splitting. Insights include grades and evidence references for selected and rejected terms.

@@ -28,7 +28,7 @@ export type OrganizationAction =
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
     | { field: 'group' | 'camera' | 'rating'; operation: 'set'; value: string }
-    | { field: 'all'; operation: 'clear'; value: '' };
+    | { field: 'all' | TagField; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], group: '', camera: '', rating: null });
 export const emptyOrganization = emptyAttributes;
 export const emptyVocabulary = (): TagVocabulary => ({ identity: [], project: [], tags: [] });
@@ -100,7 +100,7 @@ export function validateOrganizationAction(action: OrganizationAction): Organiza
     if ((action.field === 'group' || action.field === 'camera') && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeGroupingText(action.value) };
     if (action.field === 'rating' && action.operation === 'set' && ['', 'preferred', 'usable', 'low'].includes(action.value)) return action;
     if (action.field === 'scene' && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeScene(action.value) };
-    if (action.field === 'all' && action.operation === 'clear' && action.value === '') return action;
+    if (action.operation === 'clear' && action.value === '' && (action.field === 'all' || TAG_FIELDS.includes(action.field))) return action;
     if (action.field === 'notes' && action.operation === 'set' && typeof action.value === 'string' && action.value.length <= 10000) return action;
     if (TAG_FIELDS.includes(action.field as TagField) && ['add', 'remove'].includes(action.operation) && typeof action.value === 'string') {
         return { field: action.field as TagField, operation: action.operation as 'add' | 'remove', value: action.field === 'tags' ? normalizeTag(action.value) : normalizeOption(action.value) };
