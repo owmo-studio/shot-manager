@@ -1,4 +1,4 @@
-import type { IngestStatus, WorkQueue } from '../../shared/ingestion';
+import type { IngestStatus, WorkerSetupInstructions, WorkQueue } from '../../shared/ingestion';
 import { useState } from 'react';
 import { errorMessage } from '../../shared/errors';
 import { createPortal } from 'react-dom';
@@ -21,7 +21,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     controlTarget: HTMLDivElement | null;
 }) {
     const [requested, setRequested] = useState<boolean>();
-    const [setupCommands, setSetupCommands] = useState<string[]>();
+    const [setup, setSetup] = useState<WorkerSetupInstructions>();
     const worker = requested ?? status.work?.workerEnabled;
     const saving = requested !== undefined;
     async function toggleWorker() {
@@ -29,7 +29,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
         setRequested(!worker);
         try {
             const result = await window.desktop.saveConfigurationLocations({ workerMode: !worker });
-            if (result.workerSetupCommands) setSetupCommands(result.workerSetupCommands);
+            if (result.workerSetup) setSetup(result.workerSetup);
             receiveStatus(await window.desktop.getIngestStatus());
             if (result.warning) onError(result.warning);
         } catch (error) {
@@ -101,7 +101,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
                 </div>;
             })}
         </div>
-        {setupCommands && createPortal(<WorkerSetupDialog commands={setupCommands} onClose={() => setSetupCommands(undefined)} />, document.body)}
+        {setup && createPortal(<WorkerSetupDialog {...setup} onClose={() => setSetup(undefined)} />, document.body)}
         {controlTarget && createPortal(<button type="button" aria-label="Refresh Library" title="Refresh Library"
             aria-busy={checking} disabled={disabled || !status.libraryPath || checking}
             onClick={onRefresh} className={`${controlStyle} enabled:hover:bg-white/8 enabled:hover:text-zinc-100`}>

@@ -79,7 +79,7 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         await fs.rename(source, source + '-ejected');
         for (const id of ids) await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(loaded.exports.emptyTranscript(id, 400)));
         enabled = true;
-        proxies.inspectCapabilities = async () => ({requirements:{cli:'unused',model:'unused'},missing:[]});
+        proxies.inspectCapabilities = async () => ({python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'},missing:[]});
         await proxies.setWorkerEnabled(true);
         proxies.analyzer.describeFrame = async () => 'Test frame';
         proxies.analyzer.summarize = async () => ({tags:[], findings:[]});

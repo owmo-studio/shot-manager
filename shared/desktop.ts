@@ -121,7 +121,7 @@ export interface DesktopAPI {
   revertOrganization: (shotIds: string[]) => Promise<{ collection: ShotCollection; vocabulary: TagVocabulary }>
   getConfiguration: () => Promise<AppConfiguration>
   chooseLibrary: () => Promise<LocationChoice | null>
-  saveConfigurationLocations: (changes: LocationChanges) => Promise<{ configuration: AppConfiguration; warning?: string; workerSetupCommands?: string[]; workspaceReset?: boolean }>
+  saveConfigurationLocations: (changes: LocationChanges) => Promise<{ configuration: AppConfiguration; warning?: string; workerSetup?: import('./ingestion').WorkerSetupInstructions; workspaceReset?: boolean }>
   getCacheSummary: () => Promise<CacheSummary>
   clearCache: () => Promise<CacheSummary>
   getBackendStatus: () => Promise<BackendStatus>

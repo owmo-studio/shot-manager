@@ -10,7 +10,7 @@ import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
 import { verifyModel, workerRequirements } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
-import { analyzeSound } from './soundAnalysis';
+import { analyzeSound, checkWorkerPython } from './soundAnalysis';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
 import type { WorkerTask } from '../shared/library';
 import { inspectProxySource, verifyProxy } from './proxyMedia';
@@ -100,6 +100,8 @@ export class ProxyQueue {
     onProgressChanged?: () => void;
     onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
     readonly analyzer = new TranscriptAnalyzer();
+    private python?: string;
+    private pythonCheckFailed = false;
     private whisper?: {cli: string; model: string};
     canProcess() { return this.workerEnabled; }
     lastCompletedTask?: string;
@@ -116,14 +118,18 @@ export class ProxyQueue {
         const generation = this.enableGeneration;
         const requirements = await workerRequirements();
         const missing = [...requirements.missing];
-        if (generation !== this.enableGeneration) return {requirements, missing};
+        if (generation !== this.enableGeneration) return {requirements, missing, python: undefined, pythonCheckFailed: false};
+        let python: string | undefined;
+        try { python = await checkWorkerPython(AbortSignal.timeout(16000)); }
+        catch (error) { missing.push('Worker Python: ' + (error instanceof Error ? error.message : String(error))); }
+        if (generation !== this.enableGeneration) return {requirements, missing, python, pythonCheckFailed: !python};
         const [ollama, sound, whisper] = await Promise.allSettled([this.analyzer.available(),
-            analyzeSound(undefined, AbortSignal.timeout(95000)),
+            python ? analyzeSound(undefined, AbortSignal.timeout(95000), python) : Promise.resolve(),
             missing.includes('ggml-small.en.bin') ? Promise.resolve() : verifyModel(requirements.model, AbortSignal.timeout(60000))]);
         if (ollama.status === 'rejected' || !ollama.value) missing.push(this.analyzer.lastWarning ?? 'Ollama text and vision models');
         if (sound.status === 'rejected') missing.push('YAMNet / TensorFlow: ' + String(sound.reason).slice(0, 400));
         if (whisper.status === 'rejected') missing.push('Whisper model checksum');
-        return {requirements, missing};
+        return {requirements, missing, python, pythonCheckFailed: !python};
     }
     setWorkerEnabled(enabled: boolean): Promise<void> {
         if (this.checkedEnabled === enabled) return this.checking ?? Promise.resolve();
@@ -131,6 +137,8 @@ export class ProxyQueue {
         const generation = ++this.enableGeneration;
         this.workerEnabled = false;
         this.missingRequirements = [];
+        this.pythonCheckFailed = false;
+        this.python = undefined;
         this.jobs = [];
         this.onChange?.();
         const run = this.applyWorkerMode(enabled, generation);
@@ -145,10 +153,12 @@ export class ProxyQueue {
             return;
         }
         try {
-            const {requirements, missing} = await this.inspectCapabilities();
+            const {requirements, missing, python, pythonCheckFailed} = await this.inspectCapabilities();
             if (generation !== this.enableGeneration) return;
             this.missingRequirements = missing;
-            if (!missing.length && requirements.cli) {
+            this.pythonCheckFailed = pythonCheckFailed;
+            if (!missing.length && requirements.cli && python) {
+                this.python = python;
                 this.whisper = {cli: requirements.cli, model: requirements.model};
                 this.workerEnabled = true;
             }
@@ -159,7 +169,7 @@ export class ProxyQueue {
         if (!this.workerEnabled) {
             this.checkedEnabled = false;
             this.analyzer.stop();
-            this.onRequirementsWarning?.(workerSetupWarning(this.missingRequirements, process.env.SHOT_MANAGER_WORKER_SETUP_COMMAND));
+            this.onRequirementsWarning?.(workerSetupWarning(this.missingRequirements, process.env.SHOT_MANAGER_WORKER_SETUP_ARGS, this.pythonCheckFailed));
         }
         this.onChange?.();
     }
@@ -177,7 +187,7 @@ export class ProxyQueue {
     status(): NonNullable<IngestStatus['work']> {
         const current = this.current;
         const queued = this.jobs.length;
-        return { libraryProcessingCount: this.libraryProcessingCount, missingRequirements: this.missingRequirements, workerEnabled: this.checkedEnabled ?? this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
+        return { libraryProcessingCount: this.libraryProcessingCount, missingRequirements: this.missingRequirements, pythonCheckFailed: this.pythonCheckFailed, workerEnabled: this.checkedEnabled ?? this.workerEnabled, paused: this.paused, encoding: !!current?.claimed, busy: !!current || queued > 0 || this.scanner.thumbnailsBusy(),
             current: current?.claimed ? { id: current.id, percent: current.percent, kind: current.kind, stage: current.stage } : undefined, queued, scratchPath: null, error: this.error };
     }
     async validateScratch(expected: Scratch) {
@@ -220,7 +230,7 @@ export class ProxyQueue {
             try {
                 current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
-                    () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper);
+                    () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper, this.python);
                 if (completed) progress(100, current.stage);
                 await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;

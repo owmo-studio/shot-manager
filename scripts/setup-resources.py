@@ -1,6 +1,26 @@
 """Install Shot Manager Worker models and optional camera resources."""
+import sys
+
+
+def check_python():
+    try:
+        if sys.version_info < (3, 9):
+            raise RuntimeError('Python 3.9 or newer is required')
+        import ctypes
+        import hashlib
+        ctypes.sizeof(ctypes.c_void_p)
+        hashlib.sha256(b'').digest()
+    except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as error:
+        raise SystemExit(f'Worker Python check failed for {sys.executable}: {error}. '
+                         'Select a working python3 or install one with brew install python.')
+
+
+if sys.argv[1:] == ['--check-python']:
+    check_python()
+    print(sys.executable)
+    sys.exit(0)
+
 import argparse
-import hashlib
 import io
 import json
 import re
@@ -15,6 +35,7 @@ import urllib.request
 import zipfile
 
 def sha256(path):
+    import hashlib
     digest = hashlib.sha256()
     with path.open('rb') as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b''):
@@ -151,6 +172,7 @@ def install_yamnet(folder):
 
 
 def install_sony_lut(folder):
+    import hashlib
     target = folder / 'sony-s709.cube'
     if target.exists():
         print(f'Already installed: {target}')
@@ -188,6 +210,17 @@ resources = (Path.home() / 'Library/Application Support/shot-manager/Resources' 
 if args.destination:
     resources = args.destination.expanduser()
 folders = {**worker_models, 'sony-lut': 'LUT' if args.installed else 'luts'}
+if args.resource == 'worker':
+    check_python()
+    resources.mkdir(parents=True, exist_ok=True)
+    # Preserve virtual environment paths, including their interpreter symlinks.
+    record = NamedTemporaryFile(mode='w', dir=resources, delete=False)
+    try:
+        with record:
+            json.dump({'executable': sys.executable}, record)
+        os.replace(record.name, resources / 'worker-python.json')
+    finally:
+        Path(record.name).unlink(missing_ok=True)
 selected = worker_models if args.resource == 'worker' else [args.resource]
 for resource in selected:
     folder = resources if args.destination and args.resource != 'worker' else resources / folders[resource]

@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent, UtilityProcess } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { SessionDiagnostics } from './diagnostics'
 import type { IngestStatus } from '../shared/ingestion'
-import { isWorkQueue, workerSetupCommands, workerSetupPython } from '../shared/ingestion'
+import { isWorkQueue, workerSetupInstructions } from '../shared/ingestion'
 import { dirname, isAbsolute, join } from 'node:path'
 import { mkdir, realpath } from 'node:fs/promises'
 import type { LibraryLocation } from '../server/library'
@@ -36,7 +36,7 @@ const setupScript = app.isPackaged
 const standardProfile = join(app.getPath('home'), 'Library', 'Application Support', 'shot-manager')
 const setupDestination = app.isPackaged && profilePath === standardProfile ? '--installed'
   : '--destination ' + shellQuote(dirname(lutDirectory))
-const workerSetupCommand = workerSetupPython + ' ' + shellQuote(setupScript) + ' worker ' + setupDestination
+const workerSetupArgs = shellQuote(setupScript) + ' worker ' + setupDestination
 app.setName('Shot Manager')
 app.setPath('userData', profilePath)
 
@@ -161,7 +161,7 @@ async function startBackend(): Promise<void> {
       SHOT_MANAGER_THUMBNAIL_CACHE: storage.thumbnails, SHOT_MANAGER_FINGERPRINT_DIRECTORY: storage.fingerprints,
       SHOT_MANAGER_ORGANIZATION_FILE: storage.metadata, SHOT_MANAGER_CACHE_ROOT: storage.root,
       SHOT_MANAGER_CACHE_PARENT: cache.parent, SHOT_MANAGER_CACHE_MOUNT: cache.mount,
-      SHOT_MANAGER_WORKER_SETUP_COMMAND: workerSetupCommand,
+      SHOT_MANAGER_SETUP_SCRIPT: setupScript, SHOT_MANAGER_WORKER_SETUP_ARGS: workerSetupArgs,
       SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory,
       SHOT_MANAGER_OLLAMA_MODELS: join(dirname(lutDirectory), 'Ollama'),
       SHOT_MANAGER_WHISPER_MODEL: process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(dirname(lutDirectory), 'Whisper', 'ggml-small.en.bin') }
@@ -628,7 +628,7 @@ if (!app.requestSingleInstanceLock()) {
             if (next.workerMode && work?.workerEnabled === false) {
               next.workerMode = false
               await saveConfiguration(configurationPath, next)
-              return { configuration: next, workerSetupCommands: workerSetupCommands(workerSetupCommand) }
+              return { configuration: next, workerSetup: workerSetupInstructions(workerSetupArgs, work.pythonCheckFailed) }
             }
           }
           return { configuration: next }

@@ -9,10 +9,10 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 - To run Shot Manager: macOS, FFmpeg, and FFprobe. Proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
-For a Worker, install the command-line dependencies in one Homebrew command. Python runs the model setup script.
+For a Worker, install the command-line dependencies in one Homebrew command. Worker setup uses the Python 3.9+ selected by your Terminal, including pyenv and virtual environments.
 
 ```sh
-brew install ffmpeg whisper.cpp ollama libtensorflow python
+brew install ffmpeg whisper.cpp ollama libtensorflow
 ```
 
 The Worker model setup below provisions Whisper for dialogue, YAMNet for sound events, and Ollama models for text and video frames.
@@ -26,13 +26,13 @@ After cloning the repository, run `npm ci` from its root. Install the Homebrew t
 Install all Worker models into the checkout’s `resources/` directory with one command.
 
 ```sh
-"$(brew --prefix python)/bin/python3" scripts/setup-resources.py worker
+python3 scripts/setup-resources.py worker
 ```
 
 **For optional camera previews**, install the Sony LUT into `resources/luts/`:
 
 ```sh
-"$(brew --prefix python)/bin/python3" scripts/setup-resources.py sony-lut
+python3 scripts/setup-resources.py sony-lut
 ```
 
 For Apple Log previews, place the Apple LUT in `resources/luts/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
@@ -50,15 +50,15 @@ Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools
 Install all Worker models into the installed app’s Resources folder with one command.
 
 ```sh
-"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed
+python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed
 ```
 
-The script verifies existing models and downloads missing ones. After an interrupted download, rerun the same command. [Resource locations and individual model setup](resources/README.md)
+Worker setup checks SHA-256 and ctypes and saves the interpreter path in the local Resources folder. Worker Mode checks that interpreter when enabled and uses it for sound analysis. If you move or replace it, rerun setup with your preferred python3. The script verifies existing models and downloads missing ones. After an interrupted download, rerun the same command. [Resource locations and individual model setup](resources/README.md)
 
 **For optional camera previews**, install the Sony LUT into `LUT/`:
 
 ```sh
-"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed
+python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed
 ```
 
 For Apple Log previews, choose **Advanced → Open Resources Folder** in Shot Manager and place the Apple LUT in `LUT/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)

@@ -195,7 +195,7 @@ if (!process.versions.electron) {
             await until(() => js(`!!document.querySelector('${setupDialog}[open]')`), 'Missing requirements show the Worker setup dialog');
             const commands = await js(`Array.from(document.querySelectorAll('${setupDialog} pre code'), node => node.textContent)`);
             assert.equal(commands.length, 2);
-            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama libtensorflow python');
+            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama libtensorflow');
             assert.ok(!await js(`document.querySelector('${setupDialog}').textContent.includes('ggml-small.en.bin')`));
             // Capture writes inside the isolated renderer so the test preserves the user's clipboard.
             await js(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async text=>{window.copiedCommand=text}}})`);
@@ -211,15 +211,22 @@ if (!process.versions.electron) {
             const setupCommand = commands[1];
             assert.ok(setupCommand.includes(join(resources, 'setup-resources.py')));
             assert.ok(setupCommand.includes('worker --destination') && setupCommand.includes(userResources));
-            const shimBin = join(root, 'shell-shims'), brewPrefix = join(root, 'Homebrew Python');
-            fs.mkdirSync(shimBin);
-            fs.mkdirSync(join(brewPrefix, 'bin'), {recursive:true});
-            fs.symlinkSync('/usr/bin/python3', join(brewPrefix, 'bin/python3'));
-            fs.writeFileSync(join(shimBin, 'python3'), '#!/bin/sh\nexit 91\n', {mode:0o755});
-            fs.writeFileSync(join(shimBin, 'brew'), '#!/bin/sh\n[ "$1" = --prefix ] && [ "$2" = python ] && echo "$TEST_BREW_PREFIX"\n', {mode:0o755});
-            const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8',
-                env:{...process.env, PATH:shimBin + ':' + process.env.PATH, TEST_BREW_PREFIX:brewPrefix}});
+            assert.ok(setupCommand.startsWith('python3 '));
+            const shellBin = join(root, 'user-selected-python');
+            execFileSync('/usr/bin/python3', ['-m','venv','--without-pip', shellBin]);
+            const setupEnvironment = {...process.env, PATH:join(shellBin,'bin') + ':' + process.env.PATH};
+            const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8', env:setupEnvironment});
             assert.match(setupHelp, /full Worker model set/);
+            // A bad fixture stops setup before downloads, after it records the selected Python.
+            fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
+            const stagedWhisper = join(userResources,'Whisper','ggml-small.en.bin');
+            fs.writeFileSync(stagedWhisper,'invalid fixture');
+            const setupRun = spawnSync('/bin/zsh', ['-c', setupCommand], {cwd:root, encoding:'utf8', env:setupEnvironment});
+            assert.match(setupRun.stderr, /Unexpected file/);
+            fs.unlinkSync(stagedWhisper);
+            const settings = join(userResources,'worker-python.json');
+            const selectedPython = JSON.parse(fs.readFileSync(settings)).executable;
+            assert.equal(selectedPython, join(shellBin,'bin/python3'));
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
             assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);
             await js(`Array.from(document.querySelectorAll('${setupDialog} button')).find(button=>button.textContent==='Dismiss').click()`);
@@ -230,11 +237,21 @@ if (!process.versions.electron) {
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
             await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:disabled') &&
                 !document.querySelector('[aria-label="Stop Processing"]')`), 'A queued shot keeps the Processing control idle after Worker Mode turns off');
+            // Finder's working python3 must not silently replace a removed user-selected interpreter.
+            fs.renameSync(selectedPython, selectedPython+'.moved');
+            await js(`document.querySelector('${workerSwitch}').click()`);
+            await until(() => js(`!!document.querySelector('${setupDialog}[open]')`), 'Removed interpreter shows setup instructions');
+            const alternatives = await js(`Array.from(document.querySelectorAll('${setupDialog} code'), node => node.textContent)`);
+            assert.deepEqual(alternatives.slice(0,2), commands);
+            assert.deepEqual(alternatives.slice(2), ['brew install python', setupCommand.replace(/^python3/, '"$(brew --prefix python)/bin/python3"')]);
+            assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
+            fs.renameSync(selectedPython+'.moved', selectedPython);
+            await js(`Array.from(document.querySelectorAll('${setupDialog} button')).find(button=>button.textContent==='Dismiss').click()`);
             const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
             if (testSpeech) {
                 fs.symlinkSync(process.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
                 if (!process.env.SHOT_MANAGER_YAMNET_MODEL) throw new Error('Set SHOT_MANAGER_YAMNET_MODEL to the installed SavedModel');
-                fs.mkdirSync(join(userResources,'Whisper'));
+                fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
                 fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
                 await setWorker(true);
             } else peerProxy();

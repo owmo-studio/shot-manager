@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.18 - 2026-12-07
+
+- Worker setup uses your selected `python3` and records its path for sound analysis. A failed Python check offers Homebrew Python as an optional fallback.
+
 ## 1.7.0-rc.17 - 2026-12-07
 
 - Worker setup uses Homebrew’s Python even when a shell selects a different interpreter through pyenv.

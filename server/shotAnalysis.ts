@@ -91,7 +91,7 @@ async function extractFrames(input: string, scratch: string, duration: number, s
 
 export async function analyzeShot(options: {
     input: string; id: string; identity: string; scratch: string; previous?: Insights; transcript?: TranscriptResult;
-    analyzer: TranscriptAnalyzer; whisper: {cli: string; model: string}; signal: AbortSignal;
+    analyzer: TranscriptAnalyzer; python: string; whisper: {cli: string; model: string}; signal: AbortSignal;
     publish: (role: 'transcript' | 'insights', value: TranscriptResult | Insights) => Promise<void>;
     progress: (value: number, stage: string) => void;
 }) {
@@ -152,7 +152,7 @@ export async function analyzeShot(options: {
         const model = 'google/yamnet/1';
         try {
             if (audioError) throw audioError;
-            const windows = source.hasAudio ? await analyzeSound(wav, signal) : [];
+            const windows = source.hasAudio ? await analyzeSound(wav, signal, options.python) : [];
             report.sounds = { status: 'complete', model, result: {outcome: !source.hasAudio ? 'no-audio-stream' : windows.length ? 'findings' : 'no-findings', windows} };
         } catch (error) { report.sounds = failure(model, error); }
         await checkpoint();

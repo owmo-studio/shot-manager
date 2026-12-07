@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import type { WorkerSetupInstructions } from '../../shared/ingestion';
 import { secondaryButton } from './buttonStyles';
 import { ModalDialog } from './ModalDialog';
 
-export function WorkerSetupDialog({ commands, onClose }: { commands: string[]; onClose: () => void }) {
+export function WorkerSetupDialog({ commands, pythonFallback, onClose }: WorkerSetupInstructions & { onClose: () => void }) {
     const [copied, setCopied] = useState<number>();
     const [copyFailed, setCopyFailed] = useState(false);
 
@@ -21,7 +22,9 @@ export function WorkerSetupDialog({ commands, onClose }: { commands: string[]; o
         onCancel={onClose} width="w-[min(560px,90vw)]">
         <p className="mt-3 text-sm leading-6 text-zinc-300">Required tools or models are missing. Run these commands in Terminal, then turn Worker Mode on again.</p>
         <div className="mt-4 space-y-2">
-            {commands.map((command, index) => <div key={command} className="flex items-start gap-2 rounded-lg border border-white/10 bg-zinc-950/60 p-3">
+            {[...commands, ...(pythonFallback ?? [])].map((command, index) => <Fragment key={command}>
+                {index === commands.length && <p className="pt-2 text-sm text-zinc-300">Python check failed. If you need a working Python, use this Homebrew alternative.</p>}
+                <div className="flex items-start gap-2 rounded-lg border border-white/10 bg-zinc-950/60 p-3">
                 <pre className="min-w-0 flex-1 select-text whitespace-pre-wrap break-all text-xs leading-5"><code>{command}</code></pre>
                 <button type="button" aria-label={`Copy command ${index + 1}`} title={copied === index ? 'Copied' : 'Copy command'}
                     onClick={() => void copy(command, index)}
@@ -31,7 +34,7 @@ export function WorkerSetupDialog({ commands, onClose }: { commands: string[]; o
                             <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></>}
                     </svg>
                 </button>
-            </div>)}
+            </div></Fragment>)}
         </div>
         <span role="status" className={copyFailed ? 'mt-2 block text-sm text-amber-300' : 'sr-only'}>
             {copyFailed ? 'Could not copy. Select the command and copy it manually.' : copied !== undefined && `Command ${copied + 1} copied.`}

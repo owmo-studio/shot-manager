@@ -22,15 +22,23 @@ export interface IngestReview {
     clips: { id: string; filename: string; bytes: number; mode: 'new' | 'replace' | 'synced'; proxyReady: boolean; files: { from: string; to: string }[] }[];
 }
 
-export const workerSetupPython = '"$(brew --prefix python)/bin/python3"';
-
-export function workerSetupCommands(setupCommand = workerSetupPython + ' scripts/setup-resources.py worker') {
-    return ['brew install ffmpeg whisper.cpp ollama libtensorflow python', setupCommand];
+export interface WorkerSetupInstructions {
+    commands: string[];
+    pythonFallback?: string[];
 }
 
-export function workerSetupWarning(missing: string[], setupCommand?: string) {
-    return ['Worker Mode turned off.', ...missing, '', 'Run these commands in Terminal:',
-        ...workerSetupCommands(setupCommand), '', 'Then turn Worker Mode on again.'].join('\n');
+export function workerSetupInstructions(setupArgs = 'scripts/setup-resources.py worker', pythonCheckFailed = false): WorkerSetupInstructions {
+    return {
+        commands: ['brew install ffmpeg whisper.cpp ollama libtensorflow', 'python3 ' + setupArgs],
+        pythonFallback: pythonCheckFailed ? ['brew install python', '"$(brew --prefix python)/bin/python3" ' + setupArgs] : undefined,
+    };
+}
+
+export function workerSetupWarning(missing: string[], setupArgs?: string, pythonCheckFailed?: boolean) {
+    const {commands, pythonFallback} = workerSetupInstructions(setupArgs, pythonCheckFailed);
+    return ['Worker Mode turned off.', ...missing, '', 'Run these commands in Terminal:', ...commands,
+        ...(pythonFallback ? ['', 'Optional Homebrew Python fallback:', ...pythonFallback] : []),
+        '', 'Then turn Worker Mode on again.'].join('\n');
 }
 
 export interface IngestStatus {
@@ -51,7 +59,7 @@ export interface IngestStatus {
     // Internal refresh signal for metadata-only Library saves. These saves do not
     // get a fourth progress bar.
     metadataRevision?: number;
-    work?: { libraryProcessingCount?: number; missingRequirements?: string[]; workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
+    work?: { libraryProcessingCount?: number; missingRequirements?: string[]; pythonCheckFailed?: boolean; workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
         current?: { id: string; percent: number; stage?: string; kind?: import('./library').WorkerTask } };
     // Independent active transfer lanes; current is the Commit worker.
     current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync' };

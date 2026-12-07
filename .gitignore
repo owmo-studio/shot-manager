@@ -29,6 +29,7 @@ node_modules/
 !.env.*.example
 /local-data/
 /tmp/
+/resources/worker-python.json
 /resources/Whisper/
 /resources/YAMNet/
 /resources/Ollama/

@@ -59,7 +59,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const original = process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
         try {
             process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = join(root, 'missing-tensorflow.dylib');
-            await assert.rejects(mod.exports.analyzeSound(undefined, new AbortController().signal),
+            await assert.rejects(mod.exports.analyzeSound(undefined, new AbortController().signal, '/usr/bin/python3'),
                 error => error.message.includes('missing-tensorflow.dylib') && !error.message.includes('import ctypes'));
         } finally {
             if (original === undefined) delete process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
@@ -126,7 +126,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         queue = new IngestQueue(scanner,async()=>library,inspect,undefined,worker);
         catalogue = new LibraryCatalogue(scanner,async()=>library,inspect,queue,undefined,undefined,undefined,undefined,undefined,worker,async()=>true);
         let calls=0, frames=0, probes=0, capable=false, fail=true;
-        worker.inspectCapabilities = async () => { probes++; return {requirements:{cli:'unused',model:'unused'},missing:capable ? [] : ['YAMNet']}; };
+        worker.inspectCapabilities = async () => { probes++; return {python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'},missing:capable ? [] : ['YAMNet']}; };
         const warnings=[];
         worker.onRequirementsWarning = message => warnings.push(message);
         let interrupted, framePath;
