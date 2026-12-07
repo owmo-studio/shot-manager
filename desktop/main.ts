@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent, UtilityProcess } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { SessionDiagnostics } from './diagnostics'
 import type { IngestStatus } from '../shared/ingestion'
-import { isWorkQueue, workerSetupWarning } from '../shared/ingestion'
+import { isWorkQueue, workerSetupCommands } from '../shared/ingestion'
 import { dirname, isAbsolute, join } from 'node:path'
 import { mkdir, realpath } from 'node:fs/promises'
 import type { LibraryLocation } from '../server/library'
@@ -628,7 +628,7 @@ if (!app.requestSingleInstanceLock()) {
             if (next.workerMode && work?.workerEnabled === false) {
               next.workerMode = false
               await saveConfiguration(configurationPath, next)
-              return { configuration: next, warning: workerSetupWarning(work.missingRequirements ?? [], workerSetupCommand) }
+              return { configuration: next, workerSetupCommands: workerSetupCommands(workerSetupCommand) }
             }
           }
           return { configuration: next }

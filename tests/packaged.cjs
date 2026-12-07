@@ -191,20 +191,34 @@ if (!process.versions.electron) {
             await js(`document.querySelector('${workerSwitch}').click()`);
             assert.ok(await js(`(() => { const w = document.querySelector('${workerSwitch}'); return w.getAttribute('aria-checked') === 'true' &&
                 w.getAttribute('aria-busy') === 'true' && getComputedStyle(w).opacity === '1'; })()`), 'Switch is visibly on during validation');
-            await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('ggml-small.en.bin')`), 'Missing dependency explains why Worker Mode turned off');
-            const setupWarning = await js(`document.querySelector('dialog[role="alertdialog"]').textContent`);
-            assert.match(setupWarning, /brew install ffmpeg whisper\.cpp ollama libtensorflow python/);
-            const setupCommand = setupWarning.split('\n').find(line => line.startsWith('python3 '));
+            const setupDialog = 'dialog[aria-labelledby="worker-setup-title"]';
+            await until(() => js(`!!document.querySelector('${setupDialog}[open]')`), 'Missing requirements show the Worker setup dialog');
+            const commands = await js(`Array.from(document.querySelectorAll('${setupDialog} pre code'), node => node.textContent)`);
+            assert.equal(commands.length, 2);
+            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama libtensorflow python');
+            assert.ok(!await js(`document.querySelector('${setupDialog}').textContent.includes('ggml-small.en.bin')`));
+            // Capture writes inside the isolated renderer so the test preserves the user's clipboard.
+            await js(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async text=>{window.copiedCommand=text}}})`);
+            for (const [index, command] of commands.entries()) {
+                await js(`document.querySelector('[aria-label="Copy command ${index + 1}"]').click()`);
+                await until(() => js(`document.querySelector('${setupDialog} [role=status]').textContent.includes('Command ${index + 1} copied.')`), 'Copy confirmation');
+                assert.equal(await js('window.copiedCommand'), command);
+            }
+            await js(`navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable')};
+                document.querySelector('[aria-label="Copy command 1"]').click()`);
+            await until(() => js(`document.querySelector('${setupDialog} [role=status]').textContent.includes('Could not copy')`), 'Clipboard failure keeps the commands available');
+            await js('delete navigator.clipboard');
+            const setupCommand = commands[1];
             assert.ok(setupCommand.includes(join(resources, 'setup-resources.py')));
             assert.ok(setupCommand.includes('worker --destination') && setupCommand.includes(userResources));
             const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8'});
             assert.match(setupHelp, /full Worker model set/);
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
             assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);
-            await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
+            await js(`Array.from(document.querySelectorAll('${setupDialog} button')).find(button=>button.textContent==='Dismiss').click()`);
             await js('window.desktop.refreshCatalogue()');
             assert.deepEqual(await js(`window.desktop.getDiagnostics().then(entries =>
-                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
+                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
             assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
             await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:disabled') &&

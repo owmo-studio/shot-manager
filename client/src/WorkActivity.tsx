@@ -2,6 +2,7 @@ import type { IngestStatus, WorkQueue } from '../../shared/ingestion';
 import { useState } from 'react';
 import { errorMessage } from '../../shared/errors';
 import { createPortal } from 'react-dom';
+import { WorkerSetupDialog } from './WorkerSetupDialog';
 
 const controlStyle = 'relative grid size-8 shrink-0 place-items-center rounded-md text-zinc-400 transition focus-visible:outline-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40';
 
@@ -20,6 +21,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     controlTarget: HTMLDivElement | null;
 }) {
     const [requested, setRequested] = useState<boolean>();
+    const [setupCommands, setSetupCommands] = useState<string[]>();
     const worker = requested ?? status.work?.workerEnabled;
     const saving = requested !== undefined;
     async function toggleWorker() {
@@ -27,6 +29,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
         setRequested(!worker);
         try {
             const result = await window.desktop.saveConfigurationLocations({ workerMode: !worker });
+            if (result.workerSetupCommands) setSetupCommands(result.workerSetupCommands);
             receiveStatus(await window.desktop.getIngestStatus());
             if (result.warning) onError(result.warning);
         } catch (error) {
@@ -98,6 +101,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
                 </div>;
             })}
         </div>
+        {setupCommands && createPortal(<WorkerSetupDialog commands={setupCommands} onClose={() => setSetupCommands(undefined)} />, document.body)}
         {controlTarget && createPortal(<button type="button" aria-label="Refresh Library" title="Refresh Library"
             aria-busy={checking} disabled={disabled || !status.libraryPath || checking}
             onClick={onRefresh} className={`${controlStyle} enabled:hover:bg-white/8 enabled:hover:text-zinc-100`}>

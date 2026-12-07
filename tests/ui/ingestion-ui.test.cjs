@@ -409,9 +409,9 @@ if (!process.versions.electron) {
             const publishedId = fs.readdirSync(join(root, 'library')).find(name => name.endsWith('.metadata.json')).split('.')[0];
             assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
             await click('Worker Mode');
-            await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('Worker Mode turned off')`), 'Incomplete Worker shows a setup warning');
+            await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('Required tools or models are missing')`), 'Incomplete Worker shows a setup warning');
             assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
-            await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
+            await click('Dismiss');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[data-work-kind="proxy"] button:not([role="switch"])').disabled`),'Rejected Worker leaves queue control disabled');
             const {completeAnalysis, publishPeerProxy} = require('../insights-fixture.cjs');
             publishPeerProxy(join(root,'library'),publishedId);

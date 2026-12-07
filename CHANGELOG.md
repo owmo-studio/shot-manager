@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.16 - 2026-12-07
+
+- The Worker setup popup gives each Terminal command its own copy button. Diagnostics includes the detailed list of missing tools and models.
+
 ## 1.7.0-rc.15 - 2026-12-07
 
 - The installed app includes the Worker model setup script. The Worker warning gives a Terminal command for the running app and its resource folder.

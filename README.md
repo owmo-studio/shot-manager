@@ -91,7 +91,7 @@ Close the main window or press **Command–Q** to hide it. Processing, Commits, 
 
 ### Worker Mode
 
-Enable **Worker Mode** beside Processing on each Mac that should pick up Library jobs. A Worker runs one eligible job at a time, in queue order. The Processing count includes queued and running Proxy and Analysis jobs across the Library, even when this Mac is offline as a Worker. The switch turns on while Shot Manager checks all required tools and models. Jobs start after the check passes. If anything is missing, the switch turns off and a warning lists what needs attention. After installing the missing items, turn Worker Mode on again.
+Enable **Worker Mode** beside Processing on each Mac that should pick up Library jobs. A Worker runs one eligible job at a time, in queue order. The Processing count includes queued and running Proxy and Analysis jobs across the Library, even when this Mac is offline as a Worker. The switch turns on while Shot Manager checks all required tools and models. Jobs start after the check passes. If anything is missing, the switch turns off and a warning shows two commands you can copy into Terminal. Diagnostics lists the missing items. After installing the missing items, turn Worker Mode on again.
 
 ### Shot Analysis and Media Readiness
 

@@ -22,10 +22,13 @@ export interface IngestReview {
     clips: { id: string; filename: string; bytes: number; mode: 'new' | 'replace' | 'synced'; proxyReady: boolean; files: { from: string; to: string }[] }[];
 }
 
-export function workerSetupWarning(missing: string[], setupCommand = 'python3 scripts/setup-resources.py worker') {
+export function workerSetupCommands(setupCommand = 'python3 scripts/setup-resources.py worker') {
+    return ['brew install ffmpeg whisper.cpp ollama libtensorflow python', setupCommand];
+}
+
+export function workerSetupWarning(missing: string[], setupCommand?: string) {
     return ['Worker Mode turned off.', ...missing, '', 'Run these commands in Terminal:',
-        'brew install ffmpeg whisper.cpp ollama libtensorflow python',
-        setupCommand, '', 'Then turn Worker Mode on again.'].join('\n');
+        ...workerSetupCommands(setupCommand), '', 'Then turn Worker Mode on again.'].join('\n');
 }
 
 export interface IngestStatus {
