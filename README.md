@@ -26,13 +26,13 @@ After cloning the repository, run `npm ci` from its root. Install the Homebrew t
 Install all Worker models into the checkout’s `resources/` directory with one command.
 
 ```sh
-python3 scripts/setup-resources.py worker
+"$(brew --prefix python)/bin/python3" scripts/setup-resources.py worker
 ```
 
 **For optional camera previews**, install the Sony LUT into `resources/luts/`:
 
 ```sh
-python3 scripts/setup-resources.py sony-lut
+"$(brew --prefix python)/bin/python3" scripts/setup-resources.py sony-lut
 ```
 
 For Apple Log previews, place the Apple LUT in `resources/luts/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)
@@ -50,7 +50,7 @@ Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools
 Install all Worker models into the installed app’s Resources folder with one command.
 
 ```sh
-python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed
+"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed
 ```
 
 The script verifies existing models and downloads missing ones. After an interrupted download, rerun the same command. [Resource locations and individual model setup](resources/README.md)
@@ -58,7 +58,7 @@ The script verifies existing models and downloads missing ones. After an interru
 **For optional camera previews**, install the Sony LUT into `LUT/`:
 
 ```sh
-python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed
+"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed
 ```
 
 For Apple Log previews, choose **Advanced → Open Resources Folder** in Shot Manager and place the Apple LUT in `LUT/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)

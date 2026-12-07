@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.17 - 2026-12-07
+
+- Worker setup uses Homebrew’s Python even when a shell selects a different interpreter through pyenv.
+
 ## 1.7.0-rc.16 - 2026-12-07
 
 - The Worker setup popup gives each Terminal command its own copy button. Diagnostics includes the detailed list of missing tools and models.

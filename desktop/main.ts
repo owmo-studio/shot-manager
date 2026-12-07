@@ -3,7 +3,7 @@ import type { IpcMainInvokeEvent, UtilityProcess } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { SessionDiagnostics } from './diagnostics'
 import type { IngestStatus } from '../shared/ingestion'
-import { isWorkQueue, workerSetupCommands } from '../shared/ingestion'
+import { isWorkQueue, workerSetupCommands, workerSetupPython } from '../shared/ingestion'
 import { dirname, isAbsolute, join } from 'node:path'
 import { mkdir, realpath } from 'node:fs/promises'
 import type { LibraryLocation } from '../server/library'
@@ -36,7 +36,7 @@ const setupScript = app.isPackaged
 const standardProfile = join(app.getPath('home'), 'Library', 'Application Support', 'shot-manager')
 const setupDestination = app.isPackaged && profilePath === standardProfile ? '--installed'
   : '--destination ' + shellQuote(dirname(lutDirectory))
-const workerSetupCommand = 'python3 ' + shellQuote(setupScript) + ' worker ' + setupDestination
+const workerSetupCommand = workerSetupPython + ' ' + shellQuote(setupScript) + ' worker ' + setupDestination
 app.setName('Shot Manager')
 app.setPath('userData', profilePath)
 

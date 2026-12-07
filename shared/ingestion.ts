@@ -22,7 +22,9 @@ export interface IngestReview {
     clips: { id: string; filename: string; bytes: number; mode: 'new' | 'replace' | 'synced'; proxyReady: boolean; files: { from: string; to: string }[] }[];
 }
 
-export function workerSetupCommands(setupCommand = 'python3 scripts/setup-resources.py worker') {
+export const workerSetupPython = '"$(brew --prefix python)/bin/python3"';
+
+export function workerSetupCommands(setupCommand = workerSetupPython + ' scripts/setup-resources.py worker') {
     return ['brew install ffmpeg whisper.cpp ollama libtensorflow python', setupCommand];
 }
 

@@ -211,7 +211,14 @@ if (!process.versions.electron) {
             const setupCommand = commands[1];
             assert.ok(setupCommand.includes(join(resources, 'setup-resources.py')));
             assert.ok(setupCommand.includes('worker --destination') && setupCommand.includes(userResources));
-            const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8'});
+            const shimBin = join(root, 'shell-shims'), brewPrefix = join(root, 'Homebrew Python');
+            fs.mkdirSync(shimBin);
+            fs.mkdirSync(join(brewPrefix, 'bin'), {recursive:true});
+            fs.symlinkSync('/usr/bin/python3', join(brewPrefix, 'bin/python3'));
+            fs.writeFileSync(join(shimBin, 'python3'), '#!/bin/sh\nexit 91\n', {mode:0o755});
+            fs.writeFileSync(join(shimBin, 'brew'), '#!/bin/sh\n[ "$1" = --prefix ] && [ "$2" = python ] && echo "$TEST_BREW_PREFIX"\n', {mode:0o755});
+            const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8',
+                env:{...process.env, PATH:shimBin + ':' + process.env.PATH, TEST_BREW_PREFIX:brewPrefix}});
             assert.match(setupHelp, /full Worker model set/);
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
             assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);

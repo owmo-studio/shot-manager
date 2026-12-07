@@ -11,8 +11,8 @@ For development, run setup from the repository root. For an installed app, run i
 
 | Resource | Development (`npm run dev`) | Installed app (Applications) |
 | --- | --- | --- |
-| Full Worker model set | `python3 scripts/setup-resources.py worker` | `python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed` |
-| Optional Sony LUT | `python3 scripts/setup-resources.py sony-lut` | `python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed` |
+| Full Worker model set | `"$(brew --prefix python)/bin/python3" scripts/setup-resources.py worker` | `"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed` |
+| Optional Sony LUT | `"$(brew --prefix python)/bin/python3" scripts/setup-resources.py sony-lut` | `"$(brew --prefix python)/bin/python3" "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed` |
 | Optional Apple LUT | Copy `apple-log-rec709.cube` into `resources/luts/` | Choose **Advanced → Open Resources Folder** and copy `apple-log-rec709.cube` into `LUT/` |
 
 Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. For a custom profile, pass `worker --destination "/path/to/Resources"`. To install just one model, substitute its target from the table for `worker`. For an individual target, `--destination` points directly to its resource directory, such as `Resources/Whisper` or `Resources/Ollama`.
