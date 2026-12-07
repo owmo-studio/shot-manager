@@ -13,7 +13,7 @@ const readinessLabels = {
     none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
 };
 const readinessColors = {
-    none: '', empty: 'border border-white/65', claimed: 'bg-fuchsia-400', filled: 'bg-blue-500',
+    none: '', empty: 'border border-white/65', claimed: 'bg-orange-400', filled: 'bg-blue-500',
     exporting: 'bg-emerald-400', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
 };
 const qualityIndicators = {
@@ -30,14 +30,9 @@ type ShotProgress = { kind: keyof typeof progressLabels; percent?: number; remot
 function ShotProgressBar({ job, label }: { job: ShotProgress; label?: string }) {
     const value = job.percent === undefined ? (job.remote ? undefined : 0) : Math.max(0, Math.min(100, job.percent));
     const title = progressLabels[job.kind] + (value === undefined ? '' : `: ${value}%`);
-    return <span className="block min-w-0" title={title}>
-        {label && <span aria-hidden="true" className="flex items-center justify-between gap-1 bg-black/70 px-1.5 text-[10px] leading-4 text-white">
-            <span>{label}</span><span className="tabular-nums">{value === undefined ? '…' : `${value}%`}</span>
-        </span>}
-        <progress data-shot-progress data-work-type={job.kind} data-remote={job.remote || undefined}
-            aria-label={label ?? progressLabels[job.kind]} max={100} value={value}
-            className="shot-work-progress block h-[6px] w-full" />
-    </span>;
+    return <progress data-shot-progress data-work-type={job.kind} data-remote={job.remote || undefined}
+        title={title} aria-label={label ?? progressLabels[job.kind]} max={100} value={value}
+        className="shot-work-progress absolute bottom-0 left-0 z-20 block h-[6px] w-full" />;
 }
 
 function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
@@ -273,14 +268,11 @@ function ShotCard({
                             const label = field === 'group' ? 'Group' : 'Camera';
                             return value ? <span key={field} data-shot-tag={field}
                                 title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute ${taskLabel ? 'bottom-7' : 'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
+                                className={`absolute bottom-2 z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
                                 {value}
                             </span> : null;
                     })}
-                    {progress && <span className="absolute inset-x-0 bottom-0 z-20">
-                        <ShotProgressBar key={progress.kind} job={progress} label={taskLabel} />
-                    </span>}
-
+                    {progress && <ShotProgressBar key={progress.kind} job={progress} label={taskLabel} />}
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">
                     <span

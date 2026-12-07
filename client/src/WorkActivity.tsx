@@ -44,7 +44,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     const queues = [
         { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Processing progress', count: proxies,
             current: shotProgress, paused: status.work?.paused || status.pausedQueues?.proxy,
-            working: status.work?.encoding, color: 'bg-fuchsia-400' },
+            working: status.work?.encoding, color: 'bg-orange-400' },
         { queue: 'sync', kind: 'export', label: 'Exports', progressLabel: 'Export progress', count: exports,
             current: status.exportCurrent, paused: status.pausedQueues?.sync, working: !!status.exportCurrent, color: 'bg-emerald-400' },
         { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,

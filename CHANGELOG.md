@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0-rc.11 - 2026-12-06
+
+- Restored the 6-pixel thumbnail progress bar along the bottom edge, below the Group and Camera labels. The upper-right icons identify whether Proxy or Insights is running.
+- Active Processing uses orange on the thumbnail, footer progress bar, and Media Readiness dot.
+
 ## 1.7.0-rc.10 - 2026-12-06
 
 - Each thumbnail shows a single full-width progress bar for the active task. Proxy and Analysis each use their own 0–100% scale. The footer continues to show overall shot progress.

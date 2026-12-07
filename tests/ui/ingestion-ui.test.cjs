@@ -419,6 +419,9 @@ if (!process.versions.electron) {
             const cardAnalysisBar = `document.querySelector('#shot-${publishedId} [data-work-type="analysis"]')`;
             assert.equal(await js(`(()=>{const bar=${cardAnalysisBar};return bar?.matches('progress:indeterminate') && bar.getBoundingClientRect().height===6})()`),true);
             const analysisClaim = JSON.parse(fs.readFileSync(analysisPath));
+            const metadataPath = join(root, 'library', publishedId + '.metadata.json');
+            const originalMetadata = fs.readFileSync(metadataPath);
+            fs.writeFileSync(metadataPath, JSON.stringify({...JSON.parse(originalMetadata), group: 'Intro', camera: 'A'}));
             analysisClaim.claim.percent = 35;
             fs.writeFileSync(analysisPath, JSON.stringify(analysisClaim));
             await js('window.desktop.refreshCatalogue()');
@@ -427,11 +430,14 @@ if (!process.versions.electron) {
                 const thumbnail = insights?.closest('[data-shot-thumbnail]');
                 return insights?.value === 35 && insights.getAttribute('aria-label') === 'Analysis'
                     && thumbnail.querySelectorAll('progress').length === 1
+                    && insights.parentElement === thumbnail && insights.getBoundingClientRect().height === 6
+                    && Math.abs(insights.getBoundingClientRect().bottom - thumbnail.getBoundingClientRect().bottom) < 1
+                    && thumbnail.querySelectorAll('[data-shot-tag]').length === 2
+                    && [...thumbnail.querySelectorAll('[data-shot-tag]')].every(tag =>
+                        tag.getBoundingClientRect().bottom <= insights.getBoundingClientRect().top)
                     && Math.abs(insights.getBoundingClientRect().width - thumbnail.getBoundingClientRect().width) < 1;
             })()`), 'Analysis uses the full thumbnail width and reports its own percentage');
             assert.equal(await js(`!!document.querySelector('[data-media-readiness="claimed"]')`),true);
-            const metadataPath = join(root, 'library', publishedId + '.metadata.json');
-            const originalMetadata = fs.readFileSync(metadataPath);
             const tagged = JSON.parse(originalMetadata);
             await fillAttribute('Search shots', 'hydrophones');
             await until(() => js(`!document.querySelector('[data-shot-card]')`), 'Unmatched shot hidden by search');
@@ -590,7 +596,7 @@ if (!process.versions.electron) {
                 const dot = thumbnail.querySelector('[data-media-readiness="claimed"]');
                 const proxy = card.querySelector('[aria-label="Proxy: Processing"]').getBoundingClientRect();
                 const insights = card.querySelector('[data-analysis-readiness]').getBoundingClientRect();
-                return dot.classList.contains('bg-fuchsia-400') && dot.getBoundingClientRect().left < bounds.left + 12
+                return dot.classList.contains('bg-orange-400') && dot.getBoundingClientRect().left < bounds.left + 12
                     && Math.abs(proxy.top - insights.top) < 1 && proxy.right <= insights.left && insights.left - proxy.right < 12
                     && Math.abs(bounds.right - insights.right) < 12 && Math.abs(insights.top - bounds.top) < 12
                     && thumbnail.querySelectorAll('progress').length === 1 && bar.value === 42 && bar.dataset.remote === 'true'
