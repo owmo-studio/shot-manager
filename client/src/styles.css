@@ -78,12 +78,12 @@ body {
 }
 
 .shot-work-progress::-webkit-progress-value {
-  background: #facc15;
+  background: var(--color-fuchsia-400);
 }
 
 .shot-work-progress[data-remote="true"]::-webkit-progress-value,
 .shot-work-progress:indeterminate::-webkit-progress-bar {
-  background: repeating-linear-gradient(120deg, #facc15 0 5px, #524621 5px 10px);
+  background: repeating-linear-gradient(120deg, var(--color-fuchsia-400) 0 5px, var(--color-fuchsia-950) 5px 10px);
 }
 
 .shot-work-progress[data-work-type="export"]::-webkit-progress-value {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0-rc.10 - 2026-12-06
+
+- Each thumbnail shows a single full-width progress bar for the active task. Proxy and Analysis each use their own 0–100% scale. The footer continues to show overall shot progress.
+- Proxy and Insights share the upper-right corner. Active Processing bars and the active Media Readiness dot are magenta.
+- The footer displays Processing, Exports, and Commits from left to right.
+
 ## 1.7.0-rc.9 - 2026-12-06
 
 - Processing shows the queued Library count with Worker Mode off. Its Stop control appears when the local Worker has work to stop.

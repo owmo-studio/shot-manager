@@ -13,7 +13,7 @@ const readinessLabels = {
     none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
 };
 const readinessColors = {
-    none: '', empty: 'border border-white/65', claimed: 'bg-yellow-400', filled: 'bg-blue-500',
+    none: '', empty: 'border border-white/65', claimed: 'bg-fuchsia-400', filled: 'bg-blue-500',
     exporting: 'bg-emerald-400', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
 };
 const qualityIndicators = {
@@ -57,9 +57,8 @@ function InsightsIndicator({ state, id, proxyReady }: { state: AnalysisState; id
     const [error, setError] = useState('');
     const label = state === 'pending' ? (proxyReady ? 'Analysis queued' : 'Analysis waiting for proxy')
         : state === 'processing' ? 'Processing insights' : 'Insights ready';
-    const position = 'absolute top-1.5 right-1.5 z-20 size-4';
-    if (state === 'error') return <>
-        <button type="button" className={position + ' grid place-items-center rounded-full bg-red-500 text-xs font-bold text-white'}
+    if (state === 'error') return <span className="pointer-events-auto">
+        <button type="button" className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white"
             data-analysis-readiness={state} aria-label="Retry failed analysis" title="Analysis failed. Click to retry." disabled={retrying}
             onClick={async () => {
                 setRetrying(true);
@@ -68,9 +67,9 @@ function InsightsIndicator({ state, id, proxyReady }: { state: AnalysisState; id
                 finally { setRetrying(false); }
             }}>!</button>
         {error && <ErrorDialog message={error} title="Shot Analysis" onDismiss={() => setError('')} />}
-    </>;
+    </span>;
     return <span role="img" aria-label={label} title={label} data-analysis-readiness={state}
-        className={position + (state === 'pending' ? ' text-white/40' : ' text-white') + ' pointer-events-none drop-shadow-sm'}>
+        className={state === 'pending' ? 'text-white/40' : 'text-white'}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={'size-4 ' + (state === 'processing' ? 'motion-safe:animate-spin' : '')} aria-hidden="true">
             {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" />
@@ -134,12 +133,10 @@ function ShotCard({
     const working = transferring || metadataSaving;
     const transfer: ShotProgress | undefined = transferring
         ? {kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0} : undefined;
-    const proxy: ShotProgress = {kind: 'proxy', remote: shot.remoteProxy,
-        percent: proxyEncoding ? shot.proxyPercent : proxyReady ? 100 : 0};
-    const insights: ShotProgress = {kind: 'analysis', remote: shot.remoteAnalysis,
-        percent: analysisRunning ? shot.analysisPercent : 0};
-    const showTaskBars = mode === 'library' && processing;
-    const primary = transfer ?? (proxyEncoding ? proxy : analysisRunning ? insights : undefined);
+    const progress: ShotProgress | undefined = proxyEncoding
+        ? {kind: 'proxy', percent: shot.proxyPercent, remote: shot.remoteProxy}
+        : analysisRunning ? {kind: 'analysis', percent: shot.analysisPercent, remote: shot.remoteAnalysis} : transfer;
+    const taskLabel = mode === 'library' && processing ? (proxyEncoding ? 'Proxy' : 'Analysis') : undefined;
     const activity =
         metadataSaving
             ? "Saving metadata"
@@ -228,7 +225,6 @@ function ShotCard({
                     data-shot-thumbnail
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
-                    {failure && <span role="img" aria-label={failure} title={failure} className={'absolute top-1.5 z-20 grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white ' + (mode === 'library' ? 'right-7' : 'right-1.5')}>!</span>}
                     {mode === "library" && indicatorState !== "none" && <span
                         data-media-readiness={indicatorState}
                         data-proxy-state={shot.proxyState}
@@ -239,12 +235,9 @@ function ShotCard({
                         title={readinessLabel}
                         className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${readinessColors[indicatorState]}`}
                     >{indicatorState === 'unavailable' ? '!' : null}</span>}
-                    {mode === 'library' && <span className="absolute left-7 top-1 z-10 flex items-center gap-2 drop-shadow-sm">
-                        <ProxyIcon state={proxyReady ? 'ready' : proxyEncoding ? 'processing' : 'missing'} />
-                    </span>}
-                    {(working || primary) && (
-                        <span data-shot-activity={working ? 'transfer' : primary?.kind} role="status" className="sr-only">
-                            {working ? activity : primary && `${progressLabels[primary.kind]}${primary.percent === undefined ? '' : `: ${primary.percent}%`}`}
+                    {(working || progress) && (
+                        <span data-shot-activity={working ? 'transfer' : progress?.kind} role="status" className="sr-only">
+                            {working ? activity : progress && `${progressLabels[progress.kind]}${progress.percent === undefined ? '' : `: ${progress.percent}%`}`}
                         </span>
                     )}
                     <span
@@ -280,16 +273,12 @@ function ShotCard({
                             const label = field === 'group' ? 'Group' : 'Camera';
                             return value ? <span key={field} data-shot-tag={field}
                                 title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute ${showTaskBars ? 'bottom-7' : 'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
+                                className={`absolute ${taskLabel ? 'bottom-7' : 'bottom-2'} z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
                                 {value}
                             </span> : null;
                     })}
-                    {primary && <span className="absolute inset-x-0 bottom-0 z-20">
-                        {transfer && <ShotProgressBar job={transfer} />}
-                        {showTaskBars ? <span className="grid grid-cols-2 gap-px">
-                            <ShotProgressBar job={proxy} label="Proxy" />
-                            <ShotProgressBar job={insights} label="Insights" />
-                        </span> : proxyEncoding && <ShotProgressBar job={proxy} />}
+                    {progress && <span className="absolute inset-x-0 bottom-0 z-20">
+                        <ShotProgressBar key={progress.kind} job={progress} label={taskLabel} />
                     </span>}
 
                 </span>
@@ -316,7 +305,14 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
-            {mode === 'library' && <InsightsIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { shot: 'pending' })} proxyReady={shot.libraryProxyReady} />}
+            {(mode === 'library' || failure) && <div className="pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5 drop-shadow-sm">
+                {failure && <span role="img" aria-label={failure} title={failure}
+                    className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
+                {mode === 'library' && <>
+                    <ProxyIcon state={proxyEncoding ? 'processing' : proxyReady ? 'ready' : 'missing'} />
+                    <InsightsIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { shot: 'pending' })} proxyReady={proxyReady} />
+                </>}
+            </div>}
         </div>
     );
 }

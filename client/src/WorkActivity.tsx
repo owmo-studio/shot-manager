@@ -44,13 +44,13 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     const queues = [
         { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Processing progress', count: proxies,
             current: shotProgress, paused: status.work?.paused || status.pausedQueues?.proxy,
-            working: status.work?.encoding, color: 'bg-yellow-400' },
-        { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,
-            current: status.current, paused: status.pausedQueues?.commit, working: !!status.current || status.metadataActive, color: 'bg-blue-500' },
+            working: status.work?.encoding, color: 'bg-fuchsia-400' },
         { queue: 'sync', kind: 'export', label: 'Exports', progressLabel: 'Export progress', count: exports,
             current: status.exportCurrent, paused: status.pausedQueues?.sync, working: !!status.exportCurrent, color: 'bg-emerald-400' },
+        { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,
+            current: status.current, paused: status.pausedQueues?.commit, working: !!status.current || status.metadataActive, color: 'bg-blue-500' },
     ] as const;
-    const summary = `${proxies} ${proxies === 1 ? 'processing job' : 'processing jobs'}, ${commits} ${commits === 1 ? 'commit' : 'commits'}, ${exports} ${exports === 1 ? 'export' : 'exports'}`;
+    const summary = `${proxies} ${proxies === 1 ? 'processing job' : 'processing jobs'}, ${exports} ${exports === 1 ? 'export' : 'exports'}, ${commits} ${commits === 1 ? 'commit' : 'commits'}`;
     return <div data-work-progress data-work-active={queues.some(queue => queue.working)} data-ingest-progress={status.active ? '' : undefined}
         role="status" aria-label={summary} className="col-start-2 row-start-1 text-xs tabular-nums">
         <div className="grid w-[min(560px,46vw)] grid-cols-3 gap-6">
