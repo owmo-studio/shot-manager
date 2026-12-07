@@ -104,7 +104,7 @@ if (!process.versions.electron) {
             assert.equal(app.commandLine.hasSwitch('disable-audio-input'), true);
             assert.equal(await js(`navigator.permissions.query({name:'microphone'}).then(permission => permission.state)`), 'denied');
             const appMenu = electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
-            assert.equal(appMenu.getMenuItemById('reprocess-shots').label, 'Reprocess Shots');
+            assert.equal(appMenu.getMenuItemById('reprocess-shots').label, 'Rebuild Shot Outputs');
             appMenu.items.find(item => item.label === 'Open Resources Folder').click();
             await until(() => openedFolder === userResources, 'Resources menu did not open the profile Resources folder');
             assert.deepEqual(fs.readdirSync(join(userResources, 'LUT')), []);
@@ -162,7 +162,7 @@ if (!process.versions.electron) {
             assert.equal(await js(`getComputedStyle(document.querySelector('input[aria-label="Scene"]')).userSelect`),'text','Editable text fields still allow selection');
             assert.equal(fs.existsSync(join(archive,'out/resources/luts')),false,'Development LUT output must never leak into the archive');
             assert.equal(fs.existsSync(join(resources,'luts')),false,'Packages must exclude camera LUTs');
-            // Exercise Commit, Export, and the Reprocess Shots confirmation with isolated media.
+            // Exercise Commit, Export, and the Rebuild Shot Outputs confirmation with isolated media.
             const id = await js('window.desktop.getShots().then(s => s.shots[0].id)');
             await js(`window.desktop.reviewIngest(['${id}']).then(r => window.desktop.startIngest(r.token, ['${id}']))`);
             await until(() => js('window.desktop.getLibrary().then(s => s.shots.length === 1)'), 'Import Commit did not publish');
@@ -262,7 +262,7 @@ if (!process.versions.electron) {
             const original = join(root, 'library', id + '.source.mp4'), before = fs.statSync(original);
             const menu = appMenu.getMenuItemById('reprocess-shots');
             await js(`document.querySelector('[data-shot-card] > button').click()`);
-            await until(() => menu.enabled, 'Explicit selection did not enable Reprocess Shots');
+            await until(() => menu.enabled, 'Explicit selection did not enable Rebuild Shot Outputs');
             const button = label => `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.trim() === '${label}')`;
             const reader = require('node:child_process').spawn('/usr/bin/perl', ['-MFcntl=:DEFAULT,O_SHLOCK', '-e',
                 'sysopen(my $f,$ARGV[0],O_RDONLY|O_SHLOCK) or die $!; $|=1; print "ready"; <STDIN>;', original]);
@@ -277,22 +277,53 @@ if (!process.versions.electron) {
             } finally { reader.stdin.end(); await released; }
             await until(() => menu.enabled, 'Reprocess menu did not recover after a busy review');
             menu.click(menu, window);
-            await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess review missing');
-            assert.ok(await js(`!document.querySelector('#clip-inspector video') && !!document.querySelector('[aria-label="Preview paused for Reprocess Shots"]')`));
-            assert.ok(await js(`document.querySelector('dialog').textContent.includes('all Analysis stages')`));
+            await until(() => js(`!!(${button('Rebuild Shot Outputs')})`), 'Reprocess review missing');
+            assert.ok(await js(`!document.querySelector('#clip-inspector video') && !!document.querySelector('[aria-label="Preview paused for Rebuild Shot Outputs"]')`));
+            const outputs = 'document.querySelectorAll("dialog fieldset input[type=checkbox]")';
+            assert.deepEqual(await js(`Array.from(${outputs}, input => [input.parentElement.textContent.trim(), input.checked])`),
+                [['Proxy', true], ['Analysis', true]]);
+            await js(`${outputs}[0].click()`);
+            assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), false);
+            await js(`${outputs}[1].click()`);
+            assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), true);
             await js(`(${button('Cancel')}).click()`);
             await until(() => js(`!!document.querySelector('#clip-inspector video[src]')`), 'Preview did not reopen after Cancel');
             assert.equal(fs.readFileSync(target, 'utf8'), 'old proxy');
+            // Submit each selective choice through the shipped menu and IPC bridge.
+            const insightsFile = join(root, 'library', id + '.insights.json');
+            const transcriptFile = join(root, 'library', id + '.transcript.json');
+            const priorInsights = fs.readFileSync(insightsFile);
+            const priorTranscript = fs.readFileSync(transcriptFile);
+            const rebuildOnly = async unchecked => {
+                await until(() => menu.enabled, 'Rebuild menu did not reopen');
+                menu.click(menu, window);
+                await until(() => js(`!!(${button('Rebuild Shot Outputs')})`), 'Rebuild choices missing');
+                await js(`Array.from(${outputs}).find(input => input.parentElement.textContent.trim() === '${unchecked}').click()`);
+                await js(`(${button('Rebuild Shot Outputs')}).click()`);
+                await until(() => js(`!document.querySelector('dialog[open]')`), 'Selective rebuild did not finish');
+            };
+            await rebuildOnly('Analysis');
+            assert.equal(fs.existsSync(target), false);
+            peerProxy();
+            await js('window.desktop.refreshCatalogue()');
+            assert.equal(await js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state)'), 'filled');
+            assert.deepEqual(fs.readFileSync(insightsFile), priorInsights);
+            assert.deepEqual(fs.readFileSync(transcriptFile), priorTranscript);
+            const priorProxy = fs.statSync(target, {bigint:true});
+            await rebuildOnly('Proxy');
+            assert.equal(fs.existsSync(insightsFile), false);
+            assert.equal(fs.existsSync(transcriptFile), false);
+            assert.equal(fs.statSync(target, {bigint:true}).mtimeNs, priorProxy.mtimeNs);
             await until(() => menu.enabled, 'Reprocess menu did not reopen');
             menu.click(menu, window);
-            await until(() => js(`!!(${button('Reprocess Shots')})`), 'Reprocess confirmation missing');
+            await until(() => js(`!!(${button('Rebuild Shot Outputs')})`), 'Reprocess confirmation missing');
             await js(`(${button('×')}).click()`);
-            assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), true, 'Cannot confirm an empty review');
+            assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), true, 'Cannot confirm an empty review');
             assert.equal(await js(`document.querySelector('dialog [data-review-included="false"] button').getAttribute('aria-pressed')`), 'true');
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '0 shots');
             await js(`(${button('−')}).click()`);
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
-            assert.equal(await js(`(${button('Reprocess Shots')}).disabled`), false);
+            assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), false);
             // Hold the completion reply so even a one-shot local reset has visible progress.
             const fetchBackend = global.fetch;
             let releaseCompletion;
@@ -303,7 +334,7 @@ if (!process.versions.electron) {
                 return response;
             };
             try {
-                await js(`(${button('Reprocess Shots')}).click()`);
+                await js(`(${button('Rebuild Shot Outputs')}).click()`);
                 await until(() => js(`document.querySelector('dialog[open] progress[aria-label="Shots cleared"]')?.value === 1 &&
                     document.querySelector('dialog[open]').textContent.includes('1 of 1 shot cleared')`), 'Missing completed shot count');
             } finally { global.fetch = fetchBackend; releaseCompletion(); }

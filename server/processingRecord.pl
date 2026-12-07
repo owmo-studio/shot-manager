@@ -123,14 +123,21 @@ if ($operation eq 'use-source' || $operation eq 'review-reset' || $operation eq 
     }
     my $snapshot = encode_json(\@snapshot);
     if ($operation eq 'review-reset') { print $snapshot; exit; }
-    die "Library files changed. Review Reprocess Shots again.\n" unless $snapshot eq $detail;
-    for my $i (4, 5, 0..3) {
+    die "Library files changed. Review Rebuild Shot Outputs again.\n" unless $snapshot eq $detail;
+    my %rebuild = map { $_ => 1 } @file_args;
+    die "Choose Proxy or Analysis to rebuild" unless keys(%rebuild) && !grep { $_ ne 'proxy' && $_ ne 'analysis' } keys %rebuild;
+    my @clear;
+    push @clear, (4, 5, 1, 3) if $rebuild{analysis}; # Analysis record, insights, transcript, legacy transcript record.
+    push @clear, (0, 2) if $rebuild{proxy};          # Proxy and encoding record.
+    for my $i (@clear) {
         my $expected = $snapshot[$i + 2];
         next unless defined $expected;
         die "Library file changed. Review again." unless (reviewed_identity($results[$i]) // '') eq $expected;
         unlink($results[$i]) or die "Could not clear $results[$i]: $!";
     }
-    write_record({ version => 1, requests => {}, queuedAt => int(time * 1000) }, "$id.processing.json");
+    my $queued = { version => 1, requests => {}, queuedAt => int(time * 1000) };
+    if ($rebuild{proxy}) { write_record($queued, "$id.processing.json"); }
+    elsif (defined $snapshot[2]) { write_record($queued, "$id.analyzing.json"); }
     print "1";
     exit;
 }
@@ -175,12 +182,6 @@ elsif ($operation eq 'claim') {
             $record->{claim}{source} = reviewed_identity($source) if defined $source && $source =~ /^\Q$id\E\.source\.[a-z0-9]+$/;
         }
     }
-}
-elsif ($operation eq 'invalidate-input' && $kind eq 'analysis') {
-    if (!$live && $record->{completed} && ($record->{inputIdentity} // '') eq $detail) {
-        delete @{$record}{qw(completed hasInsights error claim recipe inputIdentity)};
-        $record->{queuedAt} = int($now);
-    } else { $ok = $changed = 0; }
 }
 elsif ($operation eq 'retry-analysis' && $kind eq 'analysis') {
     if ($live || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }

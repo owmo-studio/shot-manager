@@ -20,7 +20,7 @@ import { isJpeg } from './thumbnails';
 import { rsyncFile } from './rsync';
 import type { MediaReadiness } from '../shared/mediaReadiness';
 import { completedInsights } from './libraryInsights';
-import { analysisRecipe, proxyIdentity } from './shotAnalysis';
+import { analysisRecipe } from './shotAnalysis';
 import { transcriptSizeLimit, validateTranscript } from './transcript';
 import { ProcessingStore, withMetadataPublication, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, mergeAddedTags, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
@@ -97,8 +97,11 @@ export class LibraryCatalogue {
                     const entry = this.state.entries.find(item => item.metadata.id === id);
                     if (entry && kind === 'proxy') {
                         entry.proxy = true;
-                        await this.analyzing.change(location, id, 'queue', randomUUID());
-                        const analysis = await readProcessing(location, id, 'analysis');
+                        let analysis = await readProcessing(location, id, 'analysis');
+                        if (!analysis) {
+                            await this.analyzing.change(location, id, 'queue', randomUUID());
+                            analysis = await readProcessing(location, id, 'analysis');
+                        }
                         if (analysis) this.analysisRecords.set(id, analysis);
                     }
                     if (entry && kind === 'analysis') {
@@ -286,7 +289,7 @@ export class LibraryCatalogue {
             const localProxy = !entry.proxy && current?.kind === 'proxy';
             const analysis = this.analysisRecords.get(m.id);
             const analysisState = analysis?.error ? 'error' : entry.insights && analysis?.completed ? 'complete'
-                : current?.kind === 'analysis' || (analysis?.claim?.until ?? 0) > now ? 'processing' : 'pending';
+                : entry.proxy && (current?.kind === 'analysis' || (analysis?.claim?.until ?? 0) > now) ? 'processing' : 'pending';
             const processingProxy = localProxy || (record?.claim?.until ?? 0) > now;
             const jobError = record?.error || analysis?.error;
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
@@ -397,25 +400,19 @@ export class LibraryCatalogue {
                                 }
                                 if (record && !entry.proxy) records.set(id, record);
                             }
-                            if (entry.proxy && entry.source && thumbIdentity) {
+                            if (entry.source && thumbIdentity) {
                                 try {
                                     let record = await readProcessing(location, id, 'analysis');
-                                    if (!record || record.completed && record.recipe !== analysisRecipe) {
+                                    if (entry.proxy && (!record || record.completed && record.recipe !== analysisRecipe)) {
                                         await this.analyzing.change(location, id, 'queue', randomUUID());
                                         record = await readProcessing(location, id, 'analysis');
                                     }
                                     if (record?.completed && record.recipe === analysisRecipe) {
-                                        const input = await proxyIdentity(join(location.path, id + '.proxy.mov'));
-                                        if (record.inputIdentity && input !== record.inputIdentity) {
-                                            await this.analyzing.change(location, id, 'invalidate-input', randomUUID(), record.inputIdentity);
-                                            record = await readProcessing(location, id, 'analysis');
-                                        } else {
-                                            if (!entry.transcript) throw new Error('Completed Analysis is missing its transcript. Reprocess this shot.');
-                                            const identity = await libraryFileIdentity(join(location.path, id + '.insights.json'));
-                                            entry.insights = previous?.insights && previous.insights === identity && previous.analysisInput === input
-                                                ? previous.insights : (await completedInsights(location, id))?.identity;
-                                            entry.analysisInput = input;
-                                        }
+                                        if (!entry.transcript) throw new Error('Completed Analysis is missing its transcript. Rebuild Analysis for this shot.');
+                                        const identity = await libraryFileIdentity(join(location.path, id + '.insights.json'));
+                                        entry.insights = previous?.insights && previous.insights === identity && previous.analysisInput === record.inputIdentity
+                                            ? previous.insights : (await completedInsights(location, id))?.identity;
+                                        entry.analysisInput = record.inputIdentity;
                                     }
                                     if (record) analysisRecords.set(id, record);
                                 } catch (error) {
@@ -512,7 +509,7 @@ export class LibraryCatalogue {
         });
         const shot = (await this.refresh(true)).shots.find(item => item.id === id);
         if (shot?.analysisTasks?.shot === 'error')
-            throw new Error(shot.mediaReadiness?.detail || 'Analysis could not be retried. Review Reprocess Shots.');
+            throw new Error(shot.mediaReadiness?.detail || 'Analysis could not be retried. Review Rebuild Shot Outputs.');
     }
 
     async previewReprocess(ids: string[]) {
@@ -534,18 +531,18 @@ export class LibraryCatalogue {
             entries.push({ id, filename: metadata.originalFilename, source: shot.relativePath, reviewed });
         }
         await this.validateLocation(location);
-        if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Reprocess Shots again.');
+        if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Rebuild Shot Outputs again.');
         const token = randomUUID();
         this.reprocessReview = { token, location, entries, generation, created: Date.now() };
         return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
     async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
         onProgress?: (progress: ReprocessProgress) => void) {
-        if (kinds.length !== processingKinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
-            throw new Error('Choose which results to reprocess.');
+        if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
+            throw new Error('Choose which outputs to rebuild.');
         const review = this.reprocessReview;
         if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
-            !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Reprocess Shots again.');
+            !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Rebuild Shot Outputs again.');
         const selected = new Set(ids);
         const entries = review.entries.filter(entry => selected.has(entry.id));
         if (entries.length !== selected.size) throw new Error('Invalid reviewed shot selection.');
@@ -555,7 +552,7 @@ export class LibraryCatalogue {
             return await this.serialize(async () => {
                 if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
                     review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
-                    throw new Error('Shots changed or are in use. Review Reprocess Shots again.');
+                    throw new Error('Shots changed or are in use. Review Rebuild Shot Outputs again.');
                 this.scanner.lockLibraryCommit(ids);
                 let checked = 0;
                 let cleared = 0;
@@ -565,13 +562,13 @@ export class LibraryCatalogue {
                     for (const { id, source, reviewed } of entries) {
                         await this.validateLocation(review.location);
                         if (await reviewProcessingReset(review.location, id, source) !== reviewed)
-                            throw new Error('Library files changed. Review Reprocess Shots again.');
+                            throw new Error('Library files changed. Review Rebuild Shot Outputs again.');
                         checked++;
                         report();
                     }
                     for (const entry of entries) {
                         await this.validateLocation(review.location);
-                        if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Reprocess Shots again.');
+                        if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Rebuild Shot Outputs again.');
                         attempted = true;
                         await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed, kinds);
                         cleared++;

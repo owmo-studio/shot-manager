@@ -20,7 +20,7 @@ import { encodeProxy, minimumFreeBytes } from './proxies';
 
 const execute = promisify(execFile);
 export const leaseMs = 90_000;
-type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'checkpoint' | 'merge-tags' | 'finish-analysis' | 'retry-analysis' | 'invalidate-input';
+type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'checkpoint' | 'merge-tags' | 'finish-analysis' | 'retry-analysis';
 export interface ProcessingRecord { version: 1; queuedAt?: number; recipe?: string; inputIdentity?: string; completed?: boolean; hasInsights?: boolean; requests: Record<string, number>; claim?: { token: string; until: number; stage?: string; percent?: number }; error?: string }
 const prefix = (id: string, kind: WorkerTask) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');

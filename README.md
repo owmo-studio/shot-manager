@@ -105,7 +105,7 @@ In each exported Insights file, `dialogue.result.cues` contains verbatim speech,
 
 ### Reprocess Library shots
 
-Select shots in **Library**, choose **Advanced → Reprocess Shots**, review the filenames and confirm. Workers rebuild the proxy and all Analysis stages. Existing tags stay on the shot. A later pass can add a previously removed tag again.
+Select shots in **Library**, choose **Advanced → Rebuild Shot Outputs**, then check the outputs to rebuild and confirm the filenames. Both options start checked. Choose **Analysis** alone to rerun all Analysis stages using the existing proxy. Choose **Proxy** alone to regenerate the proxy and keep the transcript and Insights. Media Readiness gates Export until both outputs are ready. Existing tags stay on the shot. A later pass can add a previously removed tag again.
 
 ### Camera recognition
 

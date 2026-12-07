@@ -204,7 +204,7 @@ export function ClipInspector({
                                   ? `Locked during ${shot.workKind === 'sync' ? 'Export' : 'Commit'}.`
                                   : "Preparing shot…"}
                         </div>
-                    ) : suspendPreview ? <div className="aspect-video" aria-label="Preview paused for Reprocess Shots" /> : (
+                    ) : suspendPreview ? <div className="aspect-video" aria-label="Preview paused for Rebuild Shot Outputs" /> : (
                         <PreviewPlayer key={shot.id} ref={preview} shot={shot} onReady={setFrameReady} onScrubbing={setScrubbing} />
                     )}
                 </div>

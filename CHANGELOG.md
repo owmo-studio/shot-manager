@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.14 - 2026-12-07
+
+- **Advanced → Rebuild Shot Outputs** lets you rebuild Proxy, Analysis, or both for the selected Library shots. A proxy-only rebuild preserves the shot’s transcript and Insights.
+
 ## 1.7.0-rc.13 - 2026-12-06
 
 - Right-click an editable shot attribute label and choose Clear to empty that field for the selected shots. Library edits can be reviewed and committed as usual.

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../shared/errors';
-import { processingKinds, type ReprocessProgress } from '../../shared/library';
+import { processingKinds, type ProcessingKind, type ReprocessProgress } from '../../shared/library';
 import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { ModalDialog } from './ModalDialog';
 import { dangerButton, secondaryButton } from './buttonStyles';
@@ -12,7 +12,7 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
     const busy = progress !== null;
     const submitting = useRef(false);
     const [excluded, setExcluded] = useState<string[]>([]);
-    const kinds = [...processingKinds];
+    const [kinds, setKinds] = useState<ProcessingKind[]>([...processingKinds]);
     const included = review?.clips.filter(clip => !excluded.includes(clip.id)) ?? [];
     useEffect(() => {
         let active = true;
@@ -34,10 +34,20 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
         catch (reason) { setReview(undefined); setError(errorMessage(reason, 'Could not clear processing results. Refresh the Library before trying again.')); }
         finally { submitting.current = false; setProgress(null); }
     }
-    return <ModalDialog titleId="reprocess-title" title="Reprocess Shots?" busy={busy} onCancel={onClose}>
+    return <ModalDialog titleId="reprocess-title" title="Rebuild Shot Outputs" busy={busy} onCancel={onClose}>
         {review && <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>}
-        <p className="mt-2 text-sm text-zinc-500">Rebuild the proxy and run all Analysis stages for each included shot. Existing tags are kept. Export waits for both jobs.</p>
-        {review && <ShotList label="Shots to reprocess">
+        <p className="mt-2 text-sm text-zinc-500">Checked outputs will be rebuilt for each included shot. Existing tags are kept.</p>
+        {review && <fieldset disabled={busy} className="my-3 flex gap-5 text-sm">
+            <legend className="sr-only">Outputs to rebuild</legend>
+            {processingKinds.map(kind => <label key={kind} className="flex items-center gap-2">
+                <input type="checkbox" checked={kinds.includes(kind)} onChange={event => {
+                    const checked = event.currentTarget.checked;
+                    setKinds(current => checked ? [...current, kind] : current.filter(item => item !== kind));
+                }} />
+                {kind === 'proxy' ? 'Proxy' : 'Analysis'}
+            </label>)}
+        </fieldset>}
+        {review && <ShotList label="Shots to rebuild">
             {review.clips.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} included={!excluded.includes(clip.id)}
                 busy={busy} onToggle={() => setExcluded(current => current.includes(clip.id)
                     ? current.filter(id => id !== clip.id) : [...current, clip.id])}>
@@ -56,7 +66,7 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
             </label>}
             <button autoFocus disabled={busy} onClick={onClose} className={secondaryButton}>{error ? 'Close' : 'Cancel'}</button>
             {review && <button disabled={busy || !included.length || !kinds.length} onClick={() => void submit()} className={dangerButton}>
-                {busy ? 'Clearing…' : 'Reprocess Shots'}</button>}
+                {busy ? 'Clearing…' : 'Rebuild Shot Outputs'}</button>}
         </div>
     </ModalDialog>;
 }

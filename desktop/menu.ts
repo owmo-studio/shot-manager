@@ -43,7 +43,7 @@ export function installApplicationMenu(lutDirectory: string, hideWindow: () => v
                 } catch (error) { dialog.showErrorBox('Could not open resources folder', String(error)); }
             } },
             { id: 'clean-orphaned-data', label: 'Clean Orphaned Data', click: openOrphanCleanup },
-            { id: 'reprocess-shots', label: 'Reprocess Shots', enabled: false, click: openReprocess },
+            { id: 'reprocess-shots', label: 'Rebuild Shot Outputs', enabled: false, click: openReprocess },
         ] },
         { role: 'windowMenu' },
     ]));
