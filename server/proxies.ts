@@ -159,7 +159,7 @@ export class ProxyQueue {
         if (!this.workerEnabled) {
             this.checkedEnabled = false;
             this.analyzer.stop();
-            this.onRequirementsWarning?.(workerSetupWarning(this.missingRequirements));
+            this.onRequirementsWarning?.(workerSetupWarning(this.missingRequirements, process.env.SHOT_MANAGER_WORKER_SETUP_COMMAND));
         }
         this.onChange?.();
     }

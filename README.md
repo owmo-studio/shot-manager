@@ -17,7 +17,7 @@ brew install ffmpeg whisper.cpp ollama libtensorflow python
 
 The Worker model setup below provisions Whisper for dialogue, YAMNet for sound events, and Ollama models for text and video frames.
 
-Homebrew tools are shared by both builds. Run the model setup command from the repository root for each build you use. [Development](#development) · [Installed app](#install)
+Homebrew tools are shared by both builds. Use the model setup command for the build you run. [Development](#development) · [Installed app](#install)
 
 ## Development
 
@@ -45,12 +45,12 @@ Launch the app with `npm run dev`. Enable Worker Mode to process shots. If it wa
 
 ## Install
 
-Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools listed under [Requirements](#requirements). To run the resource setup commands, open Terminal at the root of a [Shot Manager source checkout](https://github.com/owmo-studio/shot-manager). The `--installed` flag targets the standard app’s `~/Library/Application Support/shot-manager/Resources/` folder.
+Open the DMG and drag Shot Manager into Applications. Install the Homebrew tools listed under [Requirements](#requirements). Open Terminal and run the setup script included in the app. If the app or profile is in a custom location, the Worker setup warning gives the command for that location. The `--installed` flag targets the standard app’s `~/Library/Application Support/shot-manager/Resources/` folder.
 
 Install all Worker models into the installed app’s Resources folder with one command.
 
 ```sh
-python3 scripts/setup-resources.py worker --installed
+python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" worker --installed
 ```
 
 The script verifies existing models and downloads missing ones. After an interrupted download, rerun the same command. [Resource locations and individual model setup](resources/README.md)
@@ -58,7 +58,7 @@ The script verifies existing models and downloads missing ones. After an interru
 **For optional camera previews**, install the Sony LUT into `LUT/`:
 
 ```sh
-python3 scripts/setup-resources.py sony-lut --installed
+python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed
 ```
 
 For Apple Log previews, choose **Advanced → Open Resources Folder** in Shot Manager and place the Apple LUT in `LUT/` as `apple-log-rec709.cube`. [LUT downloads](resources/README.md)

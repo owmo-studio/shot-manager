@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.15 - 2026-12-07
+
+- The installed app includes the Worker model setup script. The Worker warning gives a Terminal command for the running app and its resource folder.
+
 ## 1.7.0-rc.14 - 2026-12-07
 
 - **Advanced → Rebuild Shot Outputs** lets you rebuild Proxy, Analysis, or both for the selected Library shots. A proxy-only rebuild preserves the shot’s transcript and Insights.

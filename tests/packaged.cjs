@@ -194,13 +194,17 @@ if (!process.versions.electron) {
             await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('ggml-small.en.bin')`), 'Missing dependency explains why Worker Mode turned off');
             const setupWarning = await js(`document.querySelector('dialog[role="alertdialog"]').textContent`);
             assert.match(setupWarning, /brew install ffmpeg whisper\.cpp ollama libtensorflow python/);
-            assert.match(setupWarning, /python3 scripts\/setup-resources\.py worker --installed/);
+            const setupCommand = setupWarning.split('\n').find(line => line.startsWith('python3 '));
+            assert.ok(setupCommand.includes(join(resources, 'setup-resources.py')));
+            assert.ok(setupCommand.includes('worker --destination') && setupCommand.includes(userResources));
+            const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8'});
+            assert.match(setupHelp, /full Worker model set/);
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
             assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);
             await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
             await js('window.desktop.refreshCatalogue()');
             assert.deepEqual(await js(`window.desktop.getDiagnostics().then(entries =>
-                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('worker --installed')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
+                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
             assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
             await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:disabled') &&

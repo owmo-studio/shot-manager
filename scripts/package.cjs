@@ -29,6 +29,7 @@ const { build, Platform, Arch } = require('electron-builder');
             directories: { output: outputDirectory, buildResources: 'resources/icon' },
             electronDist: join(dirname(require.resolve('electron')), 'dist'),
             files: ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'resources/icon/menuBarTemplate*.png', 'package.json', 'LICENSE'],
+            extraResources: [{ from: 'scripts/setup-resources.py', to: 'setup-resources.py' }],
             dmg: { contents: [{ x: 140, y: 155, type: 'file' }, { x: 420, y: 155, type: 'link', path: '/Applications' }] },
             afterPack: async ({ appOutDir }) => {
                 const plist = join(appOutDir, productName + '.app', 'Contents', 'Info.plist');
