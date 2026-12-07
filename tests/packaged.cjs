@@ -203,6 +203,8 @@ if (!process.versions.electron) {
                 entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('worker --installed')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
             assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
+            await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:disabled') &&
+                !document.querySelector('[aria-label="Stop Processing"]')`), 'A queued shot keeps the Processing control idle after Worker Mode turns off');
             const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
             if (testSpeech) {
                 fs.symlinkSync(process.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));

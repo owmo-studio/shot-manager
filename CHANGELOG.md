@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.9 - 2026-12-06
+
+- Processing shows the queued Library count with Worker Mode off. Its Stop control appears when the local Worker has work to stop.
+
 ## 1.7.0-rc.8 - 2026-12-06
 
 - A queued Export follows transcript replacements during Analysis and pins the final transcript after Analysis completes.

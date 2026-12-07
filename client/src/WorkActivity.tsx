@@ -55,7 +55,10 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
         role="status" aria-label={summary} className="col-start-2 row-start-1 text-xs tabular-nums">
         <div className="grid w-[min(560px,46vw)] grid-cols-3 gap-6">
             {queues.map(({ queue, kind, label, progressLabel, count, current, paused, working, color }) => {
-                const stop = !paused && (working || count > 0);
+                const canStop = queue === 'proxy'
+                    ? worker && (working || (status.work?.queued ?? 0) > 0)
+                    : working || count > 0;
+                const stop = !paused && canStop;
                 const spinning = stop && working;
                 const action = stop ? `Stop ${label}` : paused ? `Resume ${label}` : `Refresh ${label}`;
                 const percent = Math.max(0, Math.min(100, current?.percent ?? 0));

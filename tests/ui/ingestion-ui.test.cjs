@@ -917,6 +917,15 @@ if (!process.versions.electron) {
             assert.equal(pausedExport.pausedQueues.sync, true, 'Queue pause crosses the real preload and backend');
             const currentStatus = await js("window.desktop.controlQueue('sync', false)");
             assert.equal(currentStatus.pausedQueues.sync, false, 'Queue resume crosses the real preload and backend');
+            statusOverride = { ...currentStatus, revision: currentStatus.revision + 999,
+                work: { ...currentStatus.work, workerEnabled: false, paused: false, encoding: false, current: undefined,
+                    queued: 0, libraryProcessingCount: 5 } };
+            backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
+            await until(() => js(`(() => {
+                const lane = document.querySelector('[data-work-kind="proxy"]');
+                return lane?.textContent === 'Processing5' && !!lane.querySelector('[aria-label="Refresh Processing"]:disabled')
+                    && !lane.querySelector('[aria-label="Stop Processing"]');
+            })()`), 'Five queued Library shots show an idle Processing control when this Worker is off');
             statusOverride = {
                 revision: currentStatus.revision + 1000,
                 completed: 1,
@@ -925,7 +934,7 @@ if (!process.versions.electron) {
                 position: 1,
                 total: 3,
                 tasks: { completed: 2, total: 5, percent: 48, proxiesRemaining: 1, transfersRemaining: 2 },
-                work: {paused:false,busy:true,encoding:true,queued:1,scratchPath:null,current:{id:ingested.id,kind:'proxy',percent:62}},
+                work: {workerEnabled:true,paused:false,busy:true,encoding:true,queued:1,scratchPath:null,current:{id:ingested.id,kind:'proxy',percent:62}},
                 errors: [],
                 libraryPath: join(root, "library"),
                 current: { id: ingested.id, filename: ingested.filename, phase: "transferring", percent: 42, kind:'commit' },
