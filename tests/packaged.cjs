@@ -20,8 +20,14 @@ if (!process.versions.electron) {
             execFileSync('/usr/bin/say',['-v','Samantha','-o',audio,'The blue camera records a clear picture.']);
             fs.symlinkSync(process.env.SHOT_MANAGER_WHISPER_MODEL,join(root,'fixture-model.bin'));
         }
+        // The left channel has speech and an early chime. Only the discarded safety channel rings at six seconds.
+        const stereo = '[1:a]aresample=44100,adelay=2000:all=1,apad,atrim=duration=8[speech];' +
+            '[2:a]aresample=44100,pan=mono|c0=c0,asplit=2[bell][safety];' +
+            '[bell]adelay=200:all=1[first];[speech][first]amix=inputs=2:normalize=0[left];' +
+            '[safety]adelay=6000:all=1,apad,atrim=duration=8[right];[left][right]join=inputs=2:channel_layout=stereo[audio]';
         execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=24',
-            ...(testSpeech ? ['-itsoffset','2','-i',audio,'-vf',"select='lt(t,1)+gte(t,1)*mod(n,2)'",'-fps_mode','passthrough','-bf','0'] : []),
+            ...(testSpeech ? ['-i',audio,'-i','/System/Library/Sounds/Glass.aiff','-filter_complex',stereo,
+                '-map','0:v:0','-map','[audio]','-c:a','alac','-vf',"select='lt(t,1)+gte(t,1)*mod(n,2)'",'-fps_mode','passthrough','-bf','0'] : []),
             '-t',testSpeech ? '8' : '0.3','-c:v','libx264','-pix_fmt','yuv420p',join(root,'source','sample.mp4')]);
         const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,...require('./worker-fixture.cjs').workerEnv(root, '/usr/bin:/bin:/usr/sbin:/sbin')};
         delete env.SHOT_MANAGER_WHISPER_MODEL;
@@ -186,6 +192,9 @@ if (!process.versions.electron) {
             assert.ok(await js(`(() => { const w = document.querySelector('${workerSwitch}'); return w.getAttribute('aria-checked') === 'true' &&
                 w.getAttribute('aria-busy') === 'true' && getComputedStyle(w).opacity === '1'; })()`), 'Switch is visibly on during validation');
             await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('ggml-small.en.bin')`), 'Missing dependency explains why Worker Mode turned off');
+            const setupWarning = await js(`document.querySelector('dialog[role="alertdialog"]').textContent`);
+            assert.match(setupWarning, /brew install ffmpeg whisper\.cpp ollama libtensorflow python/);
+            assert.match(setupWarning, /python3 scripts\/setup-resources\.py worker --installed/);
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
             assert.equal(JSON.parse(fs.readFileSync(join(root,'profile','configuration.json'))).workerMode,false);
             await js(`document.querySelector('dialog[role="alertdialog"] button').click()`);
@@ -220,6 +229,20 @@ if (!process.versions.electron) {
             if (testSpeech) {
                 assert.match(result.recognizerVersion, /^\d+\.\d+\.\d+/);
                 assert.equal(result.durationMs,8000);
+                const insights = JSON.parse(fs.readFileSync(join(root,'export','Insights',id+'.json')));
+                assert.deepEqual(insights.visual.result.frames.map(frame => frame.timeMs), [0, 4958],
+                    'The five-second sample points to the frame actually visible on the VFR timeline');
+                assert.equal(insights.dialogue.result.outcome, 'speech');
+                assert.ok(insights.dialogue.result.cues.some(cue => /camera/i.test(cue.text)));
+                assert.equal(insights.audio.channel, 'left');
+                const windows = insights.sounds.result.windows;
+                assert.ok(windows.some(w => w.startMs <= 1000 && w.endMs > 200 &&
+                    w.labels.some(item => item.label === 'Ding' && item.score >= 0.35)), 'The exported sound evidence locates the left-channel chime');
+                assert.ok(windows.every(w => w.startMs < 6000), 'The right-only safety chime contributes no sound evidence');
+                assert.equal(insights.audio.sampleRateHz, Number(execFileSync('ffprobe', ['-v','error','-select_streams','a:0',
+                    '-show_entries','stream=sample_rate','-of','csv=p=0',target], {env:{...process.env,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin'}})));
+                assert.ok(insights.synthesis.result.tags.every(tag => insights.attributes.tags.includes(tag)));
+                for (const path of Object.values(insights.paths)) assert.ok(fs.existsSync(join(root,'export',path)));
                 const srt = fs.readFileSync(join(root,'export','Transcripts',id+'.srt'),'utf8');
                 assert.match(srt, /camera/i);
                 assert.match(srt, /00:00:0[2-4],\d{3} --> /);

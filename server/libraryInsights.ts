@@ -10,6 +10,6 @@ export async function completedInsights(location: LibraryLocation, id: string) {
     const asset = await readLibraryAsset(location, id, 'insights', 'json', transcriptSizeLimit);
     const report: Insights = JSON.parse(asset.bytes.toString('utf8'));
     if (!isComplete(report, id, await proxyIdentity(join(location.path, id + '.proxy.mov'))))
-        throw new Error('Insights do not match the current proxy. Reprocess this shot.');
+        throw new Error('Insights are incomplete, contain invalid evidence, or do not match the current proxy. Reprocess this shot.');
     return {report, identity: asset.identity};
 }

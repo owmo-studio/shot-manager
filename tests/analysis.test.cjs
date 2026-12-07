@@ -172,6 +172,19 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal((await readMeta()).metadata.frameRate.average,metadata.metadata.frameRate.average);
         assert.deepEqual((await readMeta()).extra,{keep:true});
         assert.deepEqual(done.organization.tags,['manual','interface'], 'Analysis additions survive alongside an unsaved edit and an explicit tag removal');
+        const completeReport = JSON.parse(await fs.readFile(file('insights.json'), 'utf8'));
+        for (const corrupt of [
+            report => { report.visual.result.frames[0].timeMs = report.durationMs + 1; },
+            report => { report.synthesis.result.findings = [{source:'visual', index:10, description:'Interface', importance:5, suggestions:['interface']}]; },
+            report => { report.sounds.result = {outcome:'findings', windows:[{startMs:340,endMs:200,labels:[{label:'Chime',score:0.9}]}]}; },
+        ]) {
+            const report = structuredClone(completeReport);
+            corrupt(report);
+            await fs.writeFile(file('insights.json'), JSON.stringify(report));
+            assert.equal((await refresh()).mediaReadiness.state, 'unavailable', 'Invalid timed evidence must block Export');
+        }
+        await fs.writeFile(file('insights.json'), JSON.stringify(completeReport));
+        assert.equal((await refresh()).mediaReadiness.state, 'filled');
         const edits = await catalogue.preview([id]);
         await writeMeta({...await readMeta(),tags:[...(await readMeta()).tags,'peer']});
         await catalogue.submit(edits.token,[id]);

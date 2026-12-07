@@ -32,13 +32,31 @@ export async function proxyIdentity(path: string) {
 }
 
 export function isComplete(insights: Insights, id: string, identity: string) {
-    return insights?.version === 1 && insights.recipe === analysisRecipe && insights.fingerprint === id &&
-        insights.proxyIdentity === identity && ['complete', 'complete-with-warnings'].includes(insights.status) &&
-        [insights.dialogue, insights.sounds, insights.visual, insights.synthesis].every(stage => stage?.status === 'complete') &&
-        Array.isArray(insights.dialogue?.result?.cues) && ['speech','no-spoken-dialogue','no-audio-stream'].includes(insights.dialogue.result.outcome) &&
-        Array.isArray(insights.sounds?.result?.windows) && Array.isArray(insights.visual?.result?.frames) &&
-        insights.visual.result.frames.length > 0 && Array.isArray(insights.synthesis?.result?.findings) &&
-        Array.isArray(insights.synthesis.result.tags) && insights.synthesis.result.tags.length <= 8;
+    if (insights?.version !== 1 || insights.recipe !== analysisRecipe || insights.fingerprint !== id ||
+        insights.proxyIdentity !== identity || !['complete', 'complete-with-warnings'].includes(insights.status) ||
+        insights.timebase !== 'milliseconds-from-first-picture' || !Number.isSafeInteger(insights.durationMs) || insights.durationMs <= 0 ||
+        ![insights.dialogue, insights.sounds, insights.visual, insights.synthesis].every(stage => stage?.status === 'complete')) return false;
+
+    const dialogue = insights.dialogue?.result, sounds = insights.sounds?.result;
+    const frames = insights.visual?.result?.frames, synthesis = insights.synthesis?.result;
+    const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
+    const time = (ms: number) => Number.isSafeInteger(ms) && ms >= 0 && ms <= insights.durationMs;
+    const interval = (start: number, end: number) => time(start) && time(end) && start < end;
+    if (!Array.isArray(dialogue?.cues) || !['speech','no-spoken-dialogue','no-audio-stream'].includes(dialogue.outcome) ||
+        (dialogue.outcome === 'speech') !== (dialogue.cues.length > 0) ||
+        !dialogue.cues.every(cue => cue && interval(cue.startMs, cue.endMs) && text(cue.text))) return false;
+    if (!Array.isArray(sounds?.windows) || !['findings','no-findings','no-audio-stream'].includes(sounds.outcome) ||
+        (sounds.outcome === 'findings') !== (sounds.windows.length > 0) ||
+        !sounds.windows.every(window => window && interval(window.startMs, window.endMs) && Array.isArray(window.labels) &&
+            window.labels.length > 0 && window.labels.every(label => label && text(label.label) &&
+                Number.isFinite(label.score) && label.score >= 0 && label.score <= 1))) return false;
+    if (!Array.isArray(frames) || !frames.length || !frames.every(frame =>
+        frame && time(frame.timeMs) && frame.timeMs < insights.durationMs && text(frame.description))) return false;
+
+    const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: frames.length};
+    return Array.isArray(synthesis?.tags) && synthesis.tags.length <= 8 && synthesis.tags.every(text) &&
+        Array.isArray(synthesis.findings) && synthesis.findings.every(finding =>
+            finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source]);
 }
 
 async function extractFrames(input: string, scratch: string, duration: number, start: number, signal: AbortSignal) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0-rc.8 - 2026-12-06
+
+- A queued Export follows transcript replacements during Analysis and pins the final transcript after Analysis completes.
+- Media Readiness validates the timestamps and evidence references in completed Insights before Export.
+- The Worker setup warning includes the dependency and model installation commands.
+
 ## 1.7.0-rc.7 - 2026-12-06
 
 - Library thumbnails show separate Proxy and Insights progress bars while a Worker processes a shot. The bottom Processing bar shows overall shot progress, with half allocated to Proxy and half to Insights.

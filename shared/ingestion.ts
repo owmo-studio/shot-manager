@@ -22,6 +22,12 @@ export interface IngestReview {
     clips: { id: string; filename: string; bytes: number; mode: 'new' | 'replace' | 'synced'; proxyReady: boolean; files: { from: string; to: string }[] }[];
 }
 
+export function workerSetupWarning(missing: string[]) {
+    return ['Worker Mode turned off.', ...missing, '', 'From the Shot Manager checkout, run:',
+        'brew install ffmpeg whisper.cpp ollama libtensorflow python',
+        'python3 scripts/setup-resources.py worker --installed', '', 'Then turn Worker Mode on again.'].join('\n');
+}
+
 export interface IngestStatus {
     revision: number;
     libraryPath?: string | null;

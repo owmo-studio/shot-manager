@@ -162,7 +162,10 @@ export class LibraryCatalogue {
                 const path = join(location.path, libraryAssetName(id, 'proxy', 'mov'));
                 checkReviewedMedia(path, proxy, await exportFileIdentity(path, location));
             }
-            const result = updateTranscript ? await this.transcriptResult(location, id) : undefined;
+            // A running Analysis may replace a checkpoint between the exporter's poll and this read.
+            // Use the same retry-on-replacement as a Library refresh until completion pins the transcript.
+            if (updateTranscript && !insights) await this.observeProcessingResult(location, entry, 'transcript', entry.transcript);
+            const result = updateTranscript && insights ? await this.transcriptResult(location, id) : undefined;
             if (result && result.identity !== transcript) throw new Error('Transcript changed after review.');
             if (insights) {
                 const ready = await completedInsights(location, id);

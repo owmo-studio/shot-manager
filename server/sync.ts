@@ -224,29 +224,29 @@ export class LibrarySync {
             check: async () => {
                 const proxy = capture.files[1];
                 const subtitle = capture.subtitle!;
-                const [identity, result] = await Promise.all([exportFileIdentity(proxy.from, library), libraryFileIdentity(subtitle.from)]);
+                const identity = await exportFileIdentity(proxy.from, library);
+                const insights = identity ? await completedInsights(library, capture.id) : undefined;
+                // Only pin a transcript sampled after Analysis has published its completion record.
+                const result = await libraryFileIdentity(subtitle.from);
                 if (!this.waiting.has(job)) return;
                 if (proxy.sourceIdentity) checkReviewedMedia(proxy.from, proxy.sourceIdentity, identity);
                 if (identity && !Number(identity.split(':')[2])) throw new Error('Library proxy is empty.');
                 if (subtitle.source && subtitle.source !== result) throw new Error('Transcript changed after review.');
-                if (identity && !proxy.sourceIdentity || result && !subtitle.source) {
+                if (!insights && (identity && !proxy.sourceIdentity || result && !subtitle.source)) {
                     await this.catalogue.observeExportResults(library, capture.id, identity, result);
                     if (!this.waiting.has(job)) return;
-                    if (identity) {
-                        proxy.sourceIdentity = identity;
-                        proxy.bytes = Number(identity.split(':')[2]);
-                    }
-
                 }
-                if (identity && result) {
-                    const insights = await completedInsights(library, capture.id);
-                    if (insights && this.waiting.has(job)) {
-                        await this.catalogue.observeExportResults(library, capture.id, identity, result, insights.identity);
-                        subtitle.source = result;
-                        capture.insights!.identity = insights.identity; wake();
-                    }
+                if (identity && !proxy.sourceIdentity) {
+                    proxy.sourceIdentity = identity;
+                    proxy.bytes = Number(identity.split(':')[2]);
                 }
-                else if (!identity && waitingForProxy && Date.now() - renewed > 20000) {
+                if (insights && result) {
+                    await this.catalogue.observeExportResults(library, capture.id, identity, result, insights.identity);
+                    if (!this.waiting.has(job)) return;
+                    subtitle.source = result;
+                    capture.insights!.identity = insights.identity;
+                    wake();
+                } else if (!identity && waitingForProxy && Date.now() - renewed > 20000) {
                     renewed = Date.now();
                     // A missed request lease leaves the submitted Export waiting for the proxy.
                     renewal = store.change(library, capture.id, 'request', token).catch(() => false);

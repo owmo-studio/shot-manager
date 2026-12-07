@@ -3,7 +3,7 @@ import { setPriority } from 'node:os';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppConfiguration } from '../shared/desktop';
-import type { IngestStatus } from '../shared/ingestion';
+import { workerSetupWarning, type IngestStatus } from '../shared/ingestion';
 import type { VideoShot } from '../shared/shots';
 import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
@@ -159,9 +159,7 @@ export class ProxyQueue {
         if (!this.workerEnabled) {
             this.checkedEnabled = false;
             this.analyzer.stop();
-            this.onRequirementsWarning?.('Worker Mode turned off. ' + this.missingRequirements.join(', ') +
-                '. Run `brew install ffmpeg whisper.cpp ollama libtensorflow python` and ' +
-                '`python3 scripts/setup-resources.py worker --installed`, then turn Worker Mode on again.');
+            this.onRequirementsWarning?.(workerSetupWarning(this.missingRequirements));
         }
         this.onChange?.();
     }

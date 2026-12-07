@@ -427,7 +427,14 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await queue.controlQueue('sync', true);
         await submit([remoteId]);
         await until(async () => (await card()).remoteProxy);
-        await fs.writeFile(join(library, remoteFiles[1]), original.get(remoteFiles[1]));
+        await catalogue.refresh(true);
+        const checkpoint = join(library, remoteFiles[1]);
+        await fs.writeFile(checkpoint, original.get(remoteFiles[1]));
+        const provisional = await loaded.exports.libraryFileIdentity(checkpoint);
+        await fs.writeFile(checkpoint + '.next', original.get(remoteFiles[1]));
+        await fs.rename(checkpoint + '.next', checkpoint);
+        // Simulate publication between the waiting exporter's stat and its catalogue read.
+        await catalogue.observeExportResults(await loaded.exports.inspectLibrary(library), remoteId, null, provisional);
         await until(async () => (await card()).transcriptState === 'speech');
         const halfway = await card();
         assert.equal(halfway.remoteProxy, true);
