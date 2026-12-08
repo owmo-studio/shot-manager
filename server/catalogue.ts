@@ -1,3 +1,4 @@
+import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { isDeepStrictEqual } from 'node:util';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -11,7 +12,7 @@ import { ingestAttributes } from '../shared/ingestion';
 import { organizationKey } from '../shared/organization';
 import type { OrganizationAction } from '../shared/organization';
 import type { ShotDetails, VideoShot } from '../shared/shots';
-import { libraryFileIdentity, listLibrary, readLibraryAsset, readLibraryMetadata } from './library';
+import { libraryFileIdentity, listLibrary, readLibraryAsset, readLibraryMetadata, readListedMetadata } from './library';
 import type { LibraryLocation } from './library';
 import type { ShotScanner } from './scanner';
 import { ingestionSignature } from './scanner';
@@ -368,7 +369,7 @@ export class LibraryCatalogue {
                             const identity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'metadata', 'json')));
                             const cached = previous && identity && this.metadataIdentities.get(id) === identity;
                             const { metadata, identity: verifiedIdentity } = cached ? { metadata: previous.metadata, identity }
-                                : await readLibraryMetadata(location, id);
+                                : await readListedMetadata(location, id, signal);
                             metadataIdentities.set(id, verifiedIdentity);
                             const names = listing.assets.get(id)!;
                             const sources = names.filter(name => parseLibraryAssetName(name)?.role === 'source');
@@ -1094,8 +1095,18 @@ export class LibraryCatalogue {
     }
     async details(id: string): Promise<ShotDetails> {
         await this.load(); const { metadata: m, source } = this.selected([id])[0];
-        return { file: { filename: m.originalFilename, path: join(this.state.path!, source ?? ''), bytes: m.bytes },
-            metadata: m.metadata, fingerprint: m.fingerprint, embeddedMetadata: [{ label: 'Library metadata', format: 'json', text: JSON.stringify(m, null, 2) }], mediaInfo: null, errors: [] };
+        const details: ShotDetails = { file: { filename: m.originalFilename, path: join(this.state.path!, source ?? ''), bytes: m.bytes },
+            metadata: m.metadata, fingerprint: m.fingerprint, embeddedMetadata: [], libraryRecord: JSON.stringify(m, null, 2), mediaInfo: null, errors: [] };
+        try {
+            const location = await this.inspect();
+            if (location.path !== this.state.path) throw new Error('The Library changed. Refresh it first.');
+            if (await libraryFileIdentity(join(location.path, libraryAssetName(id, 'embedded', 'json')))) {
+                details.embeddedMetadata = await readEmbeddedSnapshot(location, id);
+                const container = details.embeddedMetadata.find(section => section.label === 'Container and stream metadata');
+                if (container) details.mediaInfo = JSON.parse(container.text);
+            } else details.errors.push('No embedded metadata snapshot was saved for this shot.');
+        } catch (error) { details.errors.push(error instanceof Error ? error.message : 'Cannot read embedded metadata.'); }
+        return details;
     }
     stopRefreshing() { this.scanShutdown.abort(); }
     async close() { this.stopRefreshing(); await this.refreshRun; await this.pending; }

@@ -1,3 +1,4 @@
+import { publishEmbeddedSnapshot, readEmbeddedSnapshot } from './embeddedSnapshot';
 import { withMetadataPublication } from './libraryProcessing';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -25,7 +26,7 @@ const pauseTransfer = Symbol('pause transfer queue');
 type Capture = Awaited<ReturnType<ShotScanner['captureIngest']>>;
 interface Entry {
     capture: Capture;
-    names: [string, string, string];
+    names: [string, string, string, string];
     existing: Record<string, string | null>;
     transferred?: Record<string, string | null>;
 }
@@ -262,7 +263,7 @@ export class IngestQueue {
     private names(capture: Capture): Entry['names'] {
         const extension = extname(capture.shot.filename).toLowerCase();
         if (!/^\.[a-z0-9]+$/.test(extension)) throw new Error('Unsupported source filename extension.');
-        return [libraryAssetName(capture.shot.id, 'source', extension.slice(1)), libraryAssetName(capture.shot.id, 'thumb', 'jpg'), libraryAssetName(capture.shot.id, 'metadata', 'json')];
+        return [libraryAssetName(capture.shot.id, 'source', extension.slice(1)), libraryAssetName(capture.shot.id, 'thumb', 'jpg'), libraryAssetName(capture.shot.id, 'metadata', 'json'), libraryAssetName(capture.shot.id, 'embedded', 'json')];
     }
 
     private async existing(location: LibraryLocation, id: string, names: Entry['names'], listing?: LibraryListing) {
@@ -312,7 +313,7 @@ export class IngestQueue {
                 id: entry.capture.shot.id, filename: entry.capture.shot.filename, bytes: entry.capture.shot.bytes + entry.capture.thumbnail.length,
                 mode: entry.names.some(name => entry.existing[name]) ? 'replace' : 'new',
                 proxyReady: false,
-                files: entry.names.map((name, index) => ({ from: index === 0 ? entry.capture.path : index === 1 ? 'Current thumbnail' : 'Shot metadata', to: join(location.path, name) })),
+                files: entry.names.filter((name, index) => index !== 3 || !entry.existing[name]).map((name, index) => ({ from: [entry.capture.path, 'Current thumbnail', 'Shot metadata', 'Embedded metadata'][index], to: join(location.path, name) })),
             })).concat(retirements.map(entry => ({ id: entry.id, filename: entry.filename, bytes: 0, mode: 'synced' as const,
                 proxyReady: true, files: [] }))) };
         } finally { this.working = false; }
@@ -679,10 +680,18 @@ export class IngestQueue {
             const publish = async (active: AbortSignal) => {
                 if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
                 active.throwIfAborted();
+                const snapshotName = entry.names[3];
+                if (!entry.existing[snapshotName] && !entry.transferred?.[snapshotName]) {
+                    await publishEmbeddedSnapshot(location, shot.id, entry.capture.embeddedMetadata, async () => {
+                        active.throwIfAborted();
+                        await validate();
+                    });
+                    (entry.transferred ??= {})[snapshotName] = await libraryFileIdentity(join(location.path, snapshotName));
+                } else await readEmbeddedSnapshot(location, shot.id);
+                active.throwIfAborted();
                 await rename(temporaryJSON, metadataPath);
             };
-            if (previous) await withMetadataPublication(location, shot.id, signal, publish);
-            else await publish(signal);
+            await withMetadataPublication(location, shot.id, signal, publish);
             // Publication is the completion boundary. A concurrent Stop must preserve this success.
             await this.scanner.markIngested(shot.id, { libraryPath: location.path, signature, thumbnailDigest: shot.thumbnailDigest, ingestedAt });
             if (this.libraryRefresh?.path === location.path) {

@@ -78,6 +78,20 @@ async function* candidates(source: DiscoveryRequest, signal: AbortSignal, warn: 
     }
 }
 
+export async function probeContainer(original: string, signal: AbortSignal) {
+    const { stdout } = await execute("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-show_format", "-show_streams", "-of", "json", "-i", original], { timeout: 8000, maxBuffer: 1024 * 1024, signal });
+    const parsed = JSON.parse(stdout);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid media metadata");
+    return parsed as Record<string, unknown>;
+}
+
+export function metadataSections(embedded: Awaited<ReturnType<typeof readEmbeddedContainer>>, mediaInfo?: Record<string, unknown>) {
+    const embeddedMetadata: EmbeddedMetadata[] = embedded.xml.map((xml, index) => ({ label: 'Embedded XML ' + (index + 1), format: "xml", text: xml }));
+    if (embedded.tracks.length) embeddedMetadata.push({ label: "Embedded container declarations and timing", format: "json", text: JSON.stringify(embedded.tracks, null, 2) });
+    if (mediaInfo) embeddedMetadata.push({ label: "Container and stream metadata", format: "json", text: JSON.stringify(mediaInfo, null, 2) });
+    return embeddedMetadata;
+}
+
 export async function discoverShots(source: DiscoveryRequest, signal: AbortSignal, found: (result: DiscoveredShot) => void | Promise<void>, warn: (message: string) => void, files?: string[]): Promise<void> {
     for await (const original of files ?? candidates(source, signal, warn)) {
         signal.throwIfAborted();
@@ -89,10 +103,7 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
             let mediaInfo: Record<string, unknown> | undefined;
             const warnings: string[] = [];
             try {
-                const { stdout } = await execute("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-show_format", "-show_streams", "-of", "json", "-i", original], { timeout: 8000, maxBuffer: 1024 * 1024, signal });
-                const parsed = JSON.parse(stdout);
-                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid media metadata");
-                mediaInfo = parsed;
+                mediaInfo = await probeContainer(original, signal);
             } catch {
                 signal.throwIfAborted();
                 warnings.push("Media metadata unavailable. The file may be unsupported, damaged, or FFprobe unavailable.");
@@ -103,9 +114,7 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
             const durationValue = (mediaInfo?.format as { duration?: unknown } | undefined)?.duration;
             const duration = durationValue === undefined ? NaN : Number(durationValue);
             const durationSeconds = Number.isFinite(duration) && duration >= 0 ? duration : null;
-            const embeddedMetadata: EmbeddedMetadata[] = embedded.xml.map((xml, index) => ({ label: 'Embedded XML ' + (index + 1), format: "xml", text: xml }));
-            if (embedded.tracks.length) embeddedMetadata.push({ label: "Embedded container declarations and timing", format: "json", text: JSON.stringify(embedded.tracks, null, 2) });
-            if (mediaInfo) embeddedMetadata.push({ label: "Container and stream metadata", format: "json", text: JSON.stringify(mediaInfo, null, 2) });
+            const embeddedMetadata = metadataSections(embedded, mediaInfo);
             signal.throwIfAborted();
             const current = await stat(original);
             if (videoFileVersion(current) !== videoFileVersion(info)) {

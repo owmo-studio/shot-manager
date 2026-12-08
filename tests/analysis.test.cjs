@@ -61,13 +61,14 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const summarize = () => analyzer.summarize([{source:'visual', index:0, text:'Fixture'}], new AbortController().signal);
         try {
             const budgets = [];
+            let answer = '{"nominations":[]}';
             let reasons = ['length','length'];
             global.fetch = async (_url, options) => {
                 budgets.push(JSON.parse(options.body).options.num_predict);
                 const reason = reasons.shift();
                 assert.ok(reason, 'Unexpected extra model request');
                 return Response.json({done:true, done_reason:reason,
-                    message:{content:reason === 'stop' ? '{"nominations":[]}' : '{"nominations":['}});
+                    message:{content:reason === 'stop' ? answer : '{"nominations":['}});
             };
             await assert.rejects(summarize(), /4096-token output limit/);
             assert.deepEqual(budgets, [1400,4096]);
@@ -77,6 +78,15 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             reasons = ['unload']; budgets.length = 0;
             await assert.rejects(summarize(), /incomplete result/);
             assert.deepEqual(budgets, [1400]);
+            const frame = join(root, 'vision-test.jpg');
+            await fs.writeFile(frame, 'fixture');
+            reasons = ['length','stop']; budgets.length = 0;
+            answer = '{"description":"A keyboard."}';
+            assert.equal(await analyzer.describeFrame(frame, new AbortController().signal), 'A keyboard.');
+            assert.deepEqual(budgets, [1400,4096]);
+            reasons = ['length','length']; budgets.length = 0;
+            await assert.rejects(analyzer.describeFrame(frame, new AbortController().signal), /4096-token output limit/);
+            assert.deepEqual(budgets, [1400,4096]);
         } finally { global.fetch = originalFetch; }
         // An interpreter error must surface the model-loader cause rather than the embedded adapter source.
         const original = process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
@@ -203,7 +213,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const {readFile}=fs;
         const partial=JSON.parse(await readFile(file('insights.json'),'utf8'));
         assert.equal(partial.dialogue.result.outcome,'no-audio-stream');
-        assert.equal(partial.visual.result.frames[0].timeMs,300);
+        assert.equal(partial.visual.result.frames[0].timeMs,500);
         assert.equal(partial.sounds.result.outcome,'no-audio-stream');
         assert.equal(partial.status,'partial');
         const token=randomUUID();
@@ -211,6 +221,10 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         finish(); finish=undefined;
         await until(shot=>shot.analysisTasks.shot==='error');
         assert.equal((await refresh()).mediaReadiness.state,'unavailable');
+        const priorRC = JSON.parse(await readFile(file('insights.json'),'utf8'));
+        assert.equal(priorRC.visual.result.sampling, 'adaptive-2hz-1-per-second-v1');
+        priorRC.visual.result.sampling = 'adaptive-2hz-v1';
+        await fs.writeFile(file('insights.json'), JSON.stringify(priorRC));
         fail=false; await catalogue.refresh(false, id);
         await until(()=>finish);
         await catalogue.update([id],{field:'notes',operation:'set',value:'Pending review note'});
@@ -224,8 +238,10 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.deepEqual((await readMeta()).extra,{keep:true});
         assert.deepEqual(done.organization.tags,['manual','interface'], 'Analysis additions survive alongside an unsaved edit and an explicit tag removal');
         const completeReport = JSON.parse(await fs.readFile(file('insights.json'), 'utf8'));
+        assert.equal(completeReport.visual.result.sampling, 'adaptive-2hz-v1', 'Resumed RC23 evidence retains its original sampling method');
         for (const corrupt of [
             report => { report.visual.result.frames[0].timeMs = report.durationMs + 1; },
+            report => { report.visual.result.frames[0].sampleSpanMs = [500,0]; },
             report => { report.synthesis.result.findings = [{source:'visual', index:10, description:'Interface', importance:5, suggestions:['interface']}]; },
             report => { report.sounds.result = {outcome:'findings', windows:[{startMs:340,endMs:200,labels:[{label:'Chime',score:0.9}]}]}; },
         ]) {
@@ -273,7 +289,8 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.deepEqual((await readMeta()).tags,['manual','interface','peer','repair']);
         const video = join(root,'six-seconds.mov'), samples = await fs.mkdtemp(join(root,'samples-'));
         await require('node:util').promisify(require('node:child_process').execFile)('ffmpeg',
-            ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-t','6',video]);
+            ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-vf',
+                "drawbox=c=black:t=fill:enable='lt(t,3)'",'-t','6',video]);
         const vision = new mod.exports.TranscriptAnalyzer();
         vision.describeFrame = async path => { if(path.endsWith('000001.jpg')) throw Error('Unreadable sample'); return 'White field'; };
         vision.summarize = async () => ({findings:[],tags:[]});
@@ -281,15 +298,27 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             scratch:samples,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.equal(warningsOnly.status,'complete-with-warnings');
-        assert.match(warningsOnly.warnings[0],/0 ms: Unreadable sample/);
-        assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:5000,description:'White field'}]);
+        assert.match(warningsOnly.warnings[0],/1500 ms: Unreadable sample/);
+        assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:4500,sampleSpanMs:[3000,5500],description:'White field'}]);
         // A 14-minute proxy exceeds the old FFmpeg expression depth. Hold the
-        // frame at 3s through the 5s sample to also exercise variable-rate timing.
+        // frame at 3s across several grid points to also exercise variable-rate timing.
         const longVideo = join(root, 'long.mov');
         const longScratch = await fs.mkdtemp(join(root, 'long-samples-'));
         const ffmpeg = require('node:util').promisify(require('node:child_process').execFile);
-        await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=32x32:r=1:d=847',
-            '-vf',"select='not(between(n,4,6))'",'-fps_mode','vfr','-c:v','libx264','-bf','0',longVideo]);
+        // A pan begins between whole seconds, then changes on every half-second check.
+        const panVideo = join(root, 'pan.mov'), panScratch = await fs.mkdtemp(join(root, 'pan-'));
+        await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i',
+            "nullsrc=s=256x64:r=2:d=4,geq=lum='X':cb=128:cr=128,crop=64:64:x='min(192,max(0,(t-1)*96))':y=0",
+            '-c:v','libx264',panVideo]);
+        vision.describeFrame = async () => 'Pan fixture';
+        const panReport = await mod.exports.analyzeShot({input:panVideo,id,identity:await mod.exports.proxyIdentity(panVideo),
+            scratch:panScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            publish:async()=>{},progress:()=>{}});
+        assert.deepEqual(panReport.visual.result.frames.map(frame => [frame.timeMs,frame.sampleSpanMs]),
+            [[500,[0,1000]],[1500,[1500,1500]],[2000,[2000,2000]],[3500,[3000,3500]]]);
+        assert.equal((await fs.readdir(panScratch)).filter(name => name.endsWith('.jpg')).length, 4);
+        await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','color=white:s=32x32:r=1:d=847',
+            '-vf',"drawbox=c=black:t=fill:enable='mod(n,2)',select='not(between(n,4,5))'",'-fps_mode','vfr','-c:v','libx264','-bf','0',longVideo]);
         vision.describeFrame = async path => {
             assert.ok((await fs.stat(path)).size > 0);
             return 'Test frame';
@@ -299,11 +328,21 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             publish:async()=>{},progress:()=>{}});
         assert.equal(longReport.status, 'complete');
         assert.deepEqual(longReport.visual.result.frames.map(frame => frame.timeMs),
-            Array.from({length:170}, (_, i) => i === 1 ? 3000 : i * 5000));
-        // Independently seek the held frame and compare it to the second output image.
+            Array.from({length:847}, (_, i) => i * 1000).filter(ms => ms !== 4000 && ms !== 5000));
+        // Independently seek the held frame and compare it to the corresponding output image.
         const reference = join(root, 'reference.jpg');
         await ffmpeg('ffmpeg', ['-v','error','-ss','3','-i',longVideo,'-frames:v','1','-q:v','3',reference]);
-        assert.deepEqual(await fs.readFile(join(longScratch, 'frame-000002.jpg')), await fs.readFile(reference));
+        assert.deepEqual(await fs.readFile(join(longScratch, 'frame-000004.jpg')), await fs.readFile(reference));
+        // A static half-hour shot requires 3,600 cheap checks but only one JPEG.
+        const staticClip = join(root, 'static.mov');
+        const staticScratch = await fs.mkdtemp(join(root,'static-samples-'));
+        await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','color=blue:s=32x32:r=2:d=1800',
+            '-c:v','libx264',staticClip]);
+        const staticReport = await mod.exports.analyzeShot({input:staticClip,id,identity:await mod.exports.proxyIdentity(staticClip),
+            scratch:staticScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            publish:async()=>{},progress:()=>{}});
+        assert.deepEqual(staticReport.visual.result.frames,[{timeMs:900000,sampleSpanMs:[0,1799500],description:'Test frame'}]);
+        assert.deepEqual((await fs.readdir(staticScratch)).filter(name => name.endsWith('.jpg')), ['frame-000001.jpg']);
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
         const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};

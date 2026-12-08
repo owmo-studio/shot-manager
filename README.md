@@ -81,9 +81,21 @@ Commit copies the full-resolution video as-is and leaves the original in place. 
 <id>.transcript.json  Completed transcription or no-transcript result
 <id>.thumb.jpg        Selected thumbnail
 <id>.metadata.json    Original filename, technical details, and your shot attributes
+<id>.embedded.json    Original Import inspector sections (camera XML, container and stream details)
 ```
 
 Shot Manager writes the JSON after the source and thumbnail transfers succeed. After the receipt is saved, the shot leaves Import and appears in Library. You can then eject the source, even with every worker offline.
+
+**Embedded metadata** shows the same snapshot in Import and Library. Viewing a committed shot reads the snapshot, not the video. The separate **Library record** contains Shot Manager’s editable attributes and ingestion information.
+
+For a Library created before snapshots were saved, run the one-time backfill from this checkout after `npm run build`. Without `--apply` it inventories JSON records only:
+
+```sh
+node out/main/backfill-embedded.cjs "/absolute/path/to/library"
+node out/main/backfill-embedded.cjs --apply "/absolute/path/to/library"
+```
+
+The second command inspects only originals missing a snapshot. Existing snapshots are not replaced. It does not rebuild proxies or Insights, modify shot attributes, or queue work. For older shots, FFprobe’s filename reflects the stored Library original rather than the original import path.
 
 ### Menu bar
 
@@ -97,11 +109,11 @@ Enable **Worker Mode** beside Processing on each Mac that should pick up Library
 
 Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. If Proxy or Insights fails, its icon returns to not ready. Click the red **!** on Media Readiness to requeue that shot, or use **Refresh Library** or **Refresh Processing** to retry failed shots across the Library. Worker Mode can stay off on the Mac requesting the retry. Diagnostics contains the error details. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
 
-Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and samples one frame every five seconds, or the midpoint of a shorter shot. Whisper aligns spoken dialogue to the picture. YAMNet classifies sound windows. Ollama describes individual frames. The local text model nominates search terms separately from dialogue, sound and visual observations. It then scores each term against the cited evidence on a common scale. Up to ten entries scoring 4 or 5 are selected across all sources. Selection happens before compound entries are split into searchable words and merged into the shot’s tags. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
+Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and checks the picture every half second. The Worker compares small previews in memory and picks the middle frame of each visually similar run. It saves at most one local JPEG per second of footage for Ollama, preferring the longer run when two land in the same second. There is no special opening or closing sample. Whisper aligns spoken dialogue to the picture. YAMNet classifies sound windows. Ollama describes individual frames. The local text model nominates search terms separately from dialogue, sound and visual observations. It then scores each term against the cited evidence on a common scale. Up to ten entries scoring 4 or 5 are selected across all sources. Selection happens before compound entries are split into searchable words and merged into the shot’s tags. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
 
 Media Readiness requires both the proxy and completed Analysis. No audio, no dialogue, no sound findings, or completion with warnings can all be ready. A failed stage holds that shot’s Export. Retry reuses valid stage results. Other ready shots can export while it waits.
 
-In each exported Insights file, `dialogue.result.cues` contains verbatim speech, `sounds.result.windows` contains scored labels for each inspected interval, and `visual.result.frames` contains descriptions at sampled frame times. All times are integer milliseconds from the first playable picture. Each item in `synthesis.result.findings` names its evidence source and the zero-based index into the corresponding array. For grouped dialogue, an optional inclusive `endIndex` identifies the last cue. In new analyses, `synthesis.result.tagJudge.candidates` records each nominated entry, its common score (0 for insufficient support, 1–5 for search usefulness), and its indexes into `findings`. `selectedEntries` in the same object lists the chosen entries before splitting. The SRT separately uses the source timecode for Resolve.
+In each exported Insights file, `dialogue.result.cues` contains verbatim speech, `sounds.result.windows` contains scored labels for each inspected interval, and `visual.result.frames` contains descriptions at the exact representative frame times (`timeMs`). With adaptive sampling, each `sampleSpanMs` pair gives the first and last similar sampled frame timestamps, inclusive; this is not an action duration or a suggested cut. All times are integer milliseconds from the first playable picture. Each item in `synthesis.result.findings` names its evidence source and the zero-based index into the corresponding array. For grouped dialogue, an optional inclusive `endIndex` identifies the last cue. In new analyses, `synthesis.result.tagJudge.candidates` records each nominated entry, its common score (0 for insufficient support, 1–5 for search usefulness), and its indexes into `findings`. `selectedEntries` in the same object lists the chosen entries before splitting. The SRT separately uses the source timecode for Resolve.
 
 ### Reprocess Library shots
 

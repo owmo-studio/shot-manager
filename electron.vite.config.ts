@@ -10,7 +10,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('desktop/main.ts'),
-          backend: resolve('server/index.ts')
+          backend: resolve('server/index.ts'),
+          'backfill-embedded': resolve('scripts/backfill-embedded.ts')
         },
         external: ['fastify'],
         output: { format: 'cjs', entryFileNames: '[name].cjs' }

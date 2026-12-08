@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, mkdtemp, open, unlink, rmdir, statfs } from 'node:fs/promises';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
@@ -19,6 +19,7 @@ import { transcriptSizeLimit, validateTranscript, type TranscriptResult } from '
 import { encodeProxy, minimumFreeBytes } from './proxies';
 
 const execute = promisify(execFile);
+const recordTimeoutMs = 10_000;
 export const leaseMs = 90_000;
 type Operation = 'queue' | 'request' | 'withdraw' | 'claim' | 'renew' | 'release' | 'fail' | 'publish' | 'checkpoint' | 'merge-tags' | 'finish-analysis' | 'retry';
 export interface ProcessingRecord { version: 1; queuedAt?: number; recipe?: string; inputIdentity?: string; completed?: boolean; hasInsights?: boolean; requests: Record<string, number>; claim?: { token: string; until: number; stage?: string; percent?: number }; error?: string }
@@ -51,8 +52,13 @@ function recordArgs(location: LibraryLocation, id: string, kind: WorkerTask, ope
 
 async function recordCommand(location: LibraryLocation, id: string, kind: WorkerTask, operation: Operation | 'read' | 'review-reset' | 'reset',
     token: string, duration: number, details: string[] = []) {
-    const result = await execute('/usr/bin/perl', recordArgs(location, id, kind, operation, token, duration, details), { timeout: 10000, maxBuffer: 65537 }).catch(error => {
-        const message = String(error.stderr || 'Could not access the Library processing record.').trim();
+    const result = await execute('/usr/bin/perl', recordArgs(location, id, kind, operation, token, duration, details), { timeout: recordTimeoutMs, maxBuffer: 65537 }).catch(error => {
+        const detail = String(error.stderr || '').trim();
+        if (error.killed && error.signal === 'SIGTERM' && !error.code) {
+            throw new AppError(`Library ${kind} record operation "${operation}" timed out after ${recordTimeoutMs / 1000}s.${detail ? ' ' + detail : ''}`,
+                'PROCESSING_RECORD_TIMEOUT', 'unknown');
+        }
+        const message = detail || `Library ${kind} record operation "${operation}" failed (${error.code ?? error.signal ?? 'no exit status'}).`;
         if (error.code === 75) throw new AppError(message, 'SHOT_IN_USE', 'failed', 409);
         if (error.code === 76) throw new AppError(message, 'QUEUE_PUBLICATION_UNCONFIRMED');
         throw new Error(message);
@@ -156,6 +162,7 @@ export class ProcessingStore {
         const source = join(location.path, shot.relativePath);
         const target = join(location.path, prefix(shot.id, this.kind) + '.' + token + '.partial');
         const sourceIdentity = await processingFileIdentity(source);
+        let confirmedUntil = performance.now() + this.duration;
         if (!sourceIdentity || !await this.change(location, shot.id, 'claim', token, '', basename(source))) return false;
         const controller = new AbortController();
         const combined = AbortSignal.any([controller.signal, signal]);
@@ -163,16 +170,27 @@ export class ProcessingStore {
         let partialIdentity: string | undefined;
         let expectedBytes = 0;
         let percent = 0, stage = '';
-        const renew = () => this.change(location, shot.id, 'renew', token, String(percent), stage);
+        const extendClaim = async () => {
+            const started = performance.now();
+            const extend = () => this.change(location, shot.id, 'renew', token, String(percent), stage);
+            let owned: boolean;
+            try { owned = await extend(); }
+            catch (error) {
+                // Only repeat a token-checked renewal, never a publish or a new claim.
+                if (!(error instanceof AppError && error.code === 'PROCESSING_RECORD_TIMEOUT') || performance.now() >= confirmedUntil) throw error;
+                combined.throwIfAborted();
+                owned = await extend();
+            }
+            if (!owned) throw new Error('Processing claim expired or changed owner.');
+            confirmedUntil = started + this.duration;
+        };
         let renewal: Promise<void> | undefined;
+        const renew = () => renewal ??= extendClaim().catch(error => {
+            const reason = error instanceof Error ? error.message : String(error);
+            controller.abort(new Error('Could not renew the processing claim: ' + reason));
+        }).finally(() => { renewal = undefined; });
         const heartbeat = setInterval(() => {
-            if (renewal) return;
-            renewal = renew().then(ok => {
-                if (!ok) throw new Error('Processing claim expired.');
-            }).catch(error => {
-                const reason = error instanceof Error ? error.message : String(error);
-                controller.abort(new Error('Could not renew the processing claim: ' + reason));
-            }).finally(() => { renewal = undefined; });
+            if (!combined.aborted && !renewal) void renew();
         }, Math.max(20, Math.floor(this.duration / 3)));
         try {
             claimed();
@@ -200,20 +218,26 @@ export class ProcessingStore {
                     const staged = target.slice(0, -'.partial'.length) + '.' + role + '.partial';
                     const file = await open(staged, 'wx', 0o600);
                     const owned = fileKey(await file.stat({bigint: true}));
+                    let published = false;
                     try {
                         const bytes = Buffer.from(JSON.stringify(result));
                         if (bytes.length > transcriptSizeLimit) throw new Error('Analysis output exceeds supported size.');
                         await file.writeFile(bytes);
-                        if (location.mount.endsWith(':smbfs')) await file.sync();
+                        const onShare = location.mount.endsWith(':smbfs');
+                        if (onShare) await file.sync();
                         const key = owned + ':' + bytes.length;
                         await file.close();
                         combined.throwIfAborted();
-                        if (!await this.change(location, shot.id, 'checkpoint', token, role, basename(source), key))
+                        if (!await this.change(location, shot.id, 'checkpoint', token, role, basename(source), key,
+                            onShare ? createHash('sha256').update(bytes).digest('hex') : ''))
                             throw new Error('Analysis claim expired.');
+                        published = true;
                     } finally {
                         await file.close();
-                        await this.validate(location);
-                        if ((await processingFileIdentity(staged))?.split(':').slice(0, 2).join(':') === owned) await unlink(staged);
+                        if (!published) {
+                            await this.validate(location);
+                            if ((await processingFileIdentity(staged))?.split(':').slice(0, 2).join(':') === owned) await unlink(staged);
+                        }
                     }
                 };
                 const report = await analyzeShot({id: shot.id, input: proxy, identity, previous, transcript, scratch,
@@ -236,7 +260,8 @@ export class ProcessingStore {
                 progress(value);
             });
             combined.throwIfAborted();
-            if (!await renew()) return false;
+            await renew();
+            combined.throwIfAborted();
             const output = await open(target, 'wx', 0o600);
             try {
                 partialIdentity = fileKey(await output.stat({ bigint: true }));

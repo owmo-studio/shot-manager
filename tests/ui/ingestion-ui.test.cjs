@@ -780,7 +780,7 @@ if (!process.versions.electron) {
                 "Restored Library did not recover app status",
             );
             // Externally deleted dummy Library files must become New on an explicit refresh.
-            for (const suffix of ["source.mp4", "thumb.jpg", "metadata.json"])
+            for (const suffix of ["source.mp4", "thumb.jpg", "metadata.json", "embedded.json"])
                 fs.unlinkSync(join(root, "library", `${ingested.id}.${suffix}`));
             await until(()=>js(`!document.querySelector('header [aria-label="Refresh Library"]').disabled`),'Library refresh settles after reconnect');
             await click('Refresh Library');

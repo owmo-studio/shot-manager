@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { open, stat, writeFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { extractFrames, visualSamplingMethod, type SampleSpan } from './visualSampling';
 import { inspectProxySource } from './proxyMedia';
 import { analyzeSound } from './soundAnalysis';
 import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript,
@@ -13,14 +14,18 @@ import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
 export interface SoundWindow { startMs: number; endMs: number; labels: { label: string; score: number }[] }
-interface Frame { timeMs: number; description: string }
+interface Frame { timeMs: number; sampleSpanMs?: SampleSpan; description: string }
+// A completed denser adaptive pass remains valid evidence when resuming a shot.
+function isAdaptiveSampling(method?: string) {
+    return method === visualSamplingMethod || method === 'adaptive-2hz-v1';
+}
 interface Stage<T> { status: 'complete' | 'failed'; model: string; result?: T; warnings?: string[]; error?: string }
 export interface Insights {
     version: 1; recipe: string; fingerprint: string; proxyIdentity: string; durationMs: number; audio?: { stream: '0:a:0'; channel: 'left'; sampleRateHz: number };
     timebase: 'milliseconds-from-first-picture'; status: 'partial' | 'complete' | 'complete-with-warnings';
     dialogue?: Stage<{ outcome: 'speech' | 'no-spoken-dialogue' | 'no-audio-stream'; cues: { startMs: number; endMs: number; text: string }[] }>;
     sounds?: Stage<{ outcome: 'findings' | 'no-findings' | 'no-audio-stream'; windows: SoundWindow[] }>;
-    visual?: Stage<{ frames: Frame[] }>; synthesis?: Stage<Synthesis>;
+    visual?: Stage<{ sampling?: string; frames: Frame[] }>; synthesis?: Stage<Synthesis>;
     warnings: string[];
 }
 
@@ -52,7 +57,10 @@ export function isComplete(insights: Insights, id: string, identity: string) {
             window.labels.length > 0 && window.labels.every(label => label && text(label.label) &&
                 Number.isFinite(label.score) && label.score >= 0 && label.score <= 1))) return false;
     if (!Array.isArray(frames) || !frames.length || !frames.every(frame =>
-        frame && time(frame.timeMs) && frame.timeMs < insights.durationMs && text(frame.description))) return false;
+        frame && time(frame.timeMs) && frame.timeMs < insights.durationMs && text(frame.description) &&
+        (!isAdaptiveSampling(insights.visual?.result?.sampling) && frame.sampleSpanMs === undefined ||
+            Array.isArray(frame.sampleSpanMs) && frame.sampleSpanMs.length === 2 && frame.sampleSpanMs.every(time) &&
+            frame.sampleSpanMs[0] <= frame.timeMs && frame.timeMs <= frame.sampleSpanMs[1] && frame.sampleSpanMs[1] < insights.durationMs))) return false;
 
     const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: frames.length};
     return Array.isArray(synthesis?.tags) && synthesis.tags.every(text) &&
@@ -60,44 +68,6 @@ export function isComplete(insights: Insights, id: string, identity: string) {
             finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source] &&
             (finding.endIndex === undefined || (Number.isSafeInteger(finding.endIndex) && finding.endIndex >= finding.index &&
                 finding.endIndex < evidenceCounts[finding.source]))) && validTagSelection(synthesis);
-}
-
-// FFmpeg limits expression nesting. Branch on the sorted frame numbers so even
-// long, variable-rate shots need only logarithmic nesting and comparisons.
-function frameSelection(indices: number[], first = 0, last = indices.length): string {
-    if (last - first === 1) return `eq(n,${indices[first]})`;
-    const mid = Math.floor((first + last) / 2);
-    return `if(lt(n,${indices[mid]}),${frameSelection(indices, first, mid)},${frameSelection(indices, mid, last)})`;
-}
-
-async function extractFrames(input: string, scratch: string, duration: number, start: number, signal: AbortSignal) {
-    // Select the frame actually on screen at each sample time, including held VFR frames.
-    const { stdout } = await execute('ffprobe', ['-v','error','-select_streams','v:0','-show_entries',
-        'frame=best_effort_timestamp_time','-of','csv=p=0',input], { signal, maxBuffer: 64 * 1024 * 1024 });
-    const times = stdout.split(/\r?\n/).map(line => line.split(',')[0]).filter(Boolean).map(Number);
-    if (!times.length || times.some(time => !Number.isFinite(time))) throw new Error('Unknown frame timestamps.');
-    const indices = new Set<number>();
-    let frame = 0;
-    for (let point = duration < 5 ? duration / 2 : 0; point < duration; point += 5) {
-        while (frame + 1 < times.length && times[frame + 1] <= start + point + 0.000001) frame++;
-        indices.add(frame);
-    }
-    const selected = [...indices];
-    if (!selected.length) throw new Error('No playable frames to sample.');
-    const filter = join(scratch, 'frame-selection.ffgraph');
-    await writeFile(filter, `select='${frameSelection(selected)}',scale='min(960,iw)':-2`, {flag:'wx', signal});
-    const warnings: string[] = [];
-    try {
-        await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',input,'-map','0:v:0','-/filter:v',filter,
-            '-fps_mode','passthrough','-q:v','3',join(scratch,'frame-%06d.jpg')], { signal });
-    } catch (error) {
-        signal.throwIfAborted();
-        if (!await stat(join(scratch,'frame-000001.jpg')).then(file => file.size > 0, () => false)) throw error;
-        warnings.push('Frame extraction ended early. Remaining samples are recorded individually.');
-    }
-    const frames = selected.map((index, i) => ({ timeMs: Math.max(0, Math.round((times[index] - start) * 1000)),
-        path: join(scratch, 'frame-' + String(i + 1).padStart(6,'0') + '.jpg') }));
-    return {frames, warnings};
 }
 
 export async function analyzeShot(options: {
@@ -117,7 +87,7 @@ export async function analyzeShot(options: {
     if (source.hasAudio) report.audio = {stream:'0:a:0', channel:'left', sampleRateHz:source.audioRate};
     const visualRecipe = analyzer.modelIdentity(visionModel);
     const textRecipe = analyzer.modelIdentity('qwen3:4b-instruct');
-    if (report.visual && report.visual.model !== visualRecipe) {
+    if (report.visual && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling))) {
         delete report.visual;
         delete report.synthesis;
     }
@@ -176,11 +146,11 @@ export async function analyzeShot(options: {
             if (frameError) throw frameError;
             for (const [index, frame] of frames.entries()) {
                 progress(Math.round(50 + 35 * index / frames.length), 'Inspecting frame ' + (index + 1) + ' of ' + frames.length);
-                try { observations.push({ timeMs: frame.timeMs, description: await analyzer.describeFrame(frame.path, signal) }); }
+                try { observations.push({ timeMs: frame.timeMs, sampleSpanMs: frame.sampleSpanMs, description: await analyzer.describeFrame(frame.path, signal) }); }
                 catch (error) { signal.throwIfAborted(); warnings.push('Frame at ' + frame.timeMs + ' ms: ' + message(error)); }
             }
             if (!observations.length) throw new Error(warnings.join(' ') || 'No frame could be inspected.');
-            report.visual = {status: 'complete', model: visualRecipe, result: {frames: observations}, warnings};
+            report.visual = {status: 'complete', model: visualRecipe, result: {sampling: visualSamplingMethod, frames: observations}, warnings};
         } catch (error) { report.visual = failure(visualRecipe, error); }
         await checkpoint();
     }

@@ -25,6 +25,12 @@ async function until(test, label) {
             originalFilename:`Original-${key[0]}.MP4`,bytes:4,recordedAt:'2026-11-01T10:00:00Z',dateSource:'camera',dateEvidence:'fixture',dateConfidence:'declared',
             durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],identity:null,project:'Example',scene:'Library scene',notes:'Remote note',tags:['sample'],
             ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'},anotherTool:{keep:true}});
+        const smbLocation = { ...await inspectLibrary(library), mount: 'fixture:smbfs' };
+        const signal = new AbortController().signal;
+        const latePublication = sleep(50).then(() => fs.writeFile(join(library, id + '.metadata.json'), JSON.stringify(metadata(id))));
+        const [listed] = await Promise.all([loaded.exports.readListedMetadata(smbLocation, id, signal), latePublication]);
+        assert.equal(listed.metadata.id, id, 'A just-listed record can become visible on the second read');
+        await assert.rejects(loaded.exports.readListedMetadata(smbLocation, second, signal), /metadata is missing/);
         for(const key of [id,second]){
             await fs.writeFile(join(library,`${key}.metadata.json`),JSON.stringify(metadata(key)));
             await fs.writeFile(join(library,`${key}.source.mp4`),'data');

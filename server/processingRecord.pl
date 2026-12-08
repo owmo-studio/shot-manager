@@ -58,6 +58,29 @@ sub processing_lock {
     return $mutex;
 }
 
+# A fresh open on SMB can return the correct bytes even while lstat still
+# reports the empty staging file created before the write. Never trust a
+# length mismatch without verifying the exact payload that the Worker sent.
+sub checkpoint_bytes_match {
+    my ($part, $identity, $size, $digest) = @_;
+    return 0 unless defined($digest) && $digest =~ /\A[a-f0-9]{64}\z/ && $size > 0 && $size <= 128 * 1024 * 1024;
+    sysopen(my $in, $part, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die "Open staged checkpoint: $!";
+    my @fd = stat($in);
+    return 0 unless @fd && S_ISREG($fd[2]) && $fd[3] == 1 && "$fd[0]:$fd[1]" eq $identity;
+    fcntl($in, 48, 1) or die "Read uncached checkpoint: $!";
+    require Digest::SHA;
+    my $sha = Digest::SHA->new(256);
+    my $total = 0;
+    while ($total <= $size) {
+        my $read = sysread($in, my $chunk, 65536);
+        defined $read or die "Read staged checkpoint: $!";
+        last unless $read;
+        $total += $read;
+        $sha->add($chunk);
+    }
+    return $total == $size && $sha->hexdigest eq $digest;
+}
+
 sub reviewed_identity {
     my ($name) = @_;
     my @st = Time::HiRes::lstat($name);
@@ -208,18 +231,22 @@ elsif ($kind eq 'analysis' && ($operation eq 'checkpoint' || $operation eq 'fini
         my $part = "$prefix.$token.$detail.partial";
         my @st = lstat($part);
         my $expected = $file_args[0];
-        # SMB can briefly report stale attributes after the writer closes.
-        # Recheck visibility/size only. Never accept a different staging inode.
+        my ($identity, $size) = $expected =~ /\A(\d+:\d+):(\d+)\z/;
+        die "Invalid checkpoint identity" unless defined $size && $size > 0;
+        my $owned = sub { @st && S_ISREG($st[2]) && $st[3] == 1 && "$st[0]:$st[1]" eq $identity };
         for my $delay (0.05, 0.10, 0.20) {
-            last unless $storage eq 'smb' && (!@st ? $! == ENOENT :
-                S_ISREG($st[2]) && $st[3] == 1 && index($expected, "$st[0]:$st[1]:") == 0
-                    && "$st[0]:$st[1]:$st[7]" ne $expected);
+            last unless $storage eq 'smb' && (!@st ? $! == ENOENT : $owned->() && $st[7] != $size);
             sleep($delay);
             @st = lstat($part);
         }
+        my $matches = $owned->() && $st[7] == $size;
+        if (!$matches && $storage eq 'smb' && $owned->()) {
+            $matches = checkpoint_bytes_match($part, $identity, $size, $file_args[1]);
+            @st = lstat($part); # The name must still refer to the same regular file.
+            $matches &&= $owned->();
+        }
         my $observed = @st ? "$st[0]:$st[1]:$st[7] (links $st[3], mode $st[2])" : "$!";
-        die "Cannot publish $detail checkpoint: expected device:inode:bytes $expected, observed $observed.\n"
-            unless @st && S_ISREG($st[2]) && $st[3] == 1 && "$st[0]:$st[1]:$st[7]" eq $expected;
+        die "Cannot publish $detail checkpoint: expected device:inode:bytes $expected, observed $observed.\n" unless $matches;
         reviewed_identity("$id.$detail.json");
         if ($claim->{until} <= time * 1000) { print "0"; exit; }
         rename($part, "$id.$detail.json") or die "Publish checkpoint: $!";

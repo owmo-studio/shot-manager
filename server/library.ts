@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
 import type { Dirent } from 'node:fs';
@@ -108,12 +109,12 @@ export async function libraryFileIdentity(path: string): Promise<string | null> 
 }
 
 // Selected Revert assets only; never read source videos or enumerate Library contents.
-export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb' | 'transcript' | 'insights', extension: string, limit: number) {
+export async function readLibraryAsset(location: LibraryLocation, id: string, role: 'metadata' | 'thumb' | 'transcript' | 'insights' | 'embedded', extension: string, limit: number) {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID.');
     const label = role === 'thumb' ? 'thumbnail' : role;
     const path = join(location.path, libraryAssetName(id, role, extension));
     const identity = await libraryFileIdentity(path);
-    if (!identity) throw new Error(`Library ${label} is missing for shot ${id}.`);
+    if (!identity) throw Object.assign(new Error(`Library ${label} is missing for shot ${id}.`), {code: 'ENOENT'});
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat();
@@ -159,4 +160,15 @@ export async function readLibraryMetadata(location: LibraryLocation, id: string)
     try { data = JSON.parse(asset.bytes.toString('utf8')); }
     catch { throw new Error(`Library metadata contains invalid JSON for ${id}.`); }
     return { metadata: validateLibraryMetadata(data, id), identity: asset.identity };
+}
+
+// Only a refresh that just listed the record retries a transient missing name.
+// Never retry a write or treat missing or malformed data as a valid record.
+export async function readListedMetadata(location: LibraryLocation, id: string, signal: AbortSignal) {
+    try { return await readLibraryMetadata(location, id); }
+    catch (error) {
+        if (!location.mount.endsWith(':smbfs') || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        await delay(250, undefined, {signal});
+        return readLibraryMetadata(location, id);
+    }
 }

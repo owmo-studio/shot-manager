@@ -284,8 +284,8 @@ if (!process.versions.electron) {
                 assert.match(result.recognizerVersion, /^\d+\.\d+\.\d+/);
                 assert.equal(result.durationMs,8000);
                 const insights = JSON.parse(fs.readFileSync(join(root,'export','Insights',id+'.json')));
-                assert.deepEqual(insights.visual.result.frames.map(frame => frame.timeMs), [0, 4958],
-                    'The five-second sample points to the frame actually visible on the VFR timeline');
+                assert.deepEqual(insights.visual.result.frames.map(frame => frame.timeMs), [3958],
+                    'The static run uses its middle sample and the actual VFR presentation time');
                 assert.equal(insights.dialogue.result.outcome, 'speech');
                 assert.ok(insights.dialogue.result.cues.some(cue => /camera/i.test(cue.text)));
                 assert.equal(insights.audio.channel, 'left');

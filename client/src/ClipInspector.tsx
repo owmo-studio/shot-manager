@@ -78,7 +78,6 @@ export function ClipInspector({
     const [frameReady, setFrameReady] = useState(false);
     const [thumbnailReady, setThumbnailReady] = useState(false);
     const [scrubbing, setScrubbing] = useState(false);
-    const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
     const preview = useRef<PreviewHandle>(null);
     const unavailable = !shot.available;
     const locked = !shot.editable;
@@ -112,23 +111,6 @@ export function ClipInspector({
         const timeout = window.setTimeout(() => setThumbnailReady(true), 300);
         return () => window.clearTimeout(timeout);
     }, [frameReady, shot.id, scrubbing]);
-
-    useEffect(() => {
-        if (copyStatus !== "copied" && copyStatus !== "failed") return;
-        const timeout = window.setTimeout(() => setCopyStatus("idle"), 2000);
-        return () => window.clearTimeout(timeout);
-    }, [copyStatus]);
-
-    async function copyMetadata() {
-        if (!rawMetadata) return;
-        setCopyStatus("copying");
-        try {
-            await navigator.clipboard.writeText(rawMetadata);
-            setCopyStatus("copied");
-        } catch {
-            setCopyStatus("failed");
-        }
-    }
 
     useEffect(() => {
         let disposed = false;
@@ -299,70 +281,9 @@ export function ClipInspector({
                                 {error}
                             </p>
                         ))}
-                        <details className="rounded-lg border border-white/8 p-3">
-                            <summary className="cursor-pointer font-medium text-zinc-300">Embedded metadata</summary>
-                            {rawMetadata ? (
-                                <div className="relative mt-3 rounded-md bg-black/20">
-                                    <span role="status" className="sr-only">
-                                        {copyStatus === "copied"
-                                            ? "Copied"
-                                            : copyStatus === "failed"
-                                              ? "Could not copy. Try again."
-                                              : ""}
-                                    </span>
-                                    <button
-                                        type="button"
-                                        onClick={() => void copyMetadata()}
-                                        disabled={copyStatus === "copying"}
-                                        aria-label="Copy embedded metadata to clipboard"
-                                        title={
-                                            copyStatus === "copied"
-                                                ? "Copied"
-                                                : copyStatus === "failed"
-                                                  ? "Could not copy. Try again."
-                                                  : "Copy to clipboard"
-                                        }
-                                        className={
-                                            "absolute top-2 right-6 z-10 grid size-7 place-items-center rounded border border-white/10 bg-[#181b21]/90 transition duration-75 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50 " +
-                                            (copyStatus === "copied"
-                                                ? "text-green-400"
-                                                : copyStatus === "failed"
-                                                  ? "text-amber-300"
-                                                  : "text-zinc-400 hover:text-zinc-200")
-                                        }
-                                    >
-                                        <svg
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth="1.5"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            aria-hidden="true"
-                                            className="size-4"
-                                        >
-                                            {copyStatus === "copied" ? (
-                                                <path d="m5 12 4 4L19 6" />
-                                            ) : (
-                                                <>
-                                                    <rect x="8" y="8" width="12" height="12" rx="2" />
-                                                    <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
-                                                </>
-                                            )}
-                                        </svg>
-                                    </button>
-                                    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all p-3 pr-16 text-[11px] leading-5 text-zinc-500">
-                                        {rawMetadata}
-                                    </pre>
-                                </div>
-                            ) : (
-                                <p className="mt-3 text-zinc-500">
-                                    {details
-                                        ? "No embedded metadata could be extracted."
-                                        : "Embedded metadata is not available."}
-                                </p>
-                            )}
-                        </details>
+                        <MetadataDisclosure title="Embedded metadata" rawMetadata={rawMetadata}
+                            emptyMessage={details && !details.errors.length ? "No embedded metadata could be extracted." : "Embedded metadata is not available."} />
+                        {details?.libraryRecord && <MetadataDisclosure title="Library record" rawMetadata={details.libraryRecord} />}
                         {shot.warnings.map((warning) => (
                             <p key={warning} className="leading-5 text-amber-300">
                                 {warning}
@@ -372,5 +293,90 @@ export function ClipInspector({
                 )}
             </div>
         </ResizableInspector>
+    );
+}
+
+function MetadataDisclosure({title, rawMetadata, emptyMessage}: {title: string; rawMetadata: string; emptyMessage?: string}) {
+    const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
+    useEffect(() => {
+        if (copyStatus !== "copied" && copyStatus !== "failed") return;
+        const timeout = window.setTimeout(() => setCopyStatus("idle"), 2000);
+        return () => window.clearTimeout(timeout);
+    }, [copyStatus]);
+
+    async function copyMetadata() {
+        if (!rawMetadata) return;
+        setCopyStatus("copying");
+        try {
+            await navigator.clipboard.writeText(rawMetadata);
+            setCopyStatus("copied");
+        } catch {
+            setCopyStatus("failed");
+        }
+    }
+
+    return (
+        <details className="rounded-lg border border-white/8 p-3">
+            <summary className="cursor-pointer font-medium text-zinc-300">{title}</summary>
+            {rawMetadata ? (
+                <div className="relative mt-3 rounded-md bg-black/20">
+                    <span role="status" className="sr-only">
+                        {copyStatus === "copied"
+                            ? "Copied"
+                            : copyStatus === "failed"
+                              ? "Could not copy. Try again."
+                              : ""}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => void copyMetadata()}
+                        disabled={copyStatus === "copying"}
+                        aria-label={`Copy ${title.toLowerCase()} to clipboard`}
+                        title={
+                            copyStatus === "copied"
+                                ? "Copied"
+                                : copyStatus === "failed"
+                                  ? "Could not copy. Try again."
+                                  : "Copy to clipboard"
+                        }
+                        className={
+                            "absolute top-2 right-6 z-10 grid size-7 place-items-center rounded border border-white/10 bg-[#181b21]/90 transition duration-75 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50 " +
+                            (copyStatus === "copied"
+                                ? "text-green-400"
+                                : copyStatus === "failed"
+                                  ? "text-amber-300"
+                                  : "text-zinc-400 hover:text-zinc-200")
+                        }
+                    >
+                        <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                            className="size-4"
+                        >
+                            {copyStatus === "copied" ? (
+                                <path d="m5 12 4 4L19 6" />
+                            ) : (
+                                <>
+                                    <rect x="8" y="8" width="12" height="12" rx="2" />
+                                    <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+                                </>
+                            )}
+                        </svg>
+                    </button>
+                    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all p-3 pr-16 text-[11px] leading-5 text-zinc-500">
+                        {rawMetadata}
+                    </pre>
+                </div>
+            ) : (
+                <p className="mt-3 text-zinc-500">
+                    {emptyMessage}
+                </p>
+            )}
+        </details>
     );
 }

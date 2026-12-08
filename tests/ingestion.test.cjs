@@ -17,7 +17,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
     let scanner, queue, server, releaseRefresh, releasePreparation;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/ingestion.ts', 'server/scanner.ts', 'server/library.ts', 'server/rsync.ts', 'server/app.ts', 'server/workspace.ts'].map(path => `export * from ${JSON.stringify(join(__dirname, '..', path))};`).join('\n'));
+        await fs.writeFile(entry, ['server/ingestion.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/library.ts', 'server/rsync.ts', 'server/app.ts', 'server/workspace.ts'].map(path => `export * from ${JSON.stringify(join(__dirname, '..', path))};`).join('\n'));
         const { build } = await import('vite');
         const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, external: ['fastify'], output: { format: 'cjs' } } } });
@@ -71,7 +71,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.equal(changes.length, idleEvents, 'Idle queue emits no periodic notifications');
         const review = await queue.preview(ids);
         assert.equal(review.clips.length, 3);
-        assert.ok(review.clips.every(clip => clip.mode === 'new' && clip.files.length === 3));
+        assert.ok(review.clips.every(clip => clip.mode === 'new' && clip.files.length === 4));
         assert.ok(review.clips.every(clip => clip.files[0].to.endsWith('.source.mp4')));
         assert.equal((await fs.readdir(library)).length, 0, 'Review does not write Library files');
         gate = true;
@@ -100,6 +100,20 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.equal(json.originalFilename, a.filename);
         assert.equal(json.id, a.id);
         assert.equal(json.ingestion.transfer, 'rsync');
+        const importDetails = await scanner.details(a.id);
+        const catalogue = new loaded.exports.LibraryCatalogue(scanner, async () => library, () => inspect(library), queue);
+        await catalogue.refresh(true);
+        const sourcePath = join(library, a.id + '.source.mp4');
+        await fs.rename(sourcePath, sourcePath + '.offline');
+        try {
+            const libraryDetails = await catalogue.details(a.id);
+            assert.deepEqual(libraryDetails.embeddedMetadata, importDetails.embeddedMetadata);
+            assert.deepEqual(libraryDetails.mediaInfo, importDetails.mediaInfo);
+            assert.equal(JSON.parse(libraryDetails.libraryRecord).id, a.id);
+        } finally {
+            await fs.rename(sourcePath + '.offline', sourcePath);
+            await catalogue.close();
+        }
         assert.deepEqual(await fs.readFile(join(library, `${a.id}.source.mp4`)), await fs.readFile(join(source, a.filename)));
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'synced');
         assert.ok(!await fs.stat(join(library, `${c.id}.metadata.json`)).catch(() => null));
@@ -313,7 +327,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, 'synced');
 
         // Deleting Library assets invalidates the badge, but an offline Library is never "new".
-        const storedNames = [`${a.id}.source.mp4`, `${a.id}.thumb.jpg`, `${a.id}.metadata.json`];
+        const storedNames = [`${a.id}.source.mp4`, `${a.id}.thumb.jpg`, `${a.id}.metadata.json`, `${a.id}.embedded.json`];
         const savedAssets = await Promise.all(storedNames.map(name => fs.readFile(join(library, name))));
         await fs.unlink(join(library, storedNames[0]));
         await queue.refreshLibrary();
@@ -402,7 +416,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         } finally { await noReceiptQueue.close(); await freshScanner.close(); }
         scanner.setIngestLibrary(other);
         assert.equal(scanner.snapshot().shots.find(shot => shot.id === a.id).ingestState, undefined);
-        const removedB = [`${b.id}.source.mp4`, `${b.id}.thumb.jpg`, `${b.id}.metadata.json`];
+        const removedB = [`${b.id}.source.mp4`, `${b.id}.thumb.jpg`, `${b.id}.metadata.json`, `${b.id}.embedded.json`];
         await Promise.all(removedB.map(name => fs.unlink(join(library, name))));
         const startupQueue = new IngestQueue(scanner, async () => library);
         await startupQueue.status();

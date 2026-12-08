@@ -69,7 +69,7 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         const shots = scanner.snapshot().shots;
         const ids = shots.map(shot => shot.id);
         const review = await queue.preview(ids);
-        assert.ok(review.clips.every(clip => clip.files.length === 3));
+        assert.ok(review.clips.every(clip => clip.files.length === 4));
         await queue.submit(review.token, ids);
         await until(async () => !(await queue.status()).active, 'Commit without proxies');
         assert.deepEqual((await queue.status()).errors, []);

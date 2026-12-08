@@ -99,7 +99,7 @@ export class TranscriptAnalyzer {
         const directory = process.env.SHOT_MANAGER_OLLAMA_MODELS ?? join(process.cwd(), 'resources', 'Ollama');
         const address = this.address ?? await (this.startup ??= this.start(directory));
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]);
-        const budgets = selectedModel === model ? [1400, 4096] : [1400];
+        const budgets = [1400, 4096];
         for (const budget of budgets) {
             deadline.throwIfAborted();
             const res = await fetch(address + '/api/chat', { method: 'POST', redirect: 'error',

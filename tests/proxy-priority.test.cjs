@@ -1,7 +1,7 @@
 // Independent clients share a temporary Library and no user configuration.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { join, resolve } = require('node:path');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 (async () => {
@@ -80,6 +80,35 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
             () => {}, () => {}, stoppedEncoder), false);
         assert.deepEqual(warnings, ['Could not renew the processing claim: Fixture share busy']);
         assert.equal((await record()).error, warnings[0]);
+        // Stall only the first renew helper, not the encoder or the Library.
+        // Exercise execFile's actual timeout/signal and allow the second renew to run normally.
+        const slowId = '4'.repeat(64), slowSource = slowId + '.source.mp4';
+        const slowShot = {id:slowId, relativePath:slowSource, filename:'slow.mp4'};
+        await fs.writeFile(join(library, slowId + '.metadata.json'), '{}');
+        await fs.writeFile(join(library, slowSource), 'source');
+        await fs.writeFile(join(root,'SlowRenew.pm'), `package SlowRenew;
+            BEGIN {
+                if (($ARGV[5] // '') eq 'renew') {
+                    open my $count, '>>', "$ARGV[1]/renew-attempts" or die $!;
+                    my $first = -z $count;
+                    print {$count} "$ARGV[6]\\n"; close $count;
+                    sleep 20 if $first;
+                }
+            }
+            1;`);
+        const perlOptions = process.env.PERL5OPT;
+        const slowWorker = new ProcessingStore(inspect);
+        try {
+            process.env.PERL5OPT = '-I' + root + ' -MSlowRenew';
+            assert.equal(await slowWorker.process(location, slowShot, new AbortController().signal,
+                () => {}, () => {}, (_src, dest) => fs.writeFile(dest, 'finished proxy')), true);
+        } finally {
+            if (perlOptions === undefined) delete process.env.PERL5OPT; else process.env.PERL5OPT = perlOptions;
+        }
+        const attempts = (await fs.readFile(join(library, 'renew-attempts'), 'utf8')).trim().split('\n');
+        assert.equal(attempts.length, 2);
+        assert.equal(attempts[0], attempts[1], 'Timeout retries the existing claim, not a new one');
+        assert.equal(await fs.readFile(join(library, slowId+'.proxy.mov'),'utf8'), 'finished proxy');
         await change(0, 'queue', a);
         assert.equal(await analysis.change(location,id,'claim',a,'',source),false, 'Analysis waits for the proxy');
         await fs.writeFile(join(library,id+'.proxy.mov'),'completed proxy');
@@ -103,7 +132,30 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         const publish = key => smbAnalysis.change(smb,id,'checkpoint',a,'transcript',source,key);
         await assert.rejects(publish(identity+':'+json.length), /Cannot publish transcript checkpoint: expected.*observed/);
         await assert.rejects(fs.stat(checkpoint), {code:'ENOENT'});
-        assert.ok(await publish(identity+':'+Buffer.byteLength(json)));
+        // Make the directory entry consistently report zero for the staged inode,
+        // as observed on SMB. The actual bytes and ownership checks remain real.
+        const digest = createHash('sha256').update(json).digest('hex');
+        const stalePublish = (key, sha) => spawnSync('/usr/bin/perl', [
+            '-e', `BEGIN { *CORE::GLOBAL::lstat = sub {
+                my @s = CORE::lstat($_[0]); $s[7] = 0 if @s && $_[0] =~ /[.]partial$/;
+                return wantarray ? @s : scalar @s;
+            } } do (shift @ARGV); die $@ if $@;`,
+            '--',resolve('server/processingRecord.pl'),'smb',library,location.identity,id,'analysis',
+            'checkpoint',a,'90000','transcript',source,key,sha
+        ], {encoding:'utf8'});
+        const key = identity + ':' + Buffer.byteLength(json);
+        await fs.writeFile(checkpoint, 'previous checkpoint');
+        for (const [fileKey, sha] of [[key,'0'.repeat(64)], ['0:0:'+Buffer.byteLength(json),digest]]) {
+            assert.notEqual(stalePublish(fileKey, sha).status,0);
+            assert.equal(await fs.readFile(checkpoint,'utf8'),'previous checkpoint');
+        }
+        await fs.truncate(staged, 0);
+        assert.notEqual(stalePublish(key,digest).status,0, 'Actual empty staging file cannot be published');
+        assert.equal(await fs.readFile(checkpoint,'utf8'),'previous checkpoint');
+        await fs.writeFile(staged, json);
+        const verified = stalePublish(key,digest);
+        assert.equal(verified.status,0,verified.stderr);
+        assert.equal(verified.stdout,'1');
         assert.equal(await fs.readFile(checkpoint,'utf8'),json);
         // Simulate a share refusing the final rename, after the helper staged its JSON.
         const queued = '3'.repeat(64);

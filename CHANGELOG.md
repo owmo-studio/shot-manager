@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.0-rc.24 - 2026-12-08
+
+- During motion, Ollama analyzes at most one representative frame per second. Half-second preview checks and original observation timestamps are retained. Completed visual checkpoints from RC23 can still be reused.
+
+## 1.7.0-rc.23 - 2026-12-08
+
+- If an SMB share reports the wrong size for a staged Analysis checkpoint, the Worker checks its actual bytes and SHA-256 before publishing. Empty, truncated, replaced, or mismatched files are not accepted by this fallback.
+- A frame description that hits the output limit gets one larger-budget retry. Library refresh rechecks a just-listed metadata file once if it briefly appears missing on SMB.
+
+## 1.7.0-rc.22 - 2026-12-08
+
+- Commit saves the source's embedded metadata snapshot, including audio stream details. Library shows the same sections as Import without reopening the video, with the Library record shown separately. Existing shots can be backfilled without rebuilding Proxy or Analysis.
+
+## 1.7.0-rc.21 - 2026-12-08
+
+- Visual analysis checks the proxy twice per second. Ollama describes the middle sampled frame of each similar run; Insights records the frame time and the span of similar samples. Previews stay in memory, and extracted JPEGs stay in Worker-local scratch.
+- A Worker retries a timed-out processing claim renewal once while its confirmed lease is still valid and reports the record operation if it fails.
+
 ## 1.7.0-rc.20 - 2026-12-07
 
 - Failed Proxy or Insights jobs leave their task icon dim and show one retry button on Media Readiness. Refresh Library and Refresh Processing requeue failed jobs across the Library, including when the local Worker is off. Ordinary scans do not retry failures.

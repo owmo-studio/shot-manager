@@ -274,7 +274,7 @@ export class ShotScanner {
         shot.thumbnailDigest = createHash("sha256").update(thumbnail).digest("hex");
         asset.result.shot.thumbnailDigest = shot.thumbnailDigest;
         const signature = ingestionSignature(shot.organization, shot.thumbnailDigest);
-        return { shot, path: asset.path, fileIdentity: asset.result.fileIdentity, thumbnail, signature };
+        return { shot, embeddedMetadata: asset.result.embeddedMetadata, path: asset.path, fileIdentity: asset.result.fileIdentity, thumbnail, signature };
     }
 
     async validateIngest(id: string, path: string, identity: string) {

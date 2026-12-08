@@ -125,6 +125,7 @@ export interface ShotDetails {
     file: { filename: string; path: string; bytes: number };
     metadata: VideoMetadata;
     fingerprint?: VideoFingerprint;
+    libraryRecord?: string;
     embeddedMetadata: EmbeddedMetadata[];
     mediaInfo: Record<string, unknown> | null;
     errors: string[];
