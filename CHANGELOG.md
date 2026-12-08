@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0-rc.19 - 2026-12-07
+
+- Analysis preserves the five-second frame sampling interval on long clips, handles coincident Whisper cue times, and retries tag selection once if the text model hits its output limit.
+- Workers handle transient NAS contention when saving Analysis checkpoints and processing records. A failed claim renewal now reports the reason, and brief delays in location checks no longer immediately warn.
+- Thumbnail processing icons and the filled Media Readiness indicator have softer shadows for contrast. Full Worker setup removes obsolete Shot Manager models after verifying the required set; optional LUTs are unchanged.
+
 ## 1.7.0-rc.18 - 2026-12-07
 
 - Worker setup uses your selected `python3` and records its path for sound analysis. A failed Python check offers Homebrew Python as an optional fallback.

@@ -113,22 +113,28 @@ export function clearProcessingResults(location: LibraryLocation, id: string, so
 }
 
 export async function readProcessing(location: LibraryLocation, id: string, kind: WorkerTask = 'proxy'): Promise<ProcessingRecord | undefined> {
-    const handle = await open(join(location.path, prefix(id, kind) + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-        .catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (!handle) return;
-    try {
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid processing record.');
-        let raw: string;
-        if (location.mount.endsWith(':smbfs')) {
-            raw = await recordCommand(location, id, kind, 'read', randomUUID(), 0);
-            if (raw === '') return; // Published between the two opens.
-        } else raw = await handle.readFile('utf8');
-        const record = JSON.parse(raw);
-        if (record?.version !== 1 || !record.requests || typeof record.requests !== 'object' || Array.isArray(record.requests))
-            throw new Error('Invalid processing record.');
-        return record;
-    } finally { await handle.close(); }
+    const path = join(location.path, prefix(id, kind) + '.json');
+    let raw: string;
+    if (location.mount.endsWith(':smbfs')) {
+        // Skip absent records cheaply. The uncached reader opens and validates
+        // the file itself; an extra open handle can block a peer's rename.
+        if (!await processingFileIdentity(path)) return;
+        raw = await recordCommand(location, id, kind, 'read', randomUUID(), 0);
+        if (raw === '') return;
+    } else {
+        const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+            .catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (!handle) return;
+        try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid processing record.');
+            raw = await handle.readFile('utf8');
+        } finally { await handle.close(); }
+    }
+    const record = JSON.parse(raw);
+    if (record?.version !== 1 || !record.requests || typeof record.requests !== 'object' || Array.isArray(record.requests))
+        throw new Error('Invalid processing record.');
+    return record;
 }
 
 export class ProcessingStore {
@@ -163,7 +169,10 @@ export class ProcessingStore {
             if (renewal) return;
             renewal = renew().then(ok => {
                 if (!ok) throw new Error('Processing claim expired.');
-            }).catch(error => controller.abort(error)).finally(() => { renewal = undefined; });
+            }).catch(error => {
+                const reason = error instanceof Error ? error.message : String(error);
+                controller.abort(new Error('Could not renew the processing claim: ' + reason));
+            }).finally(() => { renewal = undefined; });
         }, Math.max(20, Math.floor(this.duration / 3)));
         try {
             claimed();
@@ -192,10 +201,11 @@ export class ProcessingStore {
                     const file = await open(staged, 'wx', 0o600);
                     const owned = fileKey(await file.stat({bigint: true}));
                     try {
-                        const bytes = JSON.stringify(result);
-                        if (Buffer.byteLength(bytes) > transcriptSizeLimit) throw new Error('Analysis output exceeds supported size.');
+                        const bytes = Buffer.from(JSON.stringify(result));
+                        if (bytes.length > transcriptSizeLimit) throw new Error('Analysis output exceeds supported size.');
                         await file.writeFile(bytes);
-                        const key = owned + ':' + (await file.stat()).size;
+                        if (location.mount.endsWith(':smbfs')) await file.sync();
+                        const key = owned + ':' + bytes.length;
                         await file.close();
                         combined.throwIfAborted();
                         if (!await this.change(location, shot.id, 'checkpoint', token, role, basename(source), key))
@@ -246,7 +256,9 @@ export class ProcessingStore {
             return await this.change(location, shot.id, 'publish', token, '', basename(source),
                 sourceIdentity.split(':').slice(0, 3).join(':'), part.split(':').slice(0, 3).join(':'));
         } catch (error) {
-            const message = String(error instanceof Error ? error.message : error).slice(0, 2000);
+            // ffmpeg and stream.pipeline can replace the abort reason with a generic stop.
+            const cause = controller.signal.aborted ? controller.signal.reason : error;
+            const message = String(cause instanceof Error ? cause.message : cause).slice(0, 2000);
             if (signal.aborted) await this.change(location, shot.id, 'release', token);
             else if (await this.change(location, shot.id, 'fail', token, message)) {
                 // Report a failure of this attempt only after the Library accepts it for our claim.

@@ -74,7 +74,7 @@ export function emptyTranscript(fingerprint: string, durationMs: number): Transc
 function isBracketOnly(text: string): boolean {
     return /^(?:(?:\[[^\[\]]+\]|\([^()]+\))\s*)+$/u.test(text.trim());
 }
-export function alignedCues(json: Whisper, durationMs: number): Cue[] {
+export function alignedCues(json: Whisper, durationMs: number, warnings?: string[]): Cue[] {
     if (!Array.isArray(json?.transcription) || !Number.isSafeInteger(durationMs) || durationMs <= 0)
         throw new Error('Invalid recognition result or picture duration.');
     const cues: Cue[] = [];
@@ -112,21 +112,33 @@ export function alignedCues(json: Whisper, durationMs: number): Cue[] {
         }
     }
     // A pause or line break can also split a standalone annotation from dialogue.
-    const dialogue = cues.filter(cue => !isBracketOnly(cue.text));
+    const dialogue: Cue[] = [];
+    let sharedStart = false;
+    for (const cue of cues) {
+        if (isBracketOnly(cue.text)) continue;
+        const previous = dialogue.at(-1);
+        if (previous && previous.start === cue.start) {
+            // DTW can place several segments on one instant. Keep their words in recognition order.
+            previous.text += ' ' + cue.text;
+            previous.end = Math.max(previous.end, cue.end);
+            sharedStart = true;
+        } else dialogue.push(cue);
+    }
     for (const [index, cue] of dialogue.entries()) {
         cue.end = Math.min(cue.end + 400, dialogue[index + 1]?.start ?? durationMs, durationMs);
         if (cue.end <= cue.start) throw new Error('Whisper cue alignment falls outside the playable interval.');
     }
+    if (sharedStart) warnings?.push('Whisper assigned multiple dialogue cues the same start time. Their text shares one subtitle interval at each affected time.');
     return dialogue;
 }
-export function validateTranscript(data: TranscriptResult, id: string) {
+export function validateTranscript(data: TranscriptResult, id: string, warnings?: string[]) {
     if (data?.fingerprint !== id || data.version !== 1 || data.recipe !== recipe || (data.buildCommit !== undefined && data.buildCommit !== legacyBuildCommit) || data.model !== modelDigest ||
         data.stream !== '0:a:0' || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0)
         throw new Error('Invalid or incompatible Library transcript.');
     if (data.outcome === 'empty' && !data.recognition) return [];
     if (!['speech', 'empty'].includes(data.outcome) || !data.recognition || !/^[a-f0-9]{64}$/.test(data.executableSha256 ?? ''))
         throw new Error('Incomplete Library transcript.');
-    const cues = alignedCues(data.recognition, data.durationMs);
+    const cues = alignedCues(data.recognition, data.durationMs, warnings);
     // Earlier Workers published standalone sound descriptions as speech.
     if (data.outcome === 'speech' && !cues.length && data.recognition.transcription.some(segment => isBracketOnly(segment.text))) return cues;
     if ((data.outcome === 'speech') !== !!cues.length)

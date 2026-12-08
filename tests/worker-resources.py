@@ -1,0 +1,96 @@
+"""Offline installer regression tests with disposable model stores."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+script = Path(__file__).resolve().parents[1] / 'scripts/setup-resources.py'
+spec = importlib.util.spec_from_file_location('worker_resources', script)
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+
+
+class ModelCleanup(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.resources = self.root / 'Resources'
+        self.old = self.write('Whisper/ggml-base.en.bin', b'old checkpoint')
+        self.current = self.write('Whisper/' + setup.WHISPER_FILENAME, b'current checkpoint')
+        self.lut = self.write('LUT/sony-s709.cube', b'optional')
+        self.notes = self.write('YAMNet/0/notes', b'keep')
+        self.old_sound = self.write('YAMNet/0/saved_model.pb', b'old graph')
+        self.write('YAMNet/1/saved_model.pb', b'current graph')
+        self.store = self.resources / 'Ollama'
+        self.store.mkdir()
+        self.env = patch.dict(os.environ, {'HOME': str(self.root)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def write(self, name, data):
+        path = self.resources / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+        return path
+
+    def manifest(self, model, weights):
+        layers = []
+        for role, data in [('config', b'{"model_format":"gguf","model_family":"test"}'), ('model', weights)]:
+            digest = hashlib.sha256(data).hexdigest()
+            self.write('Ollama/blobs/sha256-' + digest, data)
+            layers.append({'digest': 'sha256:' + digest, 'size': len(data),
+                           'mediaType': 'application/vnd.ollama.image.' + role})
+        return self.write('Ollama/manifests/registry.ollama.ai/library/' + model.replace(':', '/'),
+                          json.dumps({'schemaVersion': 2, 'mediaType':'application/vnd.docker.distribution.manifest.v2+json',
+                                      'config': layers[0], 'layers': layers[1:]}).encode())
+
+    def run_installer(self, which='worker'):
+        # Stand in for the two pinned large downloads. Ollama uses real digests and manifests.
+        with patch.object(setup, 'install_small_en'), patch.object(setup, 'install_yamnet'), \
+             patch.object(sys, 'argv', [str(script), which, '--destination', str(self.resources)]):
+            setup.main()
+
+    def test_failure_and_individual_install_preserve_old_models(self):
+        self.run_installer('small.en')
+        with patch.object(setup, 'install_ollama_model', side_effect=ValueError('bad checksum')):
+            with self.assertRaisesRegex(ValueError, 'bad checksum'):
+                self.run_installer()
+        self.assertTrue(self.old.exists())
+        self.assertTrue(self.old_sound.exists())
+
+    def test_linked_storage_preserved(self):
+        outside = self.root / 'elsewhere'
+        outside.mkdir()
+        (outside / 'saved_model.pb').write_bytes(b'keep')
+        (self.resources / 'YAMNet/2').symlink_to(outside, target_is_directory=True)
+        setup.prune_worker_models(self.resources)
+        self.assertEqual((outside / 'saved_model.pb').read_bytes(), b'keep')
+
+    @unittest.skipUnless(shutil.which('ollama'), 'Ollama CLI required for private store integration')
+    def test_full_install_removes_obsolete_models_and_keeps_shared_layers(self):
+        current = [self.manifest(model, b'shared') for model, kind in setup.worker_models.items() if kind == 'Ollama']
+        alias = self.manifest('old-text:latest', b'shared')
+        obsolete = self.manifest('old-vision:4b', b'obsolete weights')
+        obsolete_blob = self.store / 'blobs' / ('sha256-' + hashlib.sha256(b'obsolete weights').hexdigest())
+        other_store = self.root / '.ollama/models/blobs'
+        other_store.mkdir(parents=True)
+        other_blob = other_store / obsolete_blob.name
+        other_blob.write_bytes(b'personal')
+        self.run_installer()
+        self.run_installer()  # verifies both retained Ollama models again
+        for path in [self.old, self.old_sound, alias, obsolete, obsolete_blob]:
+            self.assertFalse(path.exists(), path)
+        for path in [self.current, self.lut, self.notes, *current]:
+            self.assertTrue(path.is_file(), path)
+        self.assertEqual(other_blob.read_bytes(), b'personal')
+
+
+if __name__ == '__main__':
+    unittest.main()

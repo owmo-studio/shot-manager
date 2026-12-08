@@ -28,6 +28,19 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             {text:'three',tokens:[token(' three',130)]}
         ] }, 1350);
         assert.deepEqual(grouped.map(c => [c.start,c.end]), [[0,400],[1250,1300],[1300,1350]]);
+        const segment = (text, tick) => ({text, tokens:[token(' ' + text, tick)]});
+        const sharedTime = {transcription:[
+            segment('First', 2), segment('Wait', 50), segment('[rustle]', 50),
+            segment('Wait', 50), segment('Here', 50), segment('Last', 60),
+        ]};
+        const timingWarnings = [];
+        assert.deepEqual(alignedCues(sharedTime, 750, timingWarnings), [
+            {text:'First', start:20, end:420}, {text:'Wait Wait Here', start:500, end:600},
+            {text:'Last', start:600, end:750},
+        ]);
+        assert.equal(timingWarnings.length, 1);
+        assert.throws(() => alignedCues(sharedTime, 500), /playable interval/);
+        assert.throws(() => alignedCues({transcription:[segment('First', 20), segment('Next', 10)]}, 750), /playable interval/);
         const safety = join(root,'safety.wav'), left = join(root,'left.wav');
         await exec('ffmpeg',['-v','error','-f','lavfi','-i','aevalsrc=0|0.5:s=48000:d=0.2','-c:a','pcm_s24le',safety]);
         await extractPictureAudio(safety,left,0,9600,new AbortController().signal,48000,true);

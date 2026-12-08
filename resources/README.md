@@ -26,6 +26,8 @@ Development resources live in the checkout’s `resources/` folder. The standard
 
 The script verifies the Whisper checkpoint, the pinned YAMNet v1 archive and its extracted files, and the blobs for each Ollama manifest. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
 
+After the full `worker` install verifies every required model, it removes obsolete `ggml-*.bin` Whisper checkpoints, model files in older or unused numbered YAMNet versions, and superseded Ollama library tags in Shot Manager’s model store. Ollama retains weights shared with current models. Setup prints what it removes. Optional LUTs and the personal Ollama store are outside the cleanup scope. Single-resource installs skip cleanup.
+
 Google publishes YAMNet under Apache 2.0. Its class names come from Google’s AudioSet ontology, available under CC BY-SA 4.0. [YAMNet model](https://www.kaggle.com/models/google/yamnet) · [AudioSet attribution and license](https://research.google.com/audioset/download.html)
 
 For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Reselect the shot after installing the file.

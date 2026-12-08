@@ -98,16 +98,23 @@ export class TranscriptAnalyzer {
         signal.throwIfAborted();
         const directory = process.env.SHOT_MANAGER_OLLAMA_MODELS ?? join(process.cwd(), 'resources', 'Ollama');
         const address = this.address ?? await (this.startup ??= this.start(directory));
-        const res = await fetch(address + '/api/chat', { method: 'POST', redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]), headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: selectedModel, format: schema, stream: false, think: false, truncate: false, keep_alive: '10m',
-                options: { temperature: 0, seed: 42, num_ctx: 16384, num_predict: 1400 },
-                messages: [{ role: 'system', content: instructions }, { role: 'user', content: input, images }] }) });
-        if (!res.ok) throw new Error(selectedModel + ' returned HTTP ' + res.status);
-        const data = await res.json() as { done: boolean; done_reason: string; message?: { content: string } };
-        if (!data.done || data.done_reason !== 'stop' || typeof data.message?.content !== 'string')
-            throw new Error(selectedModel + ' returned an incomplete result.');
-        return data.message.content;
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]);
+        const budgets = selectedModel === model ? [1400, 4096] : [1400];
+        for (const budget of budgets) {
+            deadline.throwIfAborted();
+            const res = await fetch(address + '/api/chat', { method: 'POST', redirect: 'error',
+                signal: deadline, headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model: selectedModel, format: schema, stream: false, think: false, truncate: false, keep_alive: '10m',
+                    options: { temperature: 0, seed: 42, num_ctx: 16384, num_predict: budget },
+                    messages: [{ role: 'system', content: instructions }, { role: 'user', content: input, images }] }) });
+            if (!res.ok) throw new Error(selectedModel + ' returned HTTP ' + res.status);
+            const data = await res.json() as { done: boolean; done_reason: string; message?: { content: string } };
+            if (data.done && data.done_reason === 'length') continue;
+            if (!data.done || data.done_reason !== 'stop' || typeof data.message?.content !== 'string')
+                throw new Error(selectedModel + ' returned an incomplete result.');
+            return data.message.content;
+        }
+        throw new Error(selectedModel + ' reached its ' + budgets.at(-1) + '-token output limit without finishing.');
     }
 
     stop() {

@@ -61,6 +61,24 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         const analysis = new ProcessingStore(inspect, 500, 'analysis');
         const source = id + '.source.mp4';
         await fs.writeFile(join(library,source),'original bytes');
+        // Child encoders may discard the signal's reason. A failed heartbeat should survive that.
+        const warnings = [];
+        const worker = new ProcessingStore(inspect, 600, 'proxy', message => warnings.push(message));
+        const changeNormally = worker.change.bind(worker);
+        worker.change = async (loc, shotId, operation, ...args) => {
+            if (operation === 'renew') throw new Error('Fixture share busy');
+            return changeNormally(loc, shotId, operation, ...args);
+        };
+        const shot = {id, relativePath:source, filename:'fixture.mp4'};
+        const stoppedEncoder = async (_src, _dest, _shot, signal) => {
+            if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+            throw new Error('Proxy generation stopped.');
+        };
+        assert.equal(await worker.process(location, shot, new AbortController().signal,
+            () => {}, () => {}, stoppedEncoder), false);
+        assert.deepEqual(warnings, ['Could not renew the processing claim: Fixture share busy']);
+        assert.equal((await record()).error, warnings[0]);
+        await change(0, 'queue', a);
         assert.equal(await analysis.change(location,id,'claim',a,'',source),false, 'Analysis waits for the proxy');
         await fs.writeFile(join(library,id+'.proxy.mov'),'completed proxy');
         assert.ok(await analysis.change(location,id,'claim',a,'',source));
@@ -72,10 +90,41 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         assert.ok(await analysis.change(location,id,'release',b));
         const smb = { ...location, mount: 'test:smbfs' };
         assert.deepEqual(await readProcessing(smb, id), await record(), 'SMB reader returns the complete shared record');
+        const smbAnalysis = new ProcessingStore(async () => smb, 90000, 'analysis');
+        assert.ok(await smbAnalysis.change(smb,id,'claim',a,'',source));
+        const staged = join(library, id+'.analyzing.'+a+'.transcript.partial');
+        const checkpoint = join(library, id+'.transcript.json');
+        const json = '{"text":"café"}';
+        await fs.writeFile(staged, json);
+        const info = await fs.lstat(staged,{bigint:true});
+        const identity = [info.dev,BigInt.asUintN(64,info.ino)].join(':');
+        const publish = key => smbAnalysis.change(smb,id,'checkpoint',a,'transcript',source,key);
+        await assert.rejects(publish(identity+':'+json.length), /Cannot publish transcript checkpoint: expected.*observed/);
+        await assert.rejects(fs.stat(checkpoint), {code:'ENOENT'});
+        assert.ok(await publish(identity+':'+Buffer.byteLength(json)));
+        assert.equal(await fs.readFile(checkpoint,'utf8'),json);
         // Simulate a share refusing the final rename, after the helper staged its JSON.
         const queued = '3'.repeat(64);
         const peerTemp = queued + '.transcribing.' + b + '.123.tmp';
         await fs.writeFile(join(library, peerTemp), 'peer');
+        // Test a busy rename both before publication and after the share actually applied it.
+        for (const applied of [false, true]) {
+            const command = spawnSync('/usr/bin/perl', [
+                '-e', `use Errno qw(EBUSY);
+                    my $attempts = 0;
+                    BEGIN { *CORE::GLOBAL::rename = sub {
+                        if (++$attempts == 1) {
+                            ${applied ? 'CORE::rename($_[0], $_[1]) or die $!;' : ''}
+                            $! = EBUSY; return 0;
+                        }
+                        ${applied ? 'die "Repeated a completed publication"' : 'return CORE::rename($_[0], $_[1])'}
+                    } }
+                    do (shift @ARGV); die $@ if $@;`,
+                '--', resolve('server/processingRecord.pl'), 'smb', library, location.identity, queued, 'analysis', 'request', a, '90000'
+            ], {encoding:'utf8'});
+            assert.equal(command.status,0,command.stderr);
+            assert.ok((await readProcessing(smb,queued,'analysis')).requests[a]);
+        }
         const refused = spawnSync('/usr/bin/perl', [
             '-e', `use Errno qw(EBUSY);
                 BEGIN { *CORE::GLOBAL::rename = sub { $! = EBUSY; return 0 } }

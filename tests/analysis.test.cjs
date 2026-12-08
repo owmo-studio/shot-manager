@@ -55,6 +55,29 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         mod.paths = module.paths;
         mod._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
         await checkAnalysisSetup(mod.exports.TranscriptAnalyzer, root);
+        const analyzer = new mod.exports.TranscriptAnalyzer();
+        analyzer.address = 'http://fixture.invalid';
+        const originalFetch = global.fetch;
+        const summarize = () => analyzer.summarize([{source:'visual', index:0, text:'Fixture'}], new AbortController().signal);
+        try {
+            const budgets = [];
+            let reasons = ['length','length'];
+            global.fetch = async (_url, options) => {
+                budgets.push(JSON.parse(options.body).options.num_predict);
+                const reason = reasons.shift();
+                assert.ok(reason, 'Unexpected extra model request');
+                return Response.json({done:true, done_reason:reason,
+                    message:{content:reason === 'stop' ? '{"nominations":[]}' : '{"nominations":['}});
+            };
+            await assert.rejects(summarize(), /4096-token output limit/);
+            assert.deepEqual(budgets, [1400,4096]);
+            reasons = ['length','stop']; budgets.length = 0;
+            assert.deepEqual((await summarize()).tags, []);
+            assert.deepEqual(budgets, [1400,4096]);
+            reasons = ['unload']; budgets.length = 0;
+            await assert.rejects(summarize(), /incomplete result/);
+            assert.deepEqual(budgets, [1400]);
+        } finally { global.fetch = originalFetch; }
         // An interpreter error must surface the model-loader cause rather than the embedded adapter source.
         const original = process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
         try {
@@ -260,6 +283,27 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal(warningsOnly.status,'complete-with-warnings');
         assert.match(warningsOnly.warnings[0],/0 ms: Unreadable sample/);
         assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:5000,description:'White field'}]);
+        // A 14-minute proxy exceeds the old FFmpeg expression depth. Hold the
+        // frame at 3s through the 5s sample to also exercise variable-rate timing.
+        const longVideo = join(root, 'long.mov');
+        const longScratch = await fs.mkdtemp(join(root, 'long-samples-'));
+        const ffmpeg = require('node:util').promisify(require('node:child_process').execFile);
+        await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=32x32:r=1:d=847',
+            '-vf',"select='not(between(n,4,6))'",'-fps_mode','vfr','-c:v','libx264','-bf','0',longVideo]);
+        vision.describeFrame = async path => {
+            assert.ok((await fs.stat(path)).size > 0);
+            return 'Test frame';
+        };
+        const longReport = await mod.exports.analyzeShot({input:longVideo,id,identity:await mod.exports.proxyIdentity(longVideo),
+            scratch:longScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            publish:async()=>{},progress:()=>{}});
+        assert.equal(longReport.status, 'complete');
+        assert.deepEqual(longReport.visual.result.frames.map(frame => frame.timeMs),
+            Array.from({length:170}, (_, i) => i === 1 ? 3000 : i * 5000));
+        // Independently seek the held frame and compare it to the second output image.
+        const reference = join(root, 'reference.jpg');
+        await ffmpeg('ffmpeg', ['-v','error','-ss','3','-i',longVideo,'-frames:v','1','-q:v','3',reference]);
+        assert.deepEqual(await fs.readFile(join(longScratch, 'frame-000002.jpg')), await fs.readFile(reference));
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
         const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};

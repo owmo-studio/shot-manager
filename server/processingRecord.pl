@@ -205,8 +205,21 @@ elsif ($kind eq 'analysis' && ($operation eq 'checkpoint' || $operation eq 'fini
         die "Invalid checkpoint" unless $detail eq 'insights' || $detail eq 'transcript';
         my $part = "$prefix.$token.$detail.partial";
         my @st = lstat($part);
-        die "Staged checkpoint changed" unless @st && S_ISREG($st[2]) && $st[3] == 1 && "$st[0]:$st[1]:$st[7]" eq $file_args[0];
+        my $expected = $file_args[0];
+        # SMB can briefly report stale attributes after the writer closes.
+        # Recheck visibility/size only. Never accept a different staging inode.
+        for my $delay (0.05, 0.10, 0.20) {
+            last unless $storage eq 'smb' && (!@st ? $! == ENOENT :
+                S_ISREG($st[2]) && $st[3] == 1 && index($expected, "$st[0]:$st[1]:") == 0
+                    && "$st[0]:$st[1]:$st[7]" ne $expected);
+            sleep($delay);
+            @st = lstat($part);
+        }
+        my $observed = @st ? "$st[0]:$st[1]:$st[7] (links $st[3], mode $st[2])" : "$!";
+        die "Cannot publish $detail checkpoint: expected device:inode:bytes $expected, observed $observed.\n"
+            unless @st && S_ISREG($st[2]) && $st[3] == 1 && "$st[0]:$st[1]:$st[7]" eq $expected;
         reviewed_identity("$id.$detail.json");
+        if ($claim->{until} <= time * 1000) { print "0"; exit; }
         rename($part, "$id.$detail.json") or die "Publish checkpoint: $!";
         print "1"; exit;
     }
@@ -276,6 +289,30 @@ elsif ($operation eq 'release' || $operation eq 'fail') {
     $record->{error} = $detail if $operation eq 'fail' && !$claim->{transcriptRemoved};
 } else { die "Unknown processing operation"; }
 
+sub publish_record {
+    my ($tmp, $destination, $owned, $size) = @_;
+    return rename($tmp, $destination) unless $storage eq 'smb';
+    my $before = reviewed_identity($destination) // '';
+    for my $delay (0.05, 0.10, 0.20, 0) {
+        return 1 if rename($tmp, $destination);
+        return 0 unless $! == EBUSY;
+        # Reconcile under the same shot lock. Only retry the rename of our
+        # already-written file, and only while the reviewed destination matches.
+        sleep($delay) if $delay;
+        my @part = lstat($tmp);
+        if (!@part && $! == ENOENT) {
+            my @published = lstat($destination);
+            return 1 if @published && S_ISREG($published[2]) && $published[3] == 1
+                && "$published[0]:$published[1]:$published[7]" eq "$owned:$size";
+        }
+        last unless $delay && @part && S_ISREG($part[2]) && $part[3] == 1
+            && "$part[0]:$part[1]:$part[7]" eq "$owned:$size";
+        last unless (reviewed_identity($destination) // '') eq $before;
+    }
+    $! = EBUSY;
+    return 0;
+}
+
 sub write_record {
     my ($value, $destination) = @_;
     $destination //= $path;
@@ -287,7 +324,7 @@ sub write_record {
     eval {
         print {$out} $json or die "Write processing record: $!";
         close($out) or die "Close processing record: $!";
-        unless (rename($tmp, $destination)) {
+        unless (publish_record($tmp, $destination, "$owned[0]:$owned[1]", length($json))) {
             $unconfirmed = $operation eq 'queue' && $storage eq 'smb' && ($! == ENOENT || $! == EBUSY);
             die "Could not publish the $kind queue record on the Library share: $!\n" if $unconfirmed;
             die "Publish processing record: $!";

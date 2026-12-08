@@ -21,6 +21,9 @@ if sys.argv[1:] == ['--check-python']:
     sys.exit(0)
 
 import argparse
+from contextlib import contextmanager
+import errno
+import fcntl
 import io
 import json
 import re
@@ -43,8 +46,12 @@ def sha256(path):
     return digest.hexdigest()
 
 
+WHISPER_FILENAME = 'ggml-small.en.bin'
+YAMNET_VERSION = '1'
+
+
 def install_small_en(folder):
-    name = 'ggml-small.en.bin'
+    name = WHISPER_FILENAME
     expected = 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'
 
     target = folder / name
@@ -94,6 +101,14 @@ def install_ollama_model(folder, model):
         verify()
         print(f'Already installed: {model} in {folder}')
         return
+    with private_ollama(folder) as env:
+        subprocess.run(['ollama', 'pull', model], env=env, check=True)
+    verify()
+    print(f'Installed: {model} in {folder}')
+
+
+@contextmanager
+def private_ollama(folder):
     if not shutil.which('ollama'):
         raise SystemExit('Install the Worker runtime with brew install ollama, then run setup again.')
     folder.mkdir(parents=True, exist_ok=True)
@@ -109,9 +124,7 @@ def install_ollama_model(folder, model):
                 match = re.search(rb'Listening on (127\.0\.0\.1:\d+) \(version ', Path(log.name).read_bytes())
                 if match:
                     env['OLLAMA_HOST'] = match[1].decode()
-                    subprocess.run(['ollama', 'pull', model], env=env, check=True)
-                    verify()
-                    print(f'Installed: {model} in {folder}')
+                    yield env
                     return
                 time.sleep(0.1)
             raise SystemExit('Could not start the local Ollama resource installer.')
@@ -124,14 +137,17 @@ def install_ollama_model(folder, model):
                 server.wait()
 
 
+YAMNET_FILES = {
+    'saved_model.pb': '672af6e1e34fe15a42d45d70217fd39f97e10aef9b0effbf9b0bf7826fccd462',
+    'assets/yamnet_class_map.csv': 'cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2',
+    'variables/variables.index': '0bc2ca10e56e8a71b96a2cad26adbbabff927e9344fbd2df8ae7275ddf76ae1e',
+    'variables/variables.data-00000-of-00001': 'd6753f22f173b2a8b1ce78918eaae79bf0a41ca61f4cfe9a1b948c97ff094ddc',
+}
+
+
 def install_yamnet(folder):
-    target = folder / '1'
-    files = {
-        'saved_model.pb': '672af6e1e34fe15a42d45d70217fd39f97e10aef9b0effbf9b0bf7826fccd462',
-        'assets/yamnet_class_map.csv': 'cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2',
-        'variables/variables.index': '0bc2ca10e56e8a71b96a2cad26adbbabff927e9344fbd2df8ae7275ddf76ae1e',
-        'variables/variables.data-00000-of-00001': 'd6753f22f173b2a8b1ce78918eaae79bf0a41ca61f4cfe9a1b948c97ff094ddc',
-    }
+    target = folder / YAMNET_VERSION
+    files = YAMNET_FILES
 
     def verify(directory):
         for name, digest in files.items():
@@ -148,7 +164,7 @@ def install_yamnet(folder):
     with TemporaryDirectory(dir=folder) as tmp:
         archive = Path(tmp) / 'download.tar.gz'
         subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', str(archive),
-                        'https://tfhub.dev/google/yamnet/1?tf-hub-format=compressed'], check=True)
+                        f'https://tfhub.dev/google/yamnet/{YAMNET_VERSION}?tf-hub-format=compressed'], check=True)
         if sha256(archive) != 'b80da2a1a56926fb0767205051a200dd7b3beaf3ea1ea126c42a53943996e5e0':
             raise SystemExit('YAMNet archive checksum verification failed.')
         staged = Path(tmp) / 'model'
@@ -197,33 +213,87 @@ def install_sony_lut(folder):
         print(f'Installed: {target}')
 
 
-parser = argparse.ArgumentParser(description=__doc__)
+def prune_worker_models(resources):
+    for name in set(worker_models.values()):
+        folder = resources / name
+        if resources.is_symlink() or folder.is_symlink() or any(path.is_symlink() for path in folder.rglob('*')):
+            print(f'Skipped model cleanup because {folder} uses linked storage.')
+            return
+    whisper = resources / 'Whisper'
+    for path in sorted(whisper.glob('ggml-*.bin')):
+        if path.name.casefold() != WHISPER_FILENAME.casefold() and path.is_file():
+            path.unlink()
+            print(f'Removed obsolete Whisper model: {path}')
+
+    for version in sorted((resources / 'YAMNet').iterdir()):
+        if version.name == YAMNET_VERSION or not re.fullmatch(r'[0-9]+', version.name) or not version.is_dir():
+            continue
+        for name in YAMNET_FILES:
+            path = version / name
+            if path.is_file():
+                path.unlink()
+                print(f'Removed obsolete YAMNet file: {path}')
+        for directory in [version / 'assets', version / 'variables', version]:
+            try:
+                directory.rmdir()
+            except OSError as error:
+                if error.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+                    raise
+
+    # Only the public library namespace is used by the installer. Let Ollama
+    # remove models so it retains blobs still referenced by another tag.
+    ollama = resources / 'Ollama'
+    registry = ollama / 'manifests/registry.ollama.ai/library'
+    required = {model.casefold() for model, folder in worker_models.items() if folder == 'Ollama'}
+    stale = []
+    for path in sorted(registry.glob('*/*')):
+        model = f'{path.parent.name}:{path.name}'
+        if path.is_file() and model.casefold() not in required and re.fullmatch(r'[\w][\w.-]*:[\w][\w.-]*', model):
+            stale.append(model)
+    if stale:
+        with private_ollama(ollama) as env:
+            # Ask the private server which entries are models. Stray files in
+            # the manifests directory are not cleanup targets.
+            api = 'http://' + env['OLLAMA_HOST'] + '/api/'
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with client.open(api + 'tags', timeout=30) as response:
+                installed = {entry['name'] for entry in json.load(response)['models']}
+            for model in stale:
+                if model not in installed:
+                    continue
+                delete = urllib.request.Request(api + 'delete', method='DELETE', data=json.dumps({'model': model}).encode(),
+                                                headers={'Content-Type': 'application/json'})
+                with client.open(delete, timeout=60):
+                    pass
+                print(f'Removed obsolete Ollama model: {model}')
+
+
 worker_models = {'small.en': 'Whisper', 'yamnet': 'YAMNet', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
-parser.add_argument('resource', nargs='?', choices=['worker', *worker_models, 'sony-lut'], default='sony-lut',
-                    help='Use worker for the full Worker model set (default: sony-lut).')
-location = parser.add_mutually_exclusive_group()
-location.add_argument('--installed', action='store_true', help='Target the standard installed macOS app.')
-location.add_argument('--destination', type=Path, help='Resources root for worker, or the model/LUT directory for one resource.')
-args = parser.parse_args()
-resources = (Path.home() / 'Library/Application Support/shot-manager/Resources' if args.installed
-             else Path(__file__).resolve().parents[1] / 'resources')
-if args.destination:
-    resources = args.destination.expanduser()
-folders = {**worker_models, 'sony-lut': 'LUT' if args.installed else 'luts'}
-if args.resource == 'worker':
+
+
+def setup_worker(resources):
     check_python()
     resources.mkdir(parents=True, exist_ok=True)
-    # Preserve virtual environment paths, including their interpreter symlinks.
-    record = NamedTemporaryFile(mode='w', dir=resources, delete=False)
+    # Serialize full installs targeting this directory, including model cleanup.
+    directory = os.open(resources, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with record:
-            json.dump({'executable': sys.executable}, record)
-        os.replace(record.name, resources / 'worker-python.json')
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        for resource, folder in worker_models.items():
+            install_resource(resources / folder, resource)
+        prune_worker_models(resources)
+        # Preserve virtual environment paths, including their interpreter symlinks.
+        record = NamedTemporaryFile(mode='w', dir=resources, delete=False)
+        try:
+            with record:
+                json.dump({'executable': sys.executable}, record)
+            os.replace(record.name, resources / 'worker-python.json')
+        finally:
+            Path(record.name).unlink(missing_ok=True)
     finally:
-        Path(record.name).unlink(missing_ok=True)
-selected = worker_models if args.resource == 'worker' else [args.resource]
-for resource in selected:
-    folder = resources if args.destination and args.resource != 'worker' else resources / folders[resource]
+        os.close(directory)
+
+
+def install_resource(folder, resource):
     if resource == 'small.en':
         install_small_en(folder)
     elif resource == 'yamnet':
@@ -232,3 +302,26 @@ for resource in selected:
         install_sony_lut(folder)
     else:
         install_ollama_model(folder, resource)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('resource', nargs='?', choices=['worker', *worker_models, 'sony-lut'], default='sony-lut',
+                        help='Use worker for the full Worker model set (default: sony-lut).')
+    location = parser.add_mutually_exclusive_group()
+    location.add_argument('--installed', action='store_true', help='Target the standard installed macOS app.')
+    location.add_argument('--destination', type=Path, help='Resources root for worker, or the model/LUT directory for one resource.')
+    args = parser.parse_args()
+    resources = (Path.home() / 'Library/Application Support/shot-manager/Resources' if args.installed
+                 else Path(__file__).resolve().parents[1] / 'resources')
+    if args.destination:
+        resources = args.destination.expanduser()
+    folders = {**worker_models, 'sony-lut': 'LUT' if args.installed else 'luts'}
+    if args.resource == 'worker':
+        setup_worker(resources)
+    else:
+        install_resource(resources if args.destination else resources / folders[args.resource], args.resource)
+
+
+if __name__ == '__main__':
+    main()

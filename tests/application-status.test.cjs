@@ -53,17 +53,41 @@ const { join, resolve } = require('node:path');
         workError = undefined;
         await expect('ready', 'Ready');
 
-        let release, reads = 0;
-        const blocked = new Promise(resolve => { release = resolve; });
+        let release, blocked, reads = 0, elapsed = 0;
         const slow = new ApplicationMonitor(async () => { reads++; await blocked; return settings; }, () => [], () => undefined);
-        // Keep the fixture alive while the monitor's unref'ed response deadline expires.
-        const keepAlive = setTimeout(() => {}, 5000);
+        const { mock } = require('node:test');
+        mock.method(performance, 'now', () => elapsed);
+        mock.timers.enable({apis:['setTimeout']});
+        const pollWhileBlocked = async () => {
+            const response = slow.status();
+            elapsed += 1500;
+            mock.timers.tick(1500);
+            return response;
+        };
         try {
-            assert.equal((await slow.status()).message, 'Locations Unverified');
-            const second = slow.status(); release();
-            assert.equal((await second).message, 'Ready');
-            assert.equal(reads, 1, 'Slow checks share one filesystem operation rather than piling up');
-        } finally { clearTimeout(keepAlive); }
+            blocked = new Promise(resolve => { release = resolve; });
+            const initial = await pollWhileBlocked();
+            assert.equal(initial.message, 'Checking Status');
+            assert.equal(initial.detail, undefined, 'Startup delay produces no diagnostic');
+            const first = slow.status(); release();
+            assert.equal((await first).message, 'Ready');
+            blocked = new Promise(resolve => { release = resolve; });
+            assert.equal((await pollWhileBlocked()).message, 'Ready');
+            elapsed += 6500;
+            assert.equal((await pollWhileBlocked()).message, 'Ready'); // 9.5s into this check
+            assert.equal((await pollWhileBlocked()).message, 'Locations Unverified');
+            assert.equal(reads, 2, 'Overlapping polls share the same filesystem check');
+            const failed = slow.status();
+            settings.libraryMount = 'wrong-volume'; release();
+            assert.equal((await failed).message, 'Library Unavailable');
+            blocked = new Promise(resolve => { release = resolve; });
+            assert.equal((await pollWhileBlocked()).message, 'Library Unavailable');
+            slow.invalidate();
+            assert.equal((await pollWhileBlocked()).message, 'Checking Status');
+            const recovered = slow.status();
+            settings.libraryMount = lib.mount; release();
+            assert.equal((await recovered).message, 'Ready');
+        } finally { mock.timers.reset(); mock.restoreAll(); }
         console.log('PASS: app health priority/recency, Library-only configuration, source/location recovery, mount mismatch, and slow-check coalescing.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

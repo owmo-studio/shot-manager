@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { inspectProxySource } from './proxyMedia';
@@ -62,6 +62,14 @@ export function isComplete(insights: Insights, id: string, identity: string) {
                 finding.endIndex < evidenceCounts[finding.source]))) && validTagSelection(synthesis);
 }
 
+// FFmpeg limits expression nesting. Branch on the sorted frame numbers so even
+// long, variable-rate shots need only logarithmic nesting and comparisons.
+function frameSelection(indices: number[], first = 0, last = indices.length): string {
+    if (last - first === 1) return `eq(n,${indices[first]})`;
+    const mid = Math.floor((first + last) / 2);
+    return `if(lt(n,${indices[mid]}),${frameSelection(indices, first, mid)},${frameSelection(indices, mid, last)})`;
+}
+
 async function extractFrames(input: string, scratch: string, duration: number, start: number, signal: AbortSignal) {
     // Select the frame actually on screen at each sample time, including held VFR frames.
     const { stdout } = await execute('ffprobe', ['-v','error','-select_streams','v:0','-show_entries',
@@ -74,17 +82,20 @@ async function extractFrames(input: string, scratch: string, duration: number, s
         while (frame + 1 < times.length && times[frame + 1] <= start + point + 0.000001) frame++;
         indices.add(frame);
     }
-    const selection = [...indices].map(index => 'eq(n,' + index + ')').join('+');
+    const selected = [...indices];
+    if (!selected.length) throw new Error('No playable frames to sample.');
+    const filter = join(scratch, 'frame-selection.ffgraph');
+    await writeFile(filter, `select='${frameSelection(selected)}',scale='min(960,iw)':-2`, {flag:'wx', signal});
     const warnings: string[] = [];
     try {
-        await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',input,'-map','0:v:0','-vf',
-            "select='" + selection + "',scale='min(960,iw)':-2",'-fps_mode','passthrough','-q:v','3',join(scratch,'frame-%06d.jpg')], { signal });
+        await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',input,'-map','0:v:0','-/filter:v',filter,
+            '-fps_mode','passthrough','-q:v','3',join(scratch,'frame-%06d.jpg')], { signal });
     } catch (error) {
         signal.throwIfAborted();
         if (!await stat(join(scratch,'frame-000001.jpg')).then(file => file.size > 0, () => false)) throw error;
         warnings.push('Frame extraction ended early. Remaining samples are recorded individually.');
     }
-    const frames = [...indices].map((index, i) => ({ timeMs: Math.max(0, Math.round((times[index] - start) * 1000)),
+    const frames = selected.map((index, i) => ({ timeMs: Math.max(0, Math.round((times[index] - start) * 1000)),
         path: join(scratch, 'frame-' + String(i + 1).padStart(6,'0') + '.jpg') }));
     return {frames, warnings};
 }
@@ -141,9 +152,10 @@ export async function analyzeShot(options: {
                 await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',wav,'-ar','16000','-c:a','pcm_s16le',mono16], {signal});
                 await recognizeAudio(mono16, transcript, join(scratch,'recognition'), options.whisper.cli, options.whisper.model, signal);
             }
-            const cues = validateTranscript(transcript, id).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text }));
+            const warnings: string[] = [];
+            const cues = validateTranscript(transcript, id, warnings).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text }));
             await publish('transcript', transcript);
-            report.dialogue = { status: 'complete', model, result: {outcome: !source.hasAudio ? 'no-audio-stream' : cues.length ? 'speech' : 'no-spoken-dialogue', cues} };
+            report.dialogue = { status: 'complete', model, ...(warnings.length ? {warnings} : {}), result: {outcome: !source.hasAudio ? 'no-audio-stream' : cues.length ? 'speech' : 'no-spoken-dialogue', cues} };
         } catch (error) { report.dialogue = failure(model, error); }
         await checkpoint();
     }
@@ -198,7 +210,7 @@ export async function analyzeShot(options: {
 
         } catch (error) { report.synthesis = failure(model, error); }
     }
-    report.warnings = report.visual?.warnings ?? [];
+    report.warnings = [...(report.dialogue?.warnings ?? []), ...(report.visual?.warnings ?? [])];
     if (report.synthesis.status === 'complete') report.status = report.warnings.length ? 'complete-with-warnings' : 'complete';
     progress(98, 'Publishing Insights');
     await checkpoint();

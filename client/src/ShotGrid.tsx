@@ -297,7 +297,7 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
-            {(mode === 'library' || failure) && <div className="pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5 drop-shadow-sm">
+            {(mode === 'library' || failure) && <div className="shot-task-icons pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
                 {failure && <span role="img" aria-label={failure} title={failure}
                     className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
                 {mode === 'library' && <>
