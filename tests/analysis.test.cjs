@@ -211,7 +211,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         finish(); finish=undefined;
         await until(shot=>shot.analysisTasks.shot==='error');
         assert.equal((await refresh()).mediaReadiness.state,'unavailable');
-        fail=false; await catalogue.retryAnalysis(id);
+        fail=false; await catalogue.refresh(false, id);
         await until(()=>finish);
         await catalogue.update([id],{field:'notes',operation:'set',value:'Pending review note'});
         await catalogue.update([id],{field:'tags',operation:'remove',value:'audio'});
@@ -246,7 +246,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await worker.setWorkerEnabled(false);
         await fs.unlink(file('transcript.json'));
         assert.equal((await refresh()).analysisTasks.shot,'error');
-        await catalogue.retryAnalysis(id);
+        await catalogue.refresh(false, id);
         worker.analyzer.summarize = async () => ({findings:[],tags:['repair']});
         await worker.setWorkerEnabled(true);
         await refresh();
@@ -265,7 +265,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await worker.setWorkerEnabled(false);
         await fs.unlink(file('insights.json'));
         assert.equal((await refresh()).analysisTasks.shot,'error');
-        await catalogue.retryAnalysis(id);
+        await catalogue.refresh(false, id);
         assert.equal((await refresh()).analysisTasks.shot,'pending','Retry queues Analysis when a completed result is missing');
         const review=await catalogue.previewReprocess([id]); await catalogue.submitReprocess(review.token,[id]);
         for(const suffix of ['proxy.mov','transcript.json','insights.json'])

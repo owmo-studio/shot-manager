@@ -75,7 +75,7 @@ if (!process.versions.electron) {
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             return Response.json(statusOverride);
         }
-        if (String(url).endsWith('/api/library/refresh') && options?.method === 'POST') {
+        if ((String(url).endsWith('/api/library/refresh') || String(url).endsWith('/api/library/processing/retry')) && options?.method === 'POST') {
             catalogueRefreshes++;
             if (holdCatalogueRefresh) {
                 holdCatalogueRefresh = false;
@@ -412,7 +412,7 @@ if (!process.versions.electron) {
             await until(() => js(`document.querySelector('dialog[role="alertdialog"]')?.textContent.includes('Required tools or models are missing')`), 'Incomplete Worker shows a setup warning');
             assert.equal(fs.existsSync(join(root, 'library', publishedId + '.proxy.mov')), false);
             await click('Dismiss');
-            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && document.querySelector('[data-work-kind="proxy"] button:not([role="switch"])').disabled`),'Rejected Worker leaves queue control disabled');
+            await until(() => js(`document.querySelector('[aria-label="Worker Mode"]').getAttribute('aria-checked')==='false' && !document.querySelector('[data-work-kind="proxy"] button:not([role="switch"])').disabled`),'Rejected Worker still allows manual refresh');
             const {completeAnalysis, publishPeerProxy} = require('../insights-fixture.cjs');
             publishPeerProxy(join(root,'library'),publishedId);
             const empty = {version:1, fingerprint:publishedId, recipe:'small.en-dtw-v1', stream:'0:a:0',
@@ -433,10 +433,17 @@ if (!process.versions.electron) {
                 executableSha256: 'a'.repeat(64), recognition: { transcription: [{ text: ' Test', tokens: [{ text:' Test', t_dtw:0 }] }] } }));
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
             await js('window.desktop.refreshCatalogue()');
-            await until(() => js(indicator('error')), 'Analysis retry indicator appears');
-            assert.equal(await js(`!!document.querySelector('[data-media-readiness="unavailable"]') && document.getElementById('shot-${publishedId}').classList.contains('bg-red-500/15')`), true);
-            await click('Retry failed analysis');
-            await until(() => js(indicator('pending')), 'Explicit retry clears the failed indicator while queued');
+            const retry = 'Insights Failed - Click to Try Again';
+            await until(() => js(`!!document.querySelector('button[data-media-readiness="unavailable"]') && ${indicator('pending')}`), 'Failed Insights shows an unready star with retry on Media Readiness');
+            assert.equal(await js(`!!document.querySelector('[data-analysis-readiness="error"], [title*="Synthetic analysis failure"]')`),false);
+            await click(retry);
+            await until(() => !JSON.parse(fs.readFileSync(analysisPath)).error, 'Clicking readiness requeues the failed Analysis');
+            for (const refresh of ['Refresh Library', 'Refresh Processing']) {
+                fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
+                await js('window.desktop.refreshCatalogue()');
+                await click(refresh);
+                await until(() => !JSON.parse(fs.readFileSync(analysisPath)).error, refresh + ' requeues a failed Analysis with Worker Mode off');
+            }
             fs.writeFileSync(analysisPath, JSON.stringify({version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000}}));
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(indicator('processing')), 'A remote claim spins the analysis indicator');
@@ -594,7 +601,7 @@ if (!process.versions.electron) {
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`${appStatus('warning')} === '1 shot needs attention' &&
                 !!document.querySelector('[aria-label="Application status"] .bg-red-400 + .text-red-400') &&
-                document.getElementById('shot-${syncSecondId}')?.classList.contains('bg-red-500/15')`), 'Failed transcript highlights the card and footer');
+                !!document.querySelector('button[title="Proxy Encoding Failed - Click to Try Again"]')`), 'Failed proxy marks Media Readiness and footer');
             await fillAttribute('Search shots', 'no matching fixture');
             await until(() => js(`!document.getElementById('shot-${syncSecondId}') && ${appStatus('warning')} === '1 shot needs attention'`), 'Filtering does not hide the Library warning');
             await click('Import');
@@ -606,12 +613,24 @@ if (!process.versions.electron) {
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`${appStatus('warning')} === '2 shots need attention'`), 'Counts distinct unavailable Library shots');
             fs.renameSync(thumbnailPath + '.held', thumbnailPath);
+            const healthyAnalysis = fs.readFileSync(analysisPath);
+            fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Other failed shot'}));
+            await js('window.desktop.refreshCatalogue()');
+            await click('Proxy Encoding Failed - Click to Try Again');
+            await until(() => !JSON.parse(fs.readFileSync(failureRecord)).error, 'Proxy readiness click requeues the proxy');
+            assert.equal(JSON.parse(fs.readFileSync(analysisPath)).error, 'Other failed shot', 'Single-shot retry leaves other failures untouched');
+            fs.writeFileSync(failureRecord, JSON.stringify({version:1, requests:{}, error:'Failed proxy'}));
+            await click('Refresh Processing');
+            await until(() => !JSON.parse(fs.readFileSync(failureRecord)).error && !JSON.parse(fs.readFileSync(analysisPath)).error,
+                'Processing refresh retries both task kinds together without a local Worker');
+            await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:enabled[aria-busy="false"]')`), 'Manual refresh has finished');
+            fs.writeFileSync(analysisPath, healthyAnalysis);
             fs.unlinkSync(failureRecord);
             fs.writeFileSync(join(root,'library',syncSecondId+'.processing.json'),JSON.stringify({
                 version:1,requests:{},claim:{token:require('node:crypto').randomUUID(),until:Date.now()+90000,percent:42}
             }));
             await js('window.desktop.refreshCatalogue()');
-            await until(()=>js(`!!document.getElementById('shot-${syncSecondId}')`),'Second temporary Library row appears');
+            await until(()=>js(`!!document.querySelector('#shot-${syncSecondId} [data-media-readiness=claimed]')`),'Remote proxy claim reaches the thumbnail');
             await until(() => js(`${appStatus('ready')} === 'Ready' &&
                 !!document.querySelector('[aria-label="Application status"] .bg-emerald-400') &&
                 !document.querySelector('[aria-label="Application status"] .text-red-400') &&
@@ -962,7 +981,7 @@ if (!process.versions.electron) {
             backend.emit('message', { type: 'ingestion:changed', status: statusOverride });
             await until(() => js(`(() => {
                 const lane = document.querySelector('[data-work-kind="proxy"]');
-                return lane?.textContent === 'Processing5' && !!lane.querySelector('[aria-label="Refresh Processing"]:disabled')
+                return lane?.textContent === 'Processing5' && !!lane.querySelector('[aria-label="Refresh Processing"]:enabled')
                     && !lane.querySelector('[aria-label="Stop Processing"]');
             })()`), 'Five queued Library shots show an idle Processing control when this Worker is off');
             statusOverride = {

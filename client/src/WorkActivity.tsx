@@ -75,7 +75,7 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
                         </span>
                     </button>}
                     <button type="button" aria-label={action} title={action} aria-busy={busyQueues.has(queue)}
-                        disabled={disabled || queue === 'proxy' && (!worker || saving) || status.stopping || busyQueues.has(queue) || (!stop && !paused && (queue !== 'proxy' || !status.libraryPath))}
+                        disabled={disabled || queue === 'proxy' && saving || status.stopping || busyQueues.has(queue) || (!stop && !paused && (queue !== 'proxy' || !status.libraryPath))}
                         onClick={() => onQueueControl(queue, !!stop)}
                         className={`group/queue ${controlStyle} ${stop ? 'enabled:hover:bg-red-500/10 enabled:hover:text-red-400' : 'enabled:hover:bg-white/8 enabled:hover:text-zinc-100'}`}>
                         {spinning && <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"

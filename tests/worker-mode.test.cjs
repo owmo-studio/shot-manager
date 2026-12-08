@@ -174,7 +174,7 @@ async function until(read, label) {
         assert.equal((await mini.request('library/refresh', {})).shots.find(s=>s.id===proxyReady).mediaReadiness.detail, oldError);
         await mini.setWorker(true);
         assert.equal((await fs.stat(join(library,proxyReady+'.proxy.mov'))).ino,before.ino);
-        await mini.request('library/'+proxyReady+'/analysis/retry',{});
+        await mini.request('library/'+proxyReady+'/processing/retry',{});
         await mini.request('library/refresh', {});
         await until(async()=>!(await laptop.request('ingestion')).active,'automatic Export');
         assert.deepEqual((await laptop.request('ingestion')).errors,[]);

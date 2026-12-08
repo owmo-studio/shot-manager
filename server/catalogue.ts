@@ -62,7 +62,7 @@ export class LibraryCatalogue {
     private deferredQueuePublications = new Set<string>();
     readonly processing: ProcessingStore;
     readonly analyzing: ProcessingStore;
-    private analysisRecords = new Map<string, ProcessingRecord>();
+    private analysisRecords = new Map<string, ProcessingRecord & { requiresRebuild?: boolean }>();
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
     private reprocessReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] };
@@ -291,13 +291,14 @@ export class LibraryCatalogue {
             const analysisState = analysis?.error ? 'error' : entry.insights && analysis?.completed ? 'complete'
                 : entry.proxy && (current?.kind === 'analysis' || (analysis?.claim?.until ?? 0) > now) ? 'processing' : 'pending';
             const processingProxy = localProxy || (record?.claim?.until ?? 0) > now;
-            const jobError = record?.error || analysis?.error;
+            const jobError = record?.error || (entry.proxy ? analysis?.error : undefined);
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
             let readiness: MediaReadiness;
             if (problem) readiness = { state: 'unavailable', detail: problem };
             else if (!checked) readiness = { state: 'none' };
             else if (entry.proxy && entry.transcript && analysisState === 'complete') readiness = { state: 'filled' };
-            else if (jobError) readiness = { state: 'unavailable', detail: jobError };
+            else if (jobError) readiness = { state: 'unavailable', detail: jobError,
+                retryTask: record?.error ? 'proxy' : entry.proxy && !analysis?.requiresRebuild ? 'analysis' : undefined };
             else if (processingProxy || analysisState === 'processing') readiness = { state: 'claimed' };
             else readiness = { state: 'empty' };
             return {
@@ -332,8 +333,9 @@ export class LibraryCatalogue {
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
             refreshedAt: this.state.path === path ? this.state.refreshedAt : undefined, error: this.error, warnings: [...this.warnings] };
     }
-    refresh(background = false): Promise<LibraryCollection> {
-        if (this.refreshRun) return this.refreshRun;
+    refresh(background = false, retry?: string): Promise<LibraryCollection> {
+        // An explicit retry must run even if a read-only poll is already in flight.
+        if (this.refreshRun && !retry) return this.refreshRun;
         const { signal } = this.scanShutdown;
         if (signal.aborted) return this.snapshot();
         this.refreshing = !background;
@@ -350,7 +352,7 @@ export class LibraryCatalogue {
                 const old = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
                 const metadataIdentities = new Map<string, string>();
                 const records = new Map<string, ProcessingRecord>();
-                const analysisRecords = new Map<string, ProcessingRecord>();
+                const analysisRecords: typeof this.analysisRecords = new Map();
                 const deferred = new Set<string>();
                 const worker = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
                 const enabled = worker && this.proxies!.canProcess();
@@ -360,6 +362,7 @@ export class LibraryCatalogue {
                 await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
                     while (!signal.aborted && next < ids.length) {
                         const id = ids[next++];
+                        const retryFailed = retry === id || retry === 'all';
                         try {
                             const previous = old.get(id);
                             const identity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'metadata', 'json')));
@@ -381,8 +384,13 @@ export class LibraryCatalogue {
                                 const key = JSON.stringify([location.path, location.mount, location.identity, id, 'proxy']);
                                 const wasDeferred = this.deferredQueuePublications.has(key);
                                 let record = await readProcessing(location, id, 'proxy');
-                                const retry = record?.error && enabled && (!background || wasDeferred);
-                                if (entry.source && thumbIdentity && (!record || retry || record.claim && record.claim.until <= Date.now())) {
+                                if (record?.error && this.records.get(id)?.error !== record.error)
+                                    this.onDiagnostic?.('Processing', record.error, metadata.originalFilename);
+                                if (retryFailed && record?.error && entry.source && thumbIdentity) {
+                                    await this.processing.change(location, id, 'retry', randomUUID(), '', entry.source);
+                                    record = await readProcessing(location, id, 'proxy');
+                                }
+                                if (entry.source && thumbIdentity && (!record || !record.error && record.claim && record.claim.until <= Date.now())) {
                                     signal.throwIfAborted();
                                     let publicationError: AppError | undefined;
                                     try {
@@ -401,8 +409,16 @@ export class LibraryCatalogue {
                                 if (record && !entry.proxy) records.set(id, record);
                             }
                             if (entry.source && thumbIdentity) {
+                                let missingCompletedOutput = false;
                                 try {
                                     let record = await readProcessing(location, id, 'analysis');
+                                    if (record?.error && this.analysisRecords.get(id)?.error !== record.error)
+                                        this.onDiagnostic?.('Shot Analysis', record.error, metadata.originalFilename);
+                                    missingCompletedOutput = !!record?.completed && (!entry.transcript || !names.includes(id + '.insights.json'));
+                                    if (retryFailed && (record?.error || entry.proxy && missingCompletedOutput)) {
+                                        await this.analyzing.change(location, id, 'retry', randomUUID(), '', entry.source);
+                                        record = await readProcessing(location, id, 'analysis');
+                                    }
                                     if (entry.proxy && (!record || record.completed && record.recipe !== analysisRecipe)) {
                                         await this.analyzing.change(location, id, 'queue', randomUUID());
                                         record = await readProcessing(location, id, 'analysis');
@@ -416,9 +432,10 @@ export class LibraryCatalogue {
                                     }
                                     if (record) analysisRecords.set(id, record);
                                 } catch (error) {
-                                    // An unreadable analysis record affects only its own indicator.
+                                    // Missing completed outputs can be requeued. Preserve corrupt files for a reviewed rebuild.
                                     const message = error instanceof Error ? error.message : String(error);
-                                    analysisRecords.set(id, { version: 1, requests: {}, error: message });
+                                    analysisRecords.set(id, { version: 1, requests: {}, error: message,
+                                        requiresRebuild: !missingCompletedOutput });
                                     if (this.analysisRecords.get(id)?.error !== message)
                                         this.onDiagnostic?.('Shot Analysis', message, entry.metadata.originalFilename);
                                 }
@@ -496,20 +513,6 @@ export class LibraryCatalogue {
     private async validateLocation(expected: LibraryLocation, signal?: AbortSignal, configuredWait?: number) {
         const current = await withStorageRecovery(() => this.inspect(), configuredWait ?? await this.configuredStorageWait(), signal, this.onStorageRetry);
         if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The Library folder or mounted volume changed.');
-    }
-
-    async retryAnalysis(id: string) {
-        await this.serialize(async () => {
-            const location = await this.inspect();
-            if (this.state.path !== location.path || this.stagedLibrary?.identity !== location.identity || this.stagedLibrary.mount !== location.mount)
-                throw new Error('Refresh the Library before retrying analysis.');
-            const [entry] = this.selected([id]);
-            if (!entry.proxy) return;
-            await this.analyzing.change(location, id, 'retry-analysis', randomUUID());
-        });
-        const shot = (await this.refresh(true)).shots.find(item => item.id === id);
-        if (shot?.analysisTasks?.shot === 'error')
-            throw new Error(shot.mediaReadiness?.detail || 'Analysis could not be retried. Review Rebuild Shot Outputs.');
     }
 
     async previewReprocess(ids: string[]) {

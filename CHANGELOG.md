@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0-rc.20 - 2026-12-07
+
+- Failed Proxy or Insights jobs leave their task icon dim and show one retry button on Media Readiness. Refresh Library and Refresh Processing requeue failed jobs across the Library, including when the local Worker is off. Ordinary scans do not retry failures.
+
 ## 1.7.0-rc.19 - 2026-12-07
 
 - Analysis preserves the five-second frame sampling interval on long clips, handles coincident Whisper cue times, and retries tag selection once if the text model hits its output limit.

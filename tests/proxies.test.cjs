@@ -110,7 +110,9 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         await until(async () => (await readiness()).state === 'unavailable', 'failed encode is visible');
         assert.equal((await readiness()).detail, 'Synthetic encoder failure');
         assert.ok(!(await fs.readdir(library)).includes(first.id + '.proxy.mov'));
-        await catalogue.refresh();
+        assert.equal((await catalogue.refresh()).shots.find(s => s.id === first.id).mediaReadiness.retryTask, 'proxy',
+            'Routine scans leave failed proxies for manual retry');
+        await catalogue.refresh(false, 'all');
         await until(async () => (await catalogue.snapshot()).shots.find(s => s.id === first.id).libraryProxyReady, 'explicit retry publishes proxy');
         assert.equal(encodeCount, 5);
 

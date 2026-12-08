@@ -168,14 +168,14 @@ elsif ($operation eq 'queue') {
         delete $record->{completed}; delete $record->{hasInsights};
     }
     elsif ($kind eq 'analysis' ? $record->{completed} : @result) { $ok = $changed = 0; }
-    elsif ($live || (defined $bytes && !$claim && !$record->{error})) { $changed = 0; }
+    elsif ($live || $record->{error} || (defined $bytes && !$claim)) { $changed = 0; }
     else { delete $record->{error}; delete $record->{claim}; }
 }
 elsif ($operation eq 'claim') {
     my $unavailable = $kind eq 'analysis'
-        ? (!defined $source || $source !~ /^\Q$id\E\.source\.[a-z0-9]+$/ || !-f $source || -l $source || $record->{completed} || $record->{error} || !-s "$id.proxy.mov" || !-f "$id.proxy.mov" || -l "$id.proxy.mov")
+        ? (!defined $source || $source !~ /^\Q$id\E\.source\.[a-z0-9]+$/ || !-f $source || -l $source || $record->{completed} || !-s "$id.proxy.mov" || !-f "$id.proxy.mov" || -l "$id.proxy.mov")
         : lstat($output);
-    if ($live || $unavailable || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }
+    if ($live || $record->{error} || $unavailable || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }
     else { $record->{claim} = { token => $token, until => $now + $lease }; delete $record->{error};
         if ($kind eq 'analysis') {
             $record->{claim}{proxy} = reviewed_identity("$id.proxy.mov");
@@ -183,10 +183,12 @@ elsif ($operation eq 'claim') {
         }
     }
 }
-elsif ($operation eq 'retry-analysis' && $kind eq 'analysis') {
-    if ($live || !-f "$id.metadata.json" || -l "$id.metadata.json") { $ok = $changed = 0; }
-    elsif ($record->{error}) { delete $record->{error}; delete $record->{claim}; }
-    elsif ($record->{completed} && grep { !defined reviewed_identity($_) } ("$id.insights.json", "$id.transcript.json")) {
+elsif ($operation eq 'retry') {
+    if ($live || !-f "$id.metadata.json" || -l "$id.metadata.json" ||
+        !defined $source || $source !~ /^\Q$id\E\.source\.[a-z0-9]+$/ || !-f $source || -l $source ||
+        ($kind eq 'proxy' && defined reviewed_identity($output))) { $ok = $changed = 0; }
+    elsif ($record->{error}) { delete @{$record}{qw(error claim)}; $record->{queuedAt} = int($now); }
+    elsif ($kind eq 'analysis' && $record->{completed} && grep { !defined reviewed_identity($_) } ("$id.insights.json", "$id.transcript.json")) {
         # Recheck under the claim lock so a stale Retry cannot invalidate a peer's successful repair.
         delete @{$record}{qw(completed hasInsights claim recipe inputIdentity)};
         $record->{queuedAt} = int($now);

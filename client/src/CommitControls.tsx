@@ -94,7 +94,7 @@ export function CommitControls({
         setBusyQueues(current => new Set(current).add(queue));
         try {
             receiveStatus(await api.controlQueue(queue, pause));
-            if (queue === 'proxy' && !pause) await api.refreshCatalogue();
+            if (queue === 'proxy' && !pause) await api.retryProcessing();
         } catch (reason) {
             setErrorTitle(pause ? "Stop error" : "Resume error");
             setError(errorMessage(reason, pause ? "Could not pause the queue." : "Could not resume the queue."));
@@ -110,7 +110,7 @@ export function CommitControls({
         try {
             const next = await api.refreshLibrary();
             receiveStatus(next);
-            const catalogue = await api.refreshCatalogue();
+            const catalogue = await api.retryProcessing();
             await onRefresh();
             if (next.libraryScan?.state === "unavailable" || catalogue.error) {
                 setErrorTitle("Library unavailable");

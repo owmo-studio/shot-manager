@@ -57,10 +57,12 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
         await change(1, 'fail', successor, 'Fixture failure');
         assert.equal((await record()).error, 'Fixture failure');
         await change(0, 'queue', a);
-        assert.equal((await record()).error, undefined);
+        assert.equal((await record()).error, 'Fixture failure', 'A stale scan cannot clear an error');
         const analysis = new ProcessingStore(inspect, 500, 'analysis');
         const source = id + '.source.mp4';
         await fs.writeFile(join(library,source),'original bytes');
+        await change(0, 'retry', a, '', source);
+        assert.equal((await record()).error, undefined);
         // Child encoders may discard the signal's reason. A failed heartbeat should survive that.
         const warnings = [];
         const worker = new ProcessingStore(inspect, 600, 'proxy', message => warnings.push(message));

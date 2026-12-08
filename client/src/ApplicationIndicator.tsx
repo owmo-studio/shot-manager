@@ -15,7 +15,6 @@ export function ApplicationIndicator({ application, library }: { application: Ap
     const status: ApplicationStatus = count ? {
         level: 'warning',
         message: count === 1 ? '1 shot needs attention' : `${count} shots need attention`,
-        detail: 'Open the Library and hover over a red card’s readiness indicator for details.',
     } : application;
     const dotColor = status.level === 'ready' ? 'bg-emerald-400'
         : count > 0 || status.level === 'error' ? 'bg-red-400' : 'bg-amber-400';

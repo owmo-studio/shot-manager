@@ -184,7 +184,7 @@ if (!process.versions.electron) {
             })()`);
             assert.ok(!fs.existsSync(join(root, 'export', '_metadata.csv')), 'Export waits for the missing proxy');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]:enabled')?.getAttribute('aria-checked') === 'false' &&
-                !!document.querySelector('[data-work-kind="proxy"] button:not([role="switch"]):disabled') &&
+                !!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
                 !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
                 'A waiting Export can be stopped and Worker Mode can be enabled');
             const workerSwitch = '[aria-label="Worker Mode"]';
@@ -245,7 +245,7 @@ if (!process.versions.electron) {
                 entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
             assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
-            await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:disabled') &&
+            await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
                 !document.querySelector('[aria-label="Stop Processing"]')`), 'A queued shot keeps the Processing control idle after Worker Mode turns off');
             // Finder's working python3 must not silently replace a removed user-selected interpreter.
             fs.renameSync(selectedPython, selectedPython+'.moved');

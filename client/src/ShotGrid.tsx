@@ -5,8 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import type { ShotCollection, VideoShot } from "../../shared/shots";
 import { cardDuration, deviceLabel } from "./mediaInfo";
 import { analysisReadiness, type AnalysisState } from '../../shared/analysis';
-import { ErrorDialog } from './ErrorDialog';
-import { errorMessage } from '../../shared/errors';
 import { orderedShots } from "./shotSelection";
 
 const readinessLabels = {
@@ -36,7 +34,7 @@ function ShotProgressBar({ job, label }: { job: ShotProgress; label?: string }) 
 }
 
 function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
-    const label = 'Proxy: ' + ({processing: 'Processing', ready: 'Ready', missing: 'Queued'})[state];
+    const label = 'Proxy: ' + ({processing: 'Processing', ready: 'Ready', missing: 'Not ready'})[state];
     return <span role="img" aria-label={label} title={label} className={state === 'missing' ? 'text-white/40' : 'text-white'}>
         <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={`size-4 ${state === 'processing' ? 'motion-safe:animate-spin' : ''}`}>
@@ -47,22 +45,9 @@ function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
     </span>;
 }
 
-function InsightsIndicator({ state, id, proxyReady }: { state: AnalysisState; id: string; proxyReady?: boolean }) {
-    const [retrying, setRetrying] = useState(false);
-    const [error, setError] = useState('');
-    const label = state === 'pending' ? (proxyReady ? 'Analysis queued' : 'Analysis waiting for proxy')
+function InsightsIndicator({ state }: { state: Exclude<AnalysisState, 'error'> }) {
+    const label = state === 'pending' ? 'Insights: Not ready'
         : state === 'processing' ? 'Processing insights' : 'Insights ready';
-    if (state === 'error') return <span className="pointer-events-auto">
-        <button type="button" className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white"
-            data-analysis-readiness={state} aria-label="Retry failed analysis" title="Analysis failed. Click to retry." disabled={retrying}
-            onClick={async () => {
-                setRetrying(true);
-                try { await window.desktop.retryAnalysis(id); }
-                catch (cause) { setError(errorMessage(cause, 'Could not retry analysis.')); }
-                finally { setRetrying(false); }
-            }}>!</button>
-        {error && <ErrorDialog message={error} title="Shot Analysis" onDismiss={() => setError('')} />}
-    </span>;
     return <span role="img" aria-label={label} title={label} data-analysis-readiness={state}
         className={state === 'pending' ? 'text-white/40' : 'text-white'}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
@@ -87,11 +72,12 @@ function ShotCard({
     const { api, mode } = useClipView();
     const [thumbnail, setThumbnail] = useState<{ url: string; revision?: number } | null>(null);
     const [failedImage, setFailedImage] = useState(false);
+    const [retrying, setRetrying] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
     const quality = shot.organization?.rating ? qualityIndicators[shot.organization.rating] : null;
     const unavailable = !shot.available;
     const inactive = !unavailable && !shot.editable;
-    const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable';
+    const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable' && !shot.mediaReadiness.retryTask;
     const cardStyle = needsAttention
         ? `bg-red-500/15 group-hover/shot:bg-red-500/20 ${selected ? "ring-2 ring-red-300" : "ring-red-400/65"}`
         : unavailable
@@ -122,7 +108,10 @@ function ShotCard({
     const exporting = shot.workKind === 'sync' && shot.ingestState === 'processing';
     const indicatorState = readiness.state === 'unavailable' ? 'unavailable'
         : exporting ? 'exporting' : readiness.state;
-    const readinessLabel = `Media readiness: ${readinessLabels[indicatorState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
+    const retryTask = readiness.retryTask;
+    const retryLabel = retryTask === 'proxy' ? 'Proxy Encoding Failed - Click to Try Again' : 'Insights Failed - Click to Try Again';
+    const analysisState = analysisReadiness(shot.analysisTasks ?? { shot: 'pending' });
+    const readinessLabel = retryTask ? retryLabel : `Media readiness: ${readinessLabels[indicatorState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
     const transferring = shot.ingestState === "processing" && !metadataSaving;
     const working = transferring || metadataSaving;
@@ -220,7 +209,7 @@ function ShotCard({
                     data-shot-thumbnail
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
-                    {mode === "library" && indicatorState !== "none" && <span
+                    {mode === "library" && indicatorState !== "none" && !retryTask && <span
                         data-media-readiness={indicatorState}
                         data-proxy-state={shot.proxyState}
                         data-proxy-location={shot.proxyLocation}
@@ -297,12 +286,21 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
+            {mode === 'library' && retryTask && <button type="button" data-media-readiness="unavailable"
+                title={retryLabel} aria-label={retryLabel} disabled={retrying}
+                className={`absolute left-1.5 top-1.5 z-20 size-3 rounded-full after:absolute after:-inset-1.5 ${readinessColors.unavailable}`}
+                onClick={async () => {
+                    setRetrying(true);
+                    try { await window.desktop.retryProcessing(shot.id); }
+                    catch (cause) { console.error('Could not retry processing:', cause); }
+                    finally { setRetrying(false); }
+                }}>!</button>}
             {(mode === 'library' || failure) && <div className="shot-task-icons pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
                 {failure && <span role="img" aria-label={failure} title={failure}
                     className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
                 {mode === 'library' && <>
                     <ProxyIcon state={proxyEncoding ? 'processing' : proxyReady ? 'ready' : 'missing'} />
-                    <InsightsIndicator id={shot.id} state={analysisReadiness(shot.analysisTasks ?? { shot: 'pending' })} proxyReady={proxyReady} />
+                    <InsightsIndicator state={analysisState === 'error' ? 'pending' : analysisState} />
                 </>}
             </div>}
         </div>
@@ -322,7 +320,7 @@ export function ShotGrid({
 }) {
     const groups = new Map<string, VideoShot[]>();
     const selectedIds = new Set(selectedShotIds);
-    const problems = new Map(failures.map(f => [f.id, `${f.kind === 'sync' ? 'Export' : f.kind === 'proxy' ? 'Processing' : 'Commit'} failed · ${f.message}`]));
+    const problems = new Map(failures.filter(f => f.kind !== 'proxy').map(f => [f.id, `${f.kind === 'sync' ? 'Export' : 'Commit'} failed · ${f.message}`]));
     const sortedShots = orderedShots(collection.shots, newestFirst);
     for (const shot of sortedShots) {
         const day = shot.timestamp.slice(0, 10);

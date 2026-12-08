@@ -340,10 +340,11 @@ if (!app.requestSingleInstanceLock()) {
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token } : { shotIds, token }) }))
     })
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
-    handle('library:retry-analysis', (event, value: unknown) => {
+    handle('library:retry-processing', async (event, value?: unknown) => {
       requireMainWindow(event)
-      const [id] = validateIngestIds([value])
-      return backendRequest(`/api/library/${id}/analysis/retry`, { method: 'POST' })
+      const id = value === undefined ? undefined : validateIngestIds([value])[0]
+      await flushDrafts()
+      return backendRequest(id ? `/api/library/${id}/processing/retry` : '/api/library/processing/retry', { method: 'POST' })
     })
     handle('library:refresh', async event => { requireMainWindow(event); await flushDrafts(); return viewRequest('/api/library/refresh', { method: 'POST' }) })
     for (const action of ['review', 'revert'] as const) handle(`library:${action}`, async (event, value: unknown) => {
