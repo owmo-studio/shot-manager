@@ -217,7 +217,7 @@ if (!process.versions.electron) {
             const setupEnvironment = {...process.env, PATH:join(shellBin,'bin') + ':' + process.env.PATH};
             const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8', env:setupEnvironment});
             assert.match(setupHelp, /full Worker model set/);
-            // A bad fixture stops setup before downloads, after it records the selected Python.
+            // A bad fixture stops setup before downloads or a change of Worker interpreter.
             fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
             const stagedWhisper = join(userResources,'Whisper','ggml-small.en.bin');
             fs.writeFileSync(stagedWhisper,'invalid fixture');
@@ -225,6 +225,16 @@ if (!process.versions.electron) {
             assert.match(setupRun.stderr, /Unexpected file/);
             fs.unlinkSync(stagedWhisper);
             const settings = join(userResources,'worker-python.json');
+            assert.equal(fs.existsSync(settings), false, 'Failed setup must not publish a new interpreter');
+            // Exercise the bundled setup in the selected interpreter without downloading models.
+            execFileSync('python3', ['-c', [
+                'import runpy, sys',
+                'from pathlib import Path',
+                'from unittest.mock import patch',
+                'setup = runpy.run_path(sys.argv[1])["setup_worker"]',
+                'with patch.dict(setup.__globals__, install_resource=lambda *args: None, prune_worker_models=lambda *args: None):',
+                '    setup(Path(sys.argv[2]))',
+            ].join('\n'), join(resources,'setup-resources.py'), userResources], {env:setupEnvironment});
             const selectedPython = JSON.parse(fs.readFileSync(settings)).executable;
             assert.equal(selectedPython, join(shellBin,'bin/python3'));
             assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
