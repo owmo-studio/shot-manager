@@ -30,7 +30,7 @@ Run `npm ci` after cloning. Choose checks that exercise the change.
 ## Contracts worth preserving
 
 - Use each original’s embedded metadata for device recognition. Preserve unknown or conflicting values. The sampled fingerprint identifies a clip across locations. Keep the captured source path fixed for queued work.
-- The Library is flat. Preserve original filenames in JSON, optional fields including blanks, and the persisted `rating` key for Quality. Accept successful rsync completion. Publish metadata atomically after media transfers, then persist the receipt before removing the cached proxy.
+- The Library is flat. Preserve original filenames in JSON, optional fields including blanks, and the persisted `rank` value for each clip. Accept successful rsync completion. Publish metadata atomically after media transfers, then persist the receipt before removing the cached proxy.
 - Keep the catalogue separate from fingerprint-keyed local drafts. An unavailable Library is unverified. Refresh and Library Delete preserve local edits. Revert restores attributes and thumbnail together. Only Clear Cache and retention remove drafts.
 - The backend owns session queues across renderer reloads. Proxy, Commit, and Export workers run independently with per-clip locks and immutable reviewed inputs. Preserve completed publications when cancellation races completion. Quit drains accepted edits and surfaces save failures.
 - Commit respects the current filtered selection. Export requires clean selected Library clips and a separate destination. Keep Resolve naming and CSV formatting separate from the guarded file transfers. Update `_metadata.csv` atomically after successful exports, preserving other rows.

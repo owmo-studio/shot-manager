@@ -286,6 +286,13 @@ if (!process.versions.electron) {
                 const insights = JSON.parse(fs.readFileSync(join(root,'export','Insights',id+'.json')));
                 assert.deepEqual(insights.visual.result.frames.map(frame => frame.timeMs), [3958],
                     'The static run uses its middle sample and the actual VFR presentation time');
+                const observed = insights.visual.result.frames[0];
+                assert.ok(typeof observed.description === 'string' && observed.description.trim());
+                for (const field of ['framing','angle']) {
+                    assert.ok(observed[field] === null || (typeof observed[field] === 'string' && observed[field].trim()),
+                        'Exported frame includes ' + field + ' as prose or null');
+                }
+                assert.ok(!Object.hasOwn(observed, 'movement') && !Object.hasOwn(observed, 'motion'));
                 assert.equal(insights.dialogue.result.outcome, 'speech');
                 assert.ok(insights.dialogue.result.cues.some(cue => /camera/i.test(cue.text)));
                 assert.equal(insights.audio.channel, 'left');

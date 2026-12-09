@@ -5,7 +5,10 @@ export const TAG_FIELDS = ['identity', 'project', 'tags'] as const;
 export const OPTION_FIELDS = ['identity', 'project'] as const;
 export const SCENE_MAX_LENGTH = 80;
 export const GROUPING_MAX_LENGTH = 128;
-export type ClipRating = 'preferred' | 'usable' | 'low' | null;
+export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording' } as const;
+export const rankLabels = { preferred: 'Preferred', approved: 'Approved', fallback: 'Fallback' } as const;
+export type ClipRank = keyof typeof rankLabels | null;
+export type ClipCamera = keyof typeof cameraLabels | '';
 export type TagField = typeof TAG_FIELDS[number];
 export interface ClipAttributes {
     identity: string | null;
@@ -13,9 +16,11 @@ export interface ClipAttributes {
     scene: string;
     notes: string;
     tags: string[];
-    group: string;
-    camera: string;
-    rating: ClipRating;
+    sequence: string;
+    shot: string;
+    take: number | null;
+    camera: ClipCamera;
+    rank: ClipRank;
 }
 export type ShotOrganization = ClipAttributes;
 export type TagVocabulary = Record<TagField, string[]>;
@@ -27,9 +32,9 @@ export type OrganizationAction =
     | { field: TagField; operation: 'add' | 'remove'; value: string }
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
-    | { field: 'group' | 'camera' | 'rating'; operation: 'set'; value: string }
+    | { field: 'sequence' | 'shot' | 'take' | 'camera' | 'rank'; operation: 'set'; value: string }
     | { field: 'all' | TagField; operation: 'clear'; value: '' };
-export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], group: '', camera: '', rating: null });
+export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null });
 export const emptyOrganization = emptyAttributes;
 export const emptyVocabulary = (): TagVocabulary => ({ identity: [], project: [], tags: [] });
 
@@ -41,11 +46,13 @@ export function validateClipAttributes(value: unknown): ClipAttributes {
         typeof data.scene !== 'string' || normalizeScene(data.scene) !== data.scene ||
         typeof data.notes !== 'string' || data.notes.length > 10000 || !Array.isArray(data.tags) ||
         data.tags.some(tag => typeof tag !== 'string' || normalizeTag(tag) !== tag) ||
-        ['group', 'camera'].some(field => data[field] !== undefined && (typeof data[field] !== 'string' || normalizeGroupingText(data[field] as string) !== data[field])) ||
-        !(data.rating === undefined || data.rating === null || data.rating === 'preferred' || data.rating === 'usable' || data.rating === 'low')) throw new Error('Invalid Library attributes.');
-    // Older drafts and Library JSON have no grouping fields; missing means empty.
+        ['sequence', 'shot'].some(field => typeof data[field] !== 'string' || normalizeGroupingText(data[field] as string) !== data[field]) ||
+        !(data.take === null || (typeof data.take === 'number' && Number.isSafeInteger(data.take) && data.take >= 1)) ||
+        !(data.camera === '' || (typeof data.camera === 'string' && Object.hasOwn(cameraLabels, data.camera))) ||
+        !(data.rank === null || (typeof data.rank === 'string' && Object.hasOwn(rankLabels, data.rank))) ||
+        'group' in data || 'rating' in data) throw new Error('Invalid Library attributes.');
     return { identity: data.identity, project: data.project, scene: data.scene, notes: data.notes, tags: [...data.tags],
-        group: data.group ?? '', camera: data.camera ?? '', rating: data.rating ?? null } as ClipAttributes;
+        sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank } as ClipAttributes;
 }
 
 export function normalizeGroupingText(value: string): string {
@@ -97,8 +104,12 @@ export function organizationKey(fingerprint: { scheme: string; value: string }) 
 }
 
 export function validateOrganizationAction(action: OrganizationAction): OrganizationAction {
-    if ((action.field === 'group' || action.field === 'camera') && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeGroupingText(action.value) };
-    if (action.field === 'rating' && action.operation === 'set' && ['', 'preferred', 'usable', 'low'].includes(action.value)) return action;
+    if ((action.field === 'shot' || action.field === 'sequence') && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeGroupingText(action.value) };
+    if (action.operation === 'set' && typeof action.value === 'string') {
+        if (action.field === 'camera' && (!action.value || Object.hasOwn(cameraLabels, action.value))) return action;
+        if (action.field === 'rank' && (!action.value || Object.hasOwn(rankLabels, action.value))) return action;
+        if (action.field === 'take' && (!action.value || (/^[0-9]+$/.test(action.value) && Number.isSafeInteger(Number(action.value)) && Number(action.value) >= 1))) return action;
+    }
     if (action.field === 'scene' && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeScene(action.value) };
     if (action.operation === 'clear' && action.value === '' && (action.field === 'all' || TAG_FIELDS.includes(action.field))) return action;
     if (action.field === 'notes' && action.operation === 'set' && typeof action.value === 'string' && action.value.length <= 10000) return action;

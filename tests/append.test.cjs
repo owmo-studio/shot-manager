@@ -107,10 +107,10 @@ async function until(test, label) { for (let i = 0; i < 750; i++) { if (await te
         await until(() => entered, 'second held transfer');
         assert.ok(scanner.snapshot().shots.some(shot=>shot.id===d.id),'Excluding a synced row preserves it after confirmation');
         const removal=await queue.preview([d.id],true);
-        await scanner.updateOrganization([d.id],{field:'rating',operation:'set',value:'preferred'});
+        await scanner.updateOrganization([d.id],{field:'rank',operation:'set',value:'preferred'});
         await assert.rejects(queue.submit(removal.token,[d.id]),/changed after review/,'New edits invalidate removal');
         assert.ok(scanner.snapshot().shots.some(shot=>shot.id===d.id));
-        await scanner.updateOrganization([d.id],{field:'rating',operation:'set',value:''});
+        await scanner.updateOrganization([d.id],{field:'rank',operation:'set',value:''});
         const metadataBeforeRemoval=await fs.readFile(join(library,`${d.id}.metadata.json`));
         const removalOnly=await queue.preview([d.id],true), workBeforeRemoval=await queue.status();
         await queue.submit(removalOnly.token,[d.id]);

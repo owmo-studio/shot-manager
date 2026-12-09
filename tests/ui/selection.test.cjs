@@ -192,9 +192,9 @@ if (!process.versions.electron) {
                         if (!shot.editable) throw new Error("Locked");
                         const data = structuredClone(shot.organization);
                         if (action.field === "all")
-                            Object.assign(data, { identity: null, project: null, scene: "", group: '', camera: '', rating: null, tags: [], notes: "" });
-                        else if (action.field === 'rating') data.rating = action.value || null;
-                        else if (action.field === "notes" || action.field === "scene" || action.field === 'group' || action.field === 'camera')
+                            Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" });
+                        else if (action.field === 'rank') data.rank = action.value || null;
+                        else if (action.field === "notes" || action.field === "scene" || action.field === 'shot' || action.field === 'camera')
                             data[action.field] = action.value;
                         else if (action.field === "identity" || action.field === "project") {
                             if (action.operation === "add") data[action.field] = action.value;
@@ -907,7 +907,7 @@ if (!process.versions.electron) {
                 if (field && !(await js(`!!document.querySelector('input[aria-label=${JSON.stringify(label)}]')`)))
                     await click(`${field} selection`);
                 await js(
-                    `(()=>{const input=document.querySelector('[aria-label=${JSON.stringify(label)}]');input.focus();const prototype=input.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event('input',{bubbles:true}))})()`,
+                    `(()=>{const input=document.querySelector('[aria-label=${JSON.stringify(label)}]');input.focus();const prototype=input.tagName==='SELECT'?HTMLSelectElement.prototype:input.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(input,${JSON.stringify(value)});input.dispatchEvent(new Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}))})()`,
                 );
                 await new Promise((resolve) => setTimeout(resolve, 10));
             };
@@ -927,7 +927,7 @@ if (!process.versions.electron) {
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["identity", "project", "scene", "group", "camera", "rating", "notes", "tags"],
+                ["identity", "project", "sequence", "shot", "take", "camera", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
@@ -1222,10 +1222,10 @@ if (!process.versions.electron) {
             assert.ok(vocabulary.tags.includes("music/rock"));
             await fill("Scene", "Friends arriving at the studio.");
             await js(`document.activeElement?.blur()`);
-            await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,group:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rating:shot.filename==='Clip 4.mp4'?'preferred':'usable'}}:shot));
-            await wait(`document.querySelector('[aria-label="Group"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Quality"]').value==='mixed'`);
-            await fill('Group','TH01-T02');await fill('Camera','B');
-            await js(`(()=>{const el=document.querySelector('[aria-label="Quality"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,'usable');el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+            await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,sequence: '', take: null, shot:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rank:shot.filename==='Clip 4.mp4'?'preferred':'approved'}}:shot));
+            await wait(`document.querySelector('[aria-label="Shot"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]').value==='mixed'&&document.querySelector('[aria-label="Rank"]').value==='mixed'`);
+            await fill('Shot','TH01-T02');await fill('Camera','B');
+            await js(`(()=>{const el=document.querySelector('[aria-label="Rank"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,'approved');el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
             await fill("Notes", "Shared notes");
             await wait(
                 `!Array.from(document.querySelectorAll('[role="status"]')).some(node=>node.textContent==='Saving…')`,
@@ -1235,7 +1235,7 @@ if (!process.versions.electron) {
                     .filter((shot) => ["Clip 4.mp4", "Clip 5.mp4"].includes(shot.filename))
                     .every((shot) => shot.organization.notes === "Shared notes"),
             );
-            assert.ok(collection.shots.filter(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)).every(shot=>shot.organization.group==='TH01-T02'&&shot.organization.camera==='B'&&shot.organization.rating==='usable'),'Grouping edits apply to the full selection');
+            assert.ok(collection.shots.filter(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)).every(shot=>shot.organization.shot==='TH01-T02'&&shot.organization.camera==='B'&&shot.organization.rank==='approved'),'Grouping edits apply to the full selection');
             await new Promise((resolve) => {
                 window.webContents.once("did-finish-load", resolve);
                 window.webContents.reload();
@@ -1310,9 +1310,9 @@ if (!process.versions.electron) {
                     identity: null,
                     project: null,
                     scene: "",
-                    group: '',
+                    sequence: '', take: null, shot: '',
                     camera: '',
-                    rating: null,
+                    rank: null,
                     tags: [],
                     notes: "",
                 });

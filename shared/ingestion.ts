@@ -70,5 +70,5 @@ export interface IngestStatus {
 
 export function ingestAttributes(attributes: ClipAttributes): ClipAttributes {
     return { identity: attributes.identity, project: attributes.project, scene: attributes.scene,
-        notes: attributes.notes, tags: [...attributes.tags], group: attributes.group ?? '', camera: attributes.camera ?? '', rating: attributes.rating ?? null };
+        notes: attributes.notes, tags: [...attributes.tags], sequence: attributes.sequence, shot: attributes.shot, take: attributes.take, camera: attributes.camera, rank: attributes.rank };
 }

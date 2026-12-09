@@ -23,7 +23,7 @@ async function until(test, label) {
         const id='a'.repeat(64), second='b'.repeat(64);
         const metadata=key=>({id:key,fingerprint:{value:key,algorithm:'sha256',scheme:'sampled-sha256-v2',fileSize:4,sampleBytes:262144,sampledBytes:4},
             originalFilename:`Original-${key[0]}.MP4`,bytes:4,recordedAt:'2026-11-01T10:00:00Z',dateSource:'camera',dateEvidence:'fixture',dateConfidence:'declared',
-            durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],identity:null,project:'Example',scene:'Library scene',notes:'Remote note',tags:['sample'],
+            durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],identity:null,project:'Example',scene:'Library scene',sequence:'',shot:'',take:null,camera:'',rank:null,notes:'Remote note',tags:['sample'],
             ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'},anotherTool:{keep:true}});
         const smbLocation = { ...await inspectLibrary(library), mount: 'fixture:smbfs' };
         const signal = new AbortController().signal;
@@ -150,7 +150,7 @@ async function until(test, label) {
         assert.equal(view.shots.find(shot=>shot.id===id).organization.notes,'Changed remotely');
         assert.equal(view.shots.find(shot=>shot.id===id).ingestState,undefined);
         await catalogue.update([id],{field:'notes',operation:'set',value:'Committed edit'});
-        for(const [field,value] of [['group','TH01-T02'],['camera','B'],['rating','preferred']]) await catalogue.update([id],{field,operation:'set',value});
+        for(const [field,value] of [['shot','TH01-T02'],['camera','B'],['rank','preferred']]) await catalogue.update([id],{field,operation:'set',value});
         let review=await catalogue.preview([id,second]);assert.equal(review.clips.length,1,'Only changed Library shots are eligible');
         assert.equal(review.clips[0].files.length,1,'Metadata Commit has no media transfers');
         await catalogue.submit(review.token,[id]);
@@ -158,9 +158,9 @@ async function until(test, label) {
         assert.deepEqual((await queue.status()).errors,[]);
         let stored=JSON.parse(await fs.readFile(join(library,`${id}.metadata.json`)));
         assert.equal(stored.notes,'Committed edit');assert.deepEqual(stored.anotherTool,{keep:true});
-        assert.equal(stored.group,'TH01-T02');assert.equal(stored.camera,'B');assert.equal(stored.rating,'preferred');
-        await catalogue.update([id],{field:'rating',operation:'set',value:'usable'});await catalogue.revert([id]);
-        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).organization.rating,'preferred','Revert restores grouping attributes');
+        assert.equal(stored.shot,'TH01-T02');assert.equal(stored.camera,'B');assert.equal(stored.rank,'preferred');
+        await catalogue.update([id],{field:'rank',operation:'set',value:'approved'});await catalogue.revert([id]);
+        assert.equal((await catalogue.snapshot()).shots.find(shot=>shot.id===id).organization.rank,'preferred','Revert restores grouping attributes');
         assert.deepEqual(stored.metadata,remote.metadata,'Technical metadata remains unchanged');
         assert.deepEqual(await fs.readFile(join(library,`${id}.source.mp4`)),originalSource);
         assert.deepEqual(await fs.readFile(join(library,`${id}.proxy.mov`)),originalProxy);

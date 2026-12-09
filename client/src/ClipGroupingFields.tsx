@@ -1,57 +1,53 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { VideoShot } from '../../shared/shots';
-import type { OrganizationAction } from '../../shared/organization';
-import { GROUPING_MAX_LENGTH, normalizeGroupingText } from '../../shared/organization';
+import { cameraLabels, GROUPING_MAX_LENGTH, normalizeGroupingText, rankLabels, validateOrganizationAction, type OrganizationAction } from '../../shared/organization';
 import { AttributeLabel } from './AttributeLabel';
 import { libraryAttributeChanged } from './libraryDiff';
 
 const inputStyle = 'mt-1.5 block h-9 w-full min-w-0 rounded-lg border border-white/10 bg-black/10 px-3 text-xs text-zinc-200 outline-none focus:border-blue-400/50 placeholder:text-zinc-600';
-const fields = ['group', 'camera', 'rating'] as const;
-
-export function ClipGroupingFields({ shots, pending, failure, submit, onInvalid, flush }: {
-    shots: VideoShot[]; pending: number; failure: string | null; submit: (action: OrganizationAction) => void;
-    onInvalid: (message: string) => void; flush: () => void;
-}) {
-    const saved = JSON.stringify(fields.map(field => shots.map(shot => shot.organization?.[field] ?? '')));
-    const common = (values: string[]) => values.every(value => value === values[0]) ? values[0] ?? '' : '';
-    const initial: string[][] = JSON.parse(saved);
-    const [group, setGroup] = useState(() => common(initial[0]));
-    const [camera, setCamera] = useState(() => common(initial[1]));
-    const [rating, setRating] = useState(() => new Set(initial[2]).size > 1 ? 'mixed' : common(initial[2]));
+type Field = 'sequence' | 'shot' | 'take' | 'camera' | 'rank';
+interface Props {
+    shots: VideoShot[]; pending: number; failure: string | null;
+    submit: (action: OrganizationAction) => void; onInvalid: (message: string) => void; flush: () => void;
+}
+function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush }: Props & {field: Field}) {
+    const label = field[0].toUpperCase() + field.slice(1);
+    const values = shots.map(clip => String(clip.organization?.[field] ?? ''));
+    const mixed = values.some(value => value !== values[0]);
+    const choices = field === 'camera' ? cameraLabels : field === 'rank' ? rankLabels : undefined;
+    const saved = mixed ? (choices ? 'mixed' : '') : values[0] ?? '';
+    const [value, setValue] = useState(saved);
+    const input = useRef<HTMLInputElement>(null);
     useEffect(() => {
-        if (pending || failure || document.activeElement?.matches('[aria-label="Group"], [aria-label="Camera"], [aria-label="Quality"]')) return;
-        const values: string[][] = JSON.parse(saved);
-        setGroup(common(values[0])); setCamera(common(values[1]));
-        setRating(new Set(values[2]).size > 1 ? 'mixed' : common(values[2]));
-    }, [saved, pending, failure]);
-
-    return <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3" data-clip-grouping>
-        {(['group', 'camera'] as const).map((field, index) => {
-            const value = field === 'group' ? group : camera, set = field === 'group' ? setGroup : setCamera;
-            const label = field === 'group' ? 'Group' : 'Camera';
-            const changed = libraryAttributeChanged(shots, field);
-            return <div key={field} data-attribute-field={field} data-library-diff={changed ? 'true' : undefined} className={`block min-w-0 text-xs text-zinc-400${changed ? ' rounded-md p-1 -m-1 ring-1 ring-amber-400/50 bg-amber-400/5' : ''}`}>
-                <AttributeLabel onClear={() => { set(''); submit({field, operation:'set', value:''}); }}>{label}</AttributeLabel>
-                <input aria-label={label} type="text" autoComplete="off" maxLength={GROUPING_MAX_LENGTH} value={value}
-                    placeholder={new Set(initial[index]).size > 1 ? 'Mixed' : ''} className={inputStyle}
-                    onBlur={() => { try { set(normalizeGroupingText(value)); } catch { /* The shared save error remains visible. */ } flush(); }}
-                    onChange={event => {
-                        set(event.target.value);
-                        try { submit({ field, operation: 'set', value: normalizeGroupingText(event.target.value) }); }
-                        catch (error) { onInvalid((error as Error).message); }
-                    }} />
-            </div>;
-        })}
-        <div data-attribute-field="rating" data-library-diff={libraryAttributeChanged(shots, 'rating') ? 'true' : undefined} className={`block min-w-0 text-xs text-zinc-400${libraryAttributeChanged(shots, 'rating') ? ' rounded-md p-1 -m-1 ring-1 ring-amber-400/50 bg-amber-400/5' : ''}`}>
-            <AttributeLabel onClear={() => { setRating(''); submit({field:'rating', operation:'set', value:''}); }}>Quality</AttributeLabel>
-            <select aria-label="Quality" value={rating} className={inputStyle}
-                onChange={event => { setRating(event.target.value); submit({ field: 'rating', operation: 'set', value: event.target.value }); }}>
-                <option value="">Unrated</option>
-                {rating === 'mixed' && <option value="mixed" disabled>Mixed</option>}
-                <option value="preferred">Preferred</option>
-                <option value="usable">Usable</option>
-                <option value="low">Low</option>
-            </select>
+        if (!pending && !failure && (!input.current || document.activeElement !== input.current)) setValue(saved);
+    }, [pending, failure, saved]);
+    const changed = libraryAttributeChanged(shots, field);
+    function edit(next: string) {
+        setValue(next);
+        try { submit(validateOrganizationAction({field, operation:'set', value:next})); }
+        catch (error) { onInvalid((error as Error).message); }
+    }
+    return <div data-attribute-field={field} data-library-diff={changed} className={'min-w-0 text-xs text-zinc-400' + (changed ? ' rounded-md bg-amber-400/5 ring-1 ring-amber-400/50' : '')}>
+        <AttributeLabel onClear={() => edit('')}>{label}</AttributeLabel>
+        {choices ? <select aria-label={label} value={value} className={inputStyle} onChange={e => edit(e.target.value)}>
+            <option value="">{field === 'rank' ? 'Unranked' : 'Unassigned'}</option>
+            {mixed && <option disabled value="mixed">Mixed</option>}
+            {Object.entries(choices).map(([key, title]) => <option key={key} value={key}>{field === 'camera' ? key + ' — ' + title : title}</option>)}
+        </select> : <input ref={input} type="text" aria-label={label} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
+            className={inputStyle} maxLength={GROUPING_MAX_LENGTH} placeholder={mixed ? 'Mixed' : ''} value={value}
+            onChange={e => edit(e.target.value)} onBlur={() => {
+                if (!failure) setValue(field === 'take' && value ? String(Number(value)) : normalizeGroupingText(value));
+                flush();
+            }} />}
+    </div>;
+}
+export function ClipGroupingFields(props: Props) {
+    return <div className="grid gap-4" data-clip-grouping>
+        <div className="grid grid-cols-2 gap-3">
+            <FieldInput {...props} field="sequence" /><FieldInput {...props} field="shot" />
+        </div>
+        <div className="grid grid-cols-[minmax(0,0.7fr)_minmax(0,1.4fr)_minmax(0,1fr)] gap-2">
+            <FieldInput {...props} field="take" /><FieldInput {...props} field="camera" /><FieldInput {...props} field="rank" />
         </div>
     </div>;
 }

@@ -6,7 +6,7 @@ export type LibraryAttributeField = keyof ClipAttributes;
 
 function value(attributes: ClipAttributes | undefined, field: LibraryAttributeField) {
     if (attributes) return attributes[field];
-    return field === 'identity' || field === 'project' || field === 'rating' ? null : field === 'tags' ? [] : '';
+    return field === 'identity' || field === 'project' || field === 'rank' || field === 'take' ? null : field === 'tags' ? [] : '';
 }
 
 export function libraryAttributeChanged(shots: VideoShot[], field: LibraryAttributeField) {

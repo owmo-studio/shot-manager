@@ -27,10 +27,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             return { path, fingerprint: await fingerprints.identify(path, new AbortController().signal) };
         }));
         const ids = fixtureSources.map(source => source.fingerprint.value);
+        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',framing:'Full-screen interface.',angle:null};
         for (const id of ids) {
             const metadata = { id, fingerprint: fixtureSources[ids.indexOf(id)].fingerprint, originalFilename: `Camera-${id[0]}.MP4`, bytes: (await fs.stat(fixtureSources[ids.indexOf(id)].path)).size,
                 recordedAt: '2026-11-01T10:00:00Z', dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1,
-                metadata: emptyVideoMetadata(), warnings: [], identity: null, project: null, scene: '', notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
+                metadata: emptyVideoMetadata(), warnings: [], identity: null, project: null, scene: '', sequence:'',shot:'',take:null,camera:'',rank:null,notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
             await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
             await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
             const result = loaded.exports.emptyTranscript(id, 100);
@@ -41,6 +42,12 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
             await fs.writeFile(join(library, `${id}.proxy.mov`), `proxy-${id[0]}`);
             require('./insights-fixture.cjs').completeAnalysis(library,id);
+            if (id === ids[0]) {
+                const location = join(library,id+'.insights.json');
+                const insights = JSON.parse(await fs.readFile(location,'utf8'));
+                insights.visual.result.frames = [detailFrame];
+                await fs.writeFile(location,JSON.stringify(insights));
+            }
             await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
         }
         const metadataFile=join(destination,'_metadata.csv');
@@ -79,12 +86,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readFile(join(destination,`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(join(destination,'Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.equal(await fs.stat(join(destination,'Metadata')).catch(()=>null),null,'No metadata subfolder is created');
+        const exportedInsights = JSON.parse(await fs.readFile(join(destination,'Insights',ids[0]+'.json'),'utf8'));
+        assert.deepEqual(exportedInsights.visual.result.frames, [detailFrame]);
+        assert.deepEqual(exportedInsights.attributes.tags, []);
         const subtitleFile = join(destination, 'Transcripts', ids[0] + '.srt');
         assert.match(await fs.readFile(subtitleFile, 'utf8'), /00:01:00,037 --> 00:01:00,127\nHello/);
         let rows=await parseCSV(metadataFile);
         assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],destination);
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
-        for(const field of ['Description','Scene','Camera #','Good Take','Comments','Keywords','Identity','Quality']) assert.equal(rows[0][field],'','Optional metadata stays blank');
+        for(const field of ['Description','Scene','Camera #','Good Take','Comments','Keywords','Identity','Rank']) assert.equal(rows[0][field],'','Optional metadata stays blank');
         assert.equal(rows[0]['Start TC'], '00:00:59;29');
         assert.equal(rows[0]['End TC'], '00:01:00;04');
         const firstManifest=await fs.readFile(metadataFile);
@@ -231,15 +241,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.unlink(join(destination,'Proxy'));await fs.rename(join(destination,'Proxy-saved'),join(destination,'Proxy'));
         // Formatting preserves multiline/quoted values and source format, including blank fields.
         const full=validateLibraryMetadata(JSON.parse(original.get(`${ids[0]}.metadata.json`)),ids[0]);
-        Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',group:'TH01-T02',camera:'A',rating:'preferred',notes:'First line\nSecond \"quoted\" line',tags:['b-roll','synth']});
+        Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',notes:'First line\nSecond \"quoted\" line',tags:['b-roll','synth']});
         const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`${ids[0]}.mov`);
         const csvFixture=join(root,'format.csv'),csvText=resolveFormatter.manifest([formatted],destination);
         assert.ok(csvText.startsWith('File Name,Clip Directory,Clip Name,'),'Resolve matching headers are plain text');
         assert.ok(csvText.split('\r\n')[1].startsWith(formatted.source+','),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(-5),['Identity','Project','Group','Camera','Quality'],'Custom headers match the user-facing Resolve fields');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Description,full.scene);assert.equal(csvRow.Scene,full.group);assert.equal(csvRow['Camera #'],'A');assert.equal(csvRow['Good Take'],'1');assert.equal(csvRow.Comments,full.notes);assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Group,full.group);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Quality,full.rating);
+        assert.deepEqual(csvHeaders.slice(-7),['Identity','Project','Sequence','Shot','Take','Camera','Rank'],'Custom headers match the user-facing Resolve fields');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Description,full.scene);assert.equal(csvRow.Scene,full.shot);assert.equal(csvRow['Camera #'],'A');assert.equal(csvRow['Good Take'],'1');assert.equal(csvRow.Comments,full.notes);assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
@@ -259,13 +269,13 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
         assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],csvRow,'Unrelated quoted/multiline rows survive merging');
-        const updated={...formatted,fields:{...formatted.fields,Comments:'Updated, "quoted"\nnotes',Quality:''}};
+        const updated={...formatted,fields:{...formatted.fields,Comments:'Updated, "quoted"\nnotes',Rank:''}};
         await fs.writeFile(csvFixture,resolveFormatter.manifest([updated],destination,combined));
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
-        assert.equal(changedRows[0].Comments,updated.fields.Comments);assert.equal(changedRows[0].Quality,'','Blank fields clear previous values');
+        assert.equal(changedRows[0].Comments,updated.fields.Comments);assert.equal(changedRows[0].Rank,'','Blank fields clear previous values');
         assert.deepEqual(changedRows[1],cumulative[1],'Updating a filename keeps other rows');
-        full.rating='usable';assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
-        full.rating='low';assert.equal(resolveFormatter.clip(full,'mov').fields.Quality,'low');assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
+        full.rank='approved';assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
+        full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
         const renamed = resolveFormatter.clip({ ...full, originalFilename: 'Renamed clip.MOV' }, 'mov');
         assert.equal(renamed.source, formatted.source);
         assert.equal(renamed.proxy, `Proxy/${ids[0]}.mov`);

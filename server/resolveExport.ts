@@ -2,10 +2,10 @@ import { readResolveTimecode } from './resolveTimecode';
 import { extname } from 'node:path';
 import type { ExportFormatter } from './exportPlan';
 
-// "Rating" is Resolve's built-in star field; keep our Quality value in custom "Quality".
+// "Rating" is Resolve's built-in star field; keep our Rank value in custom "Rank".
 const names = ['File Name', 'Clip Directory', 'Clip Name'];
 const attributes = ['Description', 'Scene', 'Camera #', 'Good Take', 'Comments', 'Keywords',
-    'Identity', 'Project', 'Group', 'Camera', 'Quality'];
+    'Identity', 'Project', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank'];
 const legacyColumns = [...names, ...attributes];
 const columns = [...names, 'Start TC', 'End TC', ...attributes];
 // Resolve fails filename matching when ordinary values are unnecessarily quoted.
@@ -55,12 +55,12 @@ export const resolveFormatter: ExportFormatter = {
         const source = `${metadata.id}.${extension}`, proxy = `Proxy/${metadata.id}.mov`;
         const clipName = [metadata.identity, metadata.project, metadata.scene, metadata.camera, originalStem].filter(Boolean).join(' · ');
         const keywords = [...metadata.tags, ...(metadata.identity ? [`identity:${metadata.identity}`] : []),
-            ...(metadata.project ? [`project:${metadata.project}`] : []), ...(metadata.rating ? [`rating:${metadata.rating}`] : [])];
+            ...(metadata.project ? [`project:${metadata.project}`] : []), ...(metadata.rank ? [`rank:${metadata.rank}`] : [])];
         return { id: metadata.id, source, proxy,
-            fields: { 'Clip Name': clipName, Description: metadata.scene, Scene: metadata.group, 'Camera #': metadata.camera,
-                'Good Take': metadata.rating === 'preferred' ? '1' : metadata.rating !== null ? '0' : '', Comments: metadata.notes,
+            fields: { 'Clip Name': clipName, Description: metadata.scene, Scene: metadata.shot, 'Camera #': metadata.camera,
+                'Good Take': metadata.rank === 'preferred' ? '1' : metadata.rank !== null ? '0' : '', Comments: metadata.notes,
                 Keywords: [...new Set(keywords)].join(', '), 'Identity': metadata.identity ?? '', 'Project': metadata.project ?? '',
-                'Group': metadata.group, 'Camera': metadata.camera, 'Quality': metadata.rating ?? '' } };
+                'Sequence': metadata.sequence, 'Shot': metadata.shot, 'Take': metadata.take?.toString() ?? '', 'Camera': metadata.camera, 'Rank': metadata.rank ?? '' } };
     },
     manifest(clips, destination, existing) {
         const rows = new Map((existing === undefined ? [] : readRows(existing)).map(row => [row[0], row]));

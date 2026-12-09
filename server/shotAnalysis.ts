@@ -14,18 +14,40 @@ import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
 export interface SoundWindow { startMs: number; endMs: number; labels: { label: string; score: number }[] }
-interface Frame { timeMs: number; sampleSpanMs?: SampleSpan; description: string }
+interface Frame {
+    timeMs: number;
+    sampleSpanMs?: SampleSpan;
+    description: string;
+    framing?: string | null;
+    angle?: string | null;
+}
+interface VisualResult { sampling?: string; frames: Frame[] }
+
 // A completed denser adaptive pass remains valid evidence when resuming a shot.
 function isAdaptiveSampling(method?: string) {
-    return method === visualSamplingMethod || method === 'adaptive-2hz-v1';
+    return method === visualSamplingMethod || method === 'adaptive-2hz-1-per-second-v1' || method === 'adaptive-2hz-v1';
 }
+function validVisualFrames(result: VisualResult | undefined, durationMs: number, allowLegacy: boolean) {
+    if (!Array.isArray(result?.frames) || result.frames.length === 0) return false;
+    const frameTime = (value: number) => Number.isSafeInteger(value) && value >= 0 && value < durationMs;
+    const descriptor = (value: unknown) => value === null || (typeof value === 'string' && value.trim().length > 0);
+    return result.frames.every(frame => {
+        if (!frame || !frameTime(frame.timeMs) || typeof frame.description !== 'string' || !frame.description.trim()) return false;
+        const legacy = allowLegacy && frame.framing === undefined && frame.angle === undefined;
+        if (!legacy && !(descriptor(frame.framing) && descriptor(frame.angle))) return false;
+        const span = frame.sampleSpanMs;
+        if (span === undefined) return !isAdaptiveSampling(result.sampling);
+        return Array.isArray(span) && span.length === 2 && span.every(frameTime) && span[0] <= frame.timeMs && frame.timeMs <= span[1];
+    });
+}
+
 interface Stage<T> { status: 'complete' | 'failed'; model: string; result?: T; warnings?: string[]; error?: string }
 export interface Insights {
     version: 1; recipe: string; fingerprint: string; proxyIdentity: string; durationMs: number; audio?: { stream: '0:a:0'; channel: 'left'; sampleRateHz: number };
     timebase: 'milliseconds-from-first-picture'; status: 'partial' | 'complete' | 'complete-with-warnings';
     dialogue?: Stage<{ outcome: 'speech' | 'no-spoken-dialogue' | 'no-audio-stream'; cues: { startMs: number; endMs: number; text: string }[] }>;
     sounds?: Stage<{ outcome: 'findings' | 'no-findings' | 'no-audio-stream'; windows: SoundWindow[] }>;
-    visual?: Stage<{ sampling?: string; frames: Frame[] }>; synthesis?: Stage<Synthesis>;
+    visual?: Stage<VisualResult>; synthesis?: Stage<Synthesis>;
     warnings: string[];
 }
 
@@ -44,7 +66,7 @@ export function isComplete(insights: Insights, id: string, identity: string) {
         ![insights.dialogue, insights.sounds, insights.visual, insights.synthesis].every(stage => stage?.status === 'complete')) return false;
 
     const dialogue = insights.dialogue?.result, sounds = insights.sounds?.result;
-    const frames = insights.visual?.result?.frames, synthesis = insights.synthesis?.result;
+    const synthesis = insights.synthesis?.result;
     const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
     const time = (ms: number) => Number.isSafeInteger(ms) && ms >= 0 && ms <= insights.durationMs;
     const interval = (start: number, end: number) => time(start) && time(end) && start < end;
@@ -56,13 +78,9 @@ export function isComplete(insights: Insights, id: string, identity: string) {
         !sounds.windows.every(window => window && interval(window.startMs, window.endMs) && Array.isArray(window.labels) &&
             window.labels.length > 0 && window.labels.every(label => label && text(label.label) &&
                 Number.isFinite(label.score) && label.score >= 0 && label.score <= 1))) return false;
-    if (!Array.isArray(frames) || !frames.length || !frames.every(frame =>
-        frame && time(frame.timeMs) && frame.timeMs < insights.durationMs && text(frame.description) &&
-        (!isAdaptiveSampling(insights.visual?.result?.sampling) && frame.sampleSpanMs === undefined ||
-            Array.isArray(frame.sampleSpanMs) && frame.sampleSpanMs.length === 2 && frame.sampleSpanMs.every(time) &&
-            frame.sampleSpanMs[0] <= frame.timeMs && frame.timeMs <= frame.sampleSpanMs[1] && frame.sampleSpanMs[1] < insights.durationMs))) return false;
+    if (!validVisualFrames(insights.visual?.result, insights.durationMs, true)) return false;
 
-    const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: frames.length};
+    const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: insights.visual!.result!.frames.length};
     return Array.isArray(synthesis?.tags) && synthesis.tags.every(text) &&
         Array.isArray(synthesis.findings) && synthesis.findings.every(finding =>
             finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source] &&
@@ -87,7 +105,10 @@ export async function analyzeShot(options: {
     if (source.hasAudio) report.audio = {stream:'0:a:0', channel:'left', sampleRateHz:source.audioRate};
     const visualRecipe = analyzer.modelIdentity(visionModel);
     const textRecipe = analyzer.modelIdentity('qwen3:4b-instruct');
-    if (report.visual && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling))) {
+    // An already finished legacy shot remains exportable. When actually resuming
+    // analysis, don't reuse a pre-framing visual checkpoint as a new observation.
+    if (report.visual && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling) ||
+        report.visual.status !== 'complete' || !validVisualFrames(report.visual.result, durationMs, false))) {
         delete report.visual;
         delete report.synthesis;
     }
@@ -146,8 +167,10 @@ export async function analyzeShot(options: {
             if (frameError) throw frameError;
             for (const [index, frame] of frames.entries()) {
                 progress(Math.round(50 + 35 * index / frames.length), 'Inspecting frame ' + (index + 1) + ' of ' + frames.length);
-                try { observations.push({ timeMs: frame.timeMs, sampleSpanMs: frame.sampleSpanMs, description: await analyzer.describeFrame(frame.path, signal) }); }
-                catch (error) { signal.throwIfAborted(); warnings.push('Frame at ' + frame.timeMs + ' ms: ' + message(error)); }
+                try {
+                    const description = await analyzer.describeFrame(frame.path, signal);
+                    observations.push({ timeMs: frame.timeMs, sampleSpanMs: frame.sampleSpanMs, ...description });
+                } catch (error) { signal.throwIfAborted(); warnings.push('Frame at ' + frame.timeMs + ' ms: ' + message(error)); }
             }
             if (!observations.length) throw new Error(warnings.join(' ') || 'No frame could be inspected.');
             report.visual = {status: 'complete', model: visualRecipe, result: {sampling: visualSamplingMethod, frames: observations}, warnings};

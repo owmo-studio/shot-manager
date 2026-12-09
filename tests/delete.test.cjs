@@ -18,7 +18,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
         const ids=['a','b','c','d'].map(letter=>letter.repeat(64));
         const metadata=id=>({id,fingerprint:{value:id,algorithm:'sha256',scheme:'sampled-sha256-v2',fileSize:4,sampleBytes:262144,sampledBytes:4},originalFilename:`Original-${id[0]}.MP4`,bytes:4,
             recordedAt:'2026-11-01T10:00:00Z',dateSource:'camera',dateEvidence:'fixture',dateConfidence:'declared',durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],
-            identity:'Example',project:null,scene:'Scene',group:'',camera:'',rating:null,notes:'Original metadata',tags:[],ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'}});
+            identity:'Example',project:null,scene:'Scene',sequence: '', take: null, shot:'',camera:'',rank:null,notes:'Original metadata',tags:[],ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'}});
         const create = async id => {
             for(const [role,contents] of Object.entries({'metadata.json':JSON.stringify(metadata(id)),'source.mp4':'data','proxy.mov':'proxy','thumb.jpg':Buffer.from([255,216,255,217]),'transcript.json':JSON.stringify(loaded.exports.emptyTranscript(id,1000)),'encode.partial':'partial'}))
                 await fs.writeFile(join(library,`${id}.${role}`),contents);

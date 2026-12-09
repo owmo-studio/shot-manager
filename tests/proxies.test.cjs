@@ -81,7 +81,7 @@ async function until(test, message) { for (let i = 0; i < 1000; i++) { if (await
         enabled = true;
         proxies.inspectCapabilities = async () => ({python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'},missing:[]});
         await proxies.setWorkerEnabled(true);
-        proxies.analyzer.describeFrame = async () => 'Test frame';
+        proxies.analyzer.describeFrame = async () => ({description:'Test frame',framing:null,angle:null});
         proxies.analyzer.summarize = async () => ({tags:[], findings:[]});
         await catalogue.refresh();
         await until(async () => (await catalogue.snapshot()).shots.every(shot => shot.libraryProxyReady), 'Library proxies published');

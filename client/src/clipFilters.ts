@@ -24,7 +24,7 @@ function searchForm(text: string) {
 }
 function searchableText(shot: VideoShot) {
     const data = shot.organization;
-    return [shot.filename, data?.scene, data?.group, data?.camera, data?.notes, data?.project, ...(data?.tags ?? [])].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
+    return [shot.filename, data?.scene, data?.sequence, data?.shot, data?.take, data?.camera, data?.project, ...(data?.tags ?? [])].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
 }
 
 export function clipQueryDataChanged(previous: VideoShot, current: VideoShot) {

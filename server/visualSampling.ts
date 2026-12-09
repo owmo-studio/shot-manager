@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-export const visualSamplingMethod = 'adaptive-2hz-1-per-second-v1';
+export const visualSamplingMethod = 'adaptive-2hz-1-per-second-v2';
 const width = 160, height = 96, channels = 3;
 const previewBytes = width * height * channels;
 
@@ -30,14 +30,14 @@ function hasChanged(anchor: Buffer, preview: Buffer) {
         }
     }
     let changedTiles = 0, total = 0;
-    const strong = 30 * tileBytes;
+    const strong = 60 * tileBytes;
     for (const [tile, sum] of totals.entries()) {
         if (sum >= strong && ((tile % columns !== 0 && totals[tile - 1] >= strong) ||
             (tile >= columns && totals[tile - columns] >= strong))) return true;
-        if (sum >= 12 * tileBytes) changedTiles++;
+        if (sum >= 24 * tileBytes) changedTiles++;
         total += sum;
     }
-    return changedTiles >= 8 && total >= 11 * previewBytes;
+    return changedTiles >= 8 && total >= 22 * previewBytes;
 }
 
 // FFmpeg limits expression nesting. Branch on the sorted frame numbers so even

@@ -223,7 +223,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
 
     async function submit(action: OrganizationAction) {
         if (disabled) return;
-        const text = action.field === 'scene' || action.field === 'notes' || action.field === 'group' || action.field === 'camera';
+        const text = action.field === 'scene' || action.field === 'notes' || action.field === 'sequence' || action.field === 'shot' || action.field === 'take';
         if (text) { textGeneration.current++; pendingText.current++; }
         setPending(count => count + 1);
         setFailure(null);
@@ -241,7 +241,9 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
 
     return <div className="attribute-fields flex flex-1 flex-col gap-2">
         <fieldset disabled={disabled} className={`flex min-w-0 flex-col gap-2.5 ${disabled ? 'opacity-50' : ''}`}>
-            {(['identity', 'project'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots} vocabulary={vocabulary[field]} disabled={disabled} submit={action => void submit(action)} />)}
+            <div className="grid grid-cols-2 gap-3">{(['identity', 'project'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots} vocabulary={vocabulary[field]} disabled={disabled} submit={action => void submit(action)} />)}</div>
+            <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
+                flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="scene" data-library-diff={libraryAttributeChanged(shots, 'scene') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'scene'))}`}>
                 <AttributeLabel className="flex items-center justify-between gap-1" onClear={() => {
                     setScene(''); setSceneError(null); void submit({field:'scene', operation:'set', value:''});
@@ -264,12 +266,10 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
                     {sceneError ?? 'Up to 80 characters. Letters, numbers, spaces, apostrophes, commas, periods, and hyphens.'}
                 </span>
             </div>
-            <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
-                flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="notes" data-library-diff={libraryAttributeChanged(shots, 'notes') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'notes'))}`}><AttributeLabel onClear={() => { setNotes(''); void submit({field:'notes', operation:'set', value:''}); }}>Notes</AttributeLabel>
                 <textarea aria-label="Notes" rows={3} maxLength={10000} value={notes}
                     onBlur={() => { void api.flushOrganizationText().catch(() => undefined); }}
-                    placeholder={mixedNotes ? 'Mixed notes — typing replaces selected values' : shots.length ? 'Optional notes' : ''}
+                    placeholder={mixedNotes ? 'Mixed notes — typing replaces selected values' : shots.length ? 'Direction for the editor…' : ''}
                     onChange={event => { setNotes(event.target.value); void submit({ field: 'notes', operation: 'set', value: event.target.value }); }}
                     className="mt-1.5 block w-full resize-none rounded-lg border border-white/10 bg-black/10 px-3 py-2 text-xs text-zinc-200 outline-none focus:border-blue-400/50 placeholder:text-zinc-600" />
             </div>

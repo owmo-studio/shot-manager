@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
-import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyOrganization, emptyVocabulary, normalizeOption, normalizeScene, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
+import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyOrganization, emptyVocabulary, normalizeOption, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
 import type { ClipAttributes, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
@@ -15,15 +15,7 @@ const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
 export interface ThumbnailDraft { digest: string; revision: number }
 interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProjects?: string[]; clip?: { name: string; path: string } }
-interface OrganizationState { version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; vocabulary: TagVocabulary; drafts: Record<string, DraftRecord> }
-
-function migrateKey(value: object, oldKey: string, newKey: string) {
-    const record = value as Record<string, unknown>;
-    if (!Object.hasOwn(record, oldKey)) return;
-    if (Object.hasOwn(record, newKey) && JSON.stringify(record[newKey]) !== JSON.stringify(record[oldKey])) throw new Error('Conflicting saved attribute keys');
-    record[newKey] = record[oldKey];
-    delete record[oldKey];
-}
+interface OrganizationState { version: 9; vocabulary: TagVocabulary; drafts: Record<string, DraftRecord> }
 
 export class OrganizationStore {
     onChange?: () => void;
@@ -43,15 +35,11 @@ export class OrganizationStore {
 
     private async load() {
         if (this.state) return this.state;
-        let state: OrganizationState = { version: 8, vocabulary: emptyVocabulary(), drafts: {} };
+        let state: OrganizationState = { version: 9, vocabulary: emptyVocabulary(), drafts: {} };
         if (this.path) {
             try {
                 state = JSON.parse(await readFile(this.path, 'utf8'));
-                if (![1, 2, 3, 4, 5, 6, 7, 8].includes(state.version) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
-                if (state.version < 7) {
-                    migrateKey(state.vocabulary, 'context', 'tags');
-                    migrateKey(state.vocabulary, 'projects', 'project');
-                }
+                if (state.version !== 9 || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 for (const field of TAG_FIELDS) {
                     if (!Array.isArray(state.vocabulary[field]) || state.vocabulary[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid vocabulary');
                 }
@@ -66,38 +54,10 @@ export class OrganizationStore {
                     const data = record.data;
                     if (record.previousProjects !== undefined && (!Array.isArray(record.previousProjects) ||
                         record.previousProjects.some(value => typeof value !== 'string' || normalizeOption(value) !== value))) throw new Error('Invalid retained projects');
-                    if (state.version < 7 && data) {
-                        migrateKey(data, 'context', 'tags');
-                        const legacy = data as unknown as Record<string, unknown>;
-                        if (Object.hasOwn(legacy, 'projects')) {
-                            const projects = legacy.projects;
-                            if (!Array.isArray(projects) || projects.some(value => typeof value !== 'string' || normalizeOption(value) !== value)) throw new Error('Invalid legacy project');
-                            const project = projects[0] ?? null;
-                            if (Object.hasOwn(legacy, 'project') && legacy.project !== project) throw new Error('Conflicting project assignments');
-                            if (projects.length > 1) record.previousProjects = [...new Set([...(record.previousProjects ?? []), ...projects])];
-                            data.project = project;
-                            delete legacy.projects;
-                        }
-                    }
-                    if (state.version >= 5 && state.version <= 7 && (!data || !('skipped' in data))) throw new Error('Invalid legacy draft');
-                    if (data && 'skipped' in data) {
-                        if (typeof data.skipped !== 'boolean') throw new Error('Invalid legacy draft');
-                        delete data.skipped;
-                    }
-                    if (state.version < 6 && data && !Object.hasOwn(data, 'scene')) data.scene = '';
                     if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid shot reference');
-                    if (!data || !(data.identity === null || (typeof data.identity === 'string' && normalizeOption(data.identity) === data.identity)) ||
-                        typeof data.notes !== 'string' || data.notes.length > 10000 ||
-                        typeof data.scene !== 'string' || normalizeScene(data.scene) !== data.scene ||
-                        !(data.project === null || (typeof data.project === 'string' && normalizeOption(data.project) === data.project))) throw new Error('Invalid draft');
-                    for (const field of ['tags'] as const) {
-                        if (!Array.isArray(data[field]) || data[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid draft');
-                    }
-                    record.data = { ...data, ...validateClipAttributes(data) };
+                    record.data = validateClipAttributes(data);
                 }
-                const migrated = state.version !== 8 || Object.hasOwn(state.vocabulary, 'colors') || Object.hasOwn(state.vocabulary, 'colorVersion');
-                state.vocabulary = { identity: state.vocabulary.identity, project: state.vocabulary.project, tags: [] };
-                if (migrated) { state.version = 8; await this.save(state); }
+                state.vocabulary.tags = [];
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Could not read saved tags. Existing data has been preserved.');
             }
@@ -155,7 +115,7 @@ export class OrganizationStore {
 
     reset() {
         return this.serialize(async () => {
-            await this.save({ version: 8, vocabulary: emptyVocabulary(), drafts: {} });
+            await this.save({ version: 9, vocabulary: emptyVocabulary(), drafts: {} });
         });
     }
 
@@ -217,8 +177,10 @@ export class OrganizationStore {
                     else record.data[action.field] = null;
                 }
                 else if (action.field === 'notes' || action.field === 'scene') record.data[action.field] = action.value;
-                else if (action.field === 'group' || action.field === 'camera') record.data[action.field] = action.value;
-                else if (action.field === 'rating') record.data.rating = action.value === '' ? null : action.value as 'preferred' | 'usable' | 'low';
+                else if (action.field === 'shot' || action.field === 'sequence') record.data[action.field] = action.value;
+                else if (action.field === 'take') record.data.take = action.value ? Number(action.value) : null;
+                else if (action.field === 'camera') record.data.camera = action.value as ClipAttributes['camera'];
+                else if (action.field === 'rank') record.data.rank = action.value as ClipAttributes['rank'] || null;
                 else if (action.field === 'identity' || action.field === 'project') {
                     if (action.operation === 'add') record.data[action.field] = action.value;
                     else if (record.data[action.field] === action.value) record.data[action.field] = null;

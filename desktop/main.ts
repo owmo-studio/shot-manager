@@ -399,7 +399,7 @@ if (!app.requestSingleInstanceLock()) {
     handle('library:update', (event, value: unknown, action: OrganizationAction) => {
       requireMainWindow(event); const shotIds = validateIngestIds(value); const normalized = validateOrganizationAction(action)
       const operation = () => backendRequest('/api/library/organization', { method: 'PATCH', body: JSON.stringify({ shotIds, action: normalized }) })
-      if (normalized.field === 'notes' || normalized.field === 'scene' || normalized.field === 'group' || normalized.field === 'camera') return textWrites.schedule(`library:${normalized.field}:${shotIds.sort().join(',')}`, operation)
+      if (normalized.field === 'notes' || normalized.field === 'scene' || normalized.field === 'sequence' || normalized.field === 'shot' || normalized.field === 'take') return textWrites.schedule(`library:${normalized.field}:${shotIds.sort().join(',')}`, operation)
       void textWrites.flush().catch(() => undefined)
       return draftWrites.run(operation)
     })
@@ -546,7 +546,7 @@ if (!app.requestSingleInstanceLock()) {
       const operation = () => backendRequest('/api/organization', {
         method: 'PATCH', body: JSON.stringify({ shotIds, action: normalized })
       })
-      if (normalized.field === 'notes' || normalized.field === 'scene' || normalized.field === 'group' || normalized.field === 'camera') return textWrites.schedule(`${normalized.field}:${[...new Set(shotIds)].sort().join(',')}`, operation)
+      if (normalized.field === 'notes' || normalized.field === 'scene' || normalized.field === 'sequence' || normalized.field === 'shot' || normalized.field === 'take') return textWrites.schedule(`${normalized.field}:${[...new Set(shotIds)].sort().join(',')}`, operation)
       void textWrites.flush().catch(() => undefined)
       return draftWrites.run(operation)
     })

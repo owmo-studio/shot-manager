@@ -33,7 +33,7 @@ async function until(test, message) {
         const id = fingerprint.value, target = join(library, id + '.proxy.mov'), source = join(library, id + '.source.mp4');
         const metadata = { id, fingerprint, originalFilename: 'Camera.mp4', bytes: original.length, recordedAt: '2026-01-02T00:00:00Z',
             dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1, metadata: emptyVideoMetadata(),
-            warnings: [], identity: null, project: 'Test', scene: '', notes: '', tags: [], ingestion: { completedAt: '2026-01-03T00:00:00Z', transfer: 'rsync' } };
+            warnings: [], identity: null, project: 'Test', scene: '', sequence:'',shot:'',take:null,camera:'',rank:null,notes: '', tags: [], ingestion: { completedAt: '2026-01-03T00:00:00Z', transfer: 'rsync' } };
         await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(mod.exports.emptyTranscript(id, 1000)));
         await fs.writeFile(source, original); await fs.writeFile(target, 'old');
         await fs.writeFile(join(library, id + '.metadata.json'), JSON.stringify(metadata));

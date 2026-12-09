@@ -16,8 +16,8 @@ const readinessColors = {
 };
 const qualityIndicators = {
     preferred: { symbol: '★', label: 'Preferred', color: 'text-yellow-300' },
-    usable: { symbol: '✓', label: 'Usable', color: 'text-blue-300' },
-    low: { symbol: '▼', label: 'Low', color: 'text-red-400' },
+    approved: { symbol: '✓', label: 'Approved', color: 'text-blue-300' },
+    fallback: { symbol: '▼', label: 'Fallback', color: 'text-red-400' },
 };
 
 const progressLabels = {
@@ -74,7 +74,7 @@ function ShotCard({
     const [failedImage, setFailedImage] = useState(false);
     const [retrying, setRetrying] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
-    const quality = shot.organization?.rating ? qualityIndicators[shot.organization.rating] : null;
+    const quality = shot.organization?.rank ? qualityIndicators[shot.organization.rank] : null;
     const unavailable = !shot.available;
     const inactive = !unavailable && !shot.editable;
     const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable' && !shot.mediaReadiness.retryTask;
@@ -252,12 +252,12 @@ function ShotCard({
                             </span>
                         </span>
                     )}
-                    {(['group', 'camera'] as const).map(field => {
+                    {(['shot', 'camera'] as const).map(field => {
                             const value = shot.organization?.[field];
-                            const label = field === 'group' ? 'Group' : 'Camera';
+                            const label = field === 'shot' ? 'Shot' : 'Camera';
                             return value ? <span key={field} data-shot-tag={field}
                                 title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute bottom-2 z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'group' ? 'left-1.5' : 'right-1.5'}`}>
+                                className={`absolute bottom-2 z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'shot' ? 'left-1.5' : 'right-1.5'}`}>
                                 {value}
                             </span> : null;
                     })}
@@ -270,8 +270,8 @@ function ShotCard({
                     >
                         {shot.filename}
                     </span>
-                    {quality && <span data-shot-quality={shot.organization?.rating}
-                        role="img" aria-label={`Quality: ${quality.label}`} title={`Quality: ${quality.label}`}
+                    {quality && <span data-shot-quality={shot.organization?.rank}
+                        role="img" aria-label={`Rank: ${quality.label}`} title={`Rank: ${quality.label}`}
                         className={`shrink-0 text-sm font-bold leading-none ${quality.color}`}>
                         <span aria-hidden="true">{quality.symbol}</span>
                     </span>}

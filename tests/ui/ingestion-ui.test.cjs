@@ -317,16 +317,15 @@ if (!process.versions.electron) {
             const selectCard = (index, additive = false) => js(`document.getElementById(${JSON.stringify(cardIds[index])}).dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:${additive}}))`);
             const commitDisabled = () => js(`Array.from(document.querySelectorAll('footer button')).find(button=>button.textContent==='Commit').disabled`);
             await selectCard(0);
-            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] .attribute-label')).map(el=>el.textContent)`),['Group','Camera','Quality']);
-            assert.equal(await js(`(()=>{const g=document.querySelector('[aria-label="Group"]').getBoundingClientRect(),c=document.querySelector('[aria-label="Camera"]').getBoundingClientRect(),r=document.querySelector('[aria-label="Quality"]').getBoundingClientRect();return Math.abs(g.width-2*c.width)<3&&Math.abs(c.width-r.width)<2&&g.top===c.top&&c.top===r.top;})()`),true,'Grouping fields share the requested 50/25/25 row');
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] .attribute-label')).map(el=>el.textContent)`),['Sequence','Shot','Take','Camera','Rank']);
             assert.equal(await js(`document.querySelector('[aria-label="Notes"]').rows`),3,'Notes shows three lines');
-            await fillAttribute('Group','TH01-T02');await fillAttribute('Camera','A');await fillAttribute('Quality','preferred');
+            await fillAttribute('Sequence','Studio');await fillAttribute('Take','2');await fillAttribute('Shot','TH01-T02');await fillAttribute('Camera','A');await fillAttribute('Rank','preferred');
             await js('window.desktop.flushOrganizationText()');
-            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization.rating==='preferred')`),'Import grouping saves');
-            await fillAttribute('Quality','low');
-            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization.rating==='low')`),'Low Quality saves through Electron IPC and backend');
+            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization.rank==='preferred')`),'Import grouping saves');
+            await fillAttribute('Rank','fallback');
+            await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization.rank==='fallback')`),'Low Rank saves through Electron IPC and backend');
             const importGrouping=await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id===${JSON.stringify(cardIds[0].replace('shot-',''))}).organization)`);
-            assert.equal(importGrouping.group,'TH01-T02');assert.equal(importGrouping.camera,'A');
+            assert.equal(importGrouping.take,2);assert.equal(importGrouping.sequence,'Studio');assert.equal(importGrouping.shot,'TH01-T02');assert.equal(importGrouping.camera,'A');
             const openFieldMenu = async field => {
                 await js(`document.querySelector('[data-attribute-field="${field}"] .attribute-label').dispatchEvent(
                     new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:200}))`);
@@ -336,9 +335,9 @@ if (!process.versions.electron) {
                 await openFieldMenu(field);
                 await js(`document.querySelector('[role="menu"]:popover-open [role="menuitem"]').click()`);
             };
-            await openFieldMenu('group');
+            await openFieldMenu('shot');
             await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
-            assert.equal(await js(`document.querySelector('[aria-label="Group"]').value`),'TH01-T02','Escape dismisses without clearing or deselecting');
+            assert.equal(await js(`document.querySelector('[aria-label="Shot"]').value`),'TH01-T02','Escape dismisses without clearing or deselecting');
             await clearField('camera');
             const shotIds=cardIds.map(value=>value.slice(5));
             await until(()=>js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.camera==='')`),'Single-field clear saved');
@@ -349,10 +348,10 @@ if (!process.versions.electron) {
             await until(()=>js(`!!document.querySelector('[data-tag="unique-0"][data-shared="false"]')`),'Multi-selection shows mixed tags');
             await clearField('tags');
             await until(()=>js(`window.desktop.getShots().then(c=>c.shots.every(s=>s.organization.tags.length===0))`),'All mixed tags removed in one action');
-            assert.equal(await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.group)`),'TH01-T02','Clearing Tags preserves Group');
+            assert.equal(await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.shot)`),'TH01-T02','Clearing Tags preserves Group');
             await selectCard(0);
             await js(`window.desktop.updateOrganization([${JSON.stringify(cardIds[0].replace('shot-',''))}],{field:'all',operation:'clear',value:''})`);
-            await until(()=>js(`document.querySelector('[aria-label="Group"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Quality"]').value===''`),'Clear resets grouping controls');
+            await until(()=>js(`document.querySelector('[aria-label="Shot"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Rank"]').value===''`),'Clear resets grouping controls');
             assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button, #clip-inspector header input')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Eject selected shot','Import icon button order');
             await until(() => js(`document.querySelector('footer').textContent.includes('1 shot selected')`), 'Footer identifies selected Commit scope');
             assert.ok(await js(`(() => {
@@ -452,7 +451,7 @@ if (!process.versions.electron) {
             const analysisClaim = JSON.parse(fs.readFileSync(analysisPath));
             const metadataPath = join(root, 'library', publishedId + '.metadata.json');
             const originalMetadata = fs.readFileSync(metadataPath);
-            fs.writeFileSync(metadataPath, JSON.stringify({...JSON.parse(originalMetadata), group: 'Intro', camera: 'A'}));
+            fs.writeFileSync(metadataPath, JSON.stringify({...JSON.parse(originalMetadata), sequence: '', take: null, shot: 'Intro', camera: 'A'}));
             analysisClaim.claim.percent = 35;
             fs.writeFileSync(analysisPath, JSON.stringify(analysisClaim));
             await js('window.desktop.refreshCatalogue()');
@@ -532,29 +531,29 @@ if (!process.versions.electron) {
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active,'Restore fixture thumbnail');
             assert.equal(await js(`!!document.querySelector('[aria-label="Skip selected shots"]') || !!document.querySelector('[aria-label^="Eject "]')`),false,'Library omits Skip and Eject');
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:'Library draft'})`);
-            await fillAttribute('Group','Studio/Intro-T02');await fillAttribute('Camera','B');await fillAttribute('Quality','low');await js('window.desktop.flushOrganizationText()');
-            await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.rating==='low')`),'Low Quality saves in Library');
+            await fillAttribute('Shot','Studio/Intro-T02');await fillAttribute('Camera','B');await fillAttribute('Rank','fallback');await js('window.desktop.flushOrganizationText()');
+            await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.rank==='fallback')`),'Low Rank saves in Library');
             await until(()=>js(`document.querySelector('[data-shot-status="changes-pending"]') && document.querySelector('[aria-label="Notes"]').value==='Library draft'`),'Library edits show yellow');
-            await clearField('group');
-            await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.group==='')`),'Library field clear saved to draft');
+            await clearField('shot');
+            await until(()=>js(`window.desktop.getLibrary().then(c=>c.shots.find(s=>s.id==='${publishedId}').organization.shot==='')`),'Library field clear saved to draft');
             assert.equal(await js(`document.querySelector('[aria-label="Notes"]').value`),'Library draft');
-            assert.equal(await js(`document.querySelector('[aria-label="Quality"]').value`),'low');
+            assert.equal(await js(`document.querySelector('[aria-label="Rank"]').value`),'fallback');
             await click('Revert');await js(`document.querySelector('[aria-label="Confirm revert shot attributes"]').click()`);
             await until(()=>js(`!document.querySelector('dialog[open]') && !document.querySelector('[data-shot-status="changes-pending"]') && document.querySelector('[aria-label="Notes"]').value===''`),'Library Revert restores committed metadata');
-            await until(()=>js(`document.querySelector('[aria-label="Group"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Quality"]').value===''`),'Library Revert restores blank grouping fields');
+            await until(()=>js(`document.querySelector('[aria-label="Shot"]').value===''&&document.querySelector('[aria-label="Camera"]').value===''&&document.querySelector('[aria-label="Rank"]').value===''`),'Library Revert restores blank grouping fields');
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:'Library committed edit'})`);
             await until(()=>js(`!!document.querySelector('[data-shot-status="changes-pending"]')`),'Library update ready');
             await fillAttribute('Search shots', 'Library committed edit');
+            await until(()=>js("!document.querySelector('[data-shot-card]')"),'Notes alone do not match Search');
+            await fillAttribute('Search shots', '');
+            await until(()=>js("!!document.querySelector('[data-shot-card]')"),'Search reset');
+            await js("document.getElementById('shot-"+publishedId+"').click()");
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:'Library committed update'})`);
             await until(()=>js(`document.querySelector('[aria-label="Notes"]')?.value==='Library committed update' && !!document.getElementById('shot-${publishedId}')`),'Library draft edit stays visible and selected');
             await click('Commit');await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes('Ready to Commit?')`),'Library Commit review');
             assert.equal(await js(`document.querySelectorAll('dialog details').length`),0,'Library review omits per-file destinations');
             await click('Commit');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.readFileSync(join(root,'library',`${publishedId}.metadata.json`),'utf8').includes('Library committed update'),'Library metadata Commit');
-            await until(()=>js(`!document.getElementById('shot-${publishedId}')`),'Successful Commit rechecks the Library clip against Search');
-            await fillAttribute('Search shots', '');
-            await until(()=>js(`!!document.getElementById('shot-${publishedId}')`),'Clearing Search brings back the committed clip');
-            await js(`document.getElementById('shot-${publishedId}').click()`);
             for(const [role,bytes] of Object.entries(beforeLibraryEdit)) assert.deepEqual(fs.readFileSync(join(root,'library',`${publishedId}.${role}`)),bytes,'Metadata Commit preserves media assets');
             // Restore empty Notes for the remaining Import regression checks.
             await js(`(async()=>{ await window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'notes',operation:'set',value:''}); const r=await window.desktop.reviewLibraryCommit(['${publishedId}']); await window.desktop.startLibraryCommit(r.token,['${publishedId}']); })()`);

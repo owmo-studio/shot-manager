@@ -82,12 +82,18 @@ export class TranscriptAnalyzer {
     }
 
     async describeFrame(path: string, signal: AbortSignal) {
-        const content = await this.generate(visionModel, 'Describe only what is visibly supported by this single frame. Name distinctive objects, subjects, setting, framing and visible actions. Be specific about recognizable equipment. Avoid guessing brands, speech, unseen events or intent. Use one or two concise sentences.',
-            { type: 'object', required: ['description'], properties: { description: { type: 'string' } } },
+        const optionalText = { type: ['string', 'null'] };
+        const content = await this.generate(visionModel,
+            'Describe only what is visible in this single image for a video editor. Description: one concise sentence naming the subject, setting and visible action. ' +
+            'Framing: a short cinematography-style phrase describing how tight or wide the view is and what it frames. Angle: a short phrase describing where we see it from. ' +
+            'Use natural wording, not codes. For a software capture describe the screen layout; leave angle null if there is no physical viewpoint. If you cannot tell, use null. Do not infer camera movement.',
+            { type: 'object', required: ['description', 'framing', 'angle'], additionalProperties: false,
+                properties: { description: { type: 'string' }, framing: optionalText, angle: optionalText } },
             'Inspect this frame.', signal, [(await readFile(path)).toString('base64')]);
-        const description = JSON.parse(content).description;
-        if (typeof description !== 'string' || !description.trim()) throw new Error('Vision model returned no description.');
-        return description.trim() as string;
+        const frame = JSON.parse(content);
+        if (typeof frame?.description !== 'string' || !frame.description.trim()) throw new Error('Vision model returned no description.');
+        const descriptor = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
+        return { description: frame.description.trim() as string, framing: descriptor(frame.framing), angle: descriptor(frame.angle) };
     }
 
     async summarize(evidence: Evidence[], signal: AbortSignal) {
