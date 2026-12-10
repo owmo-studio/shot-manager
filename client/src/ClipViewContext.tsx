@@ -20,7 +20,6 @@ export function useClipView() {
         getShotThumbnail: window.desktop.getLibraryThumbnail,
         setShotThumbnail: window.desktop.setLibraryThumbnail,
         getShotDetails: window.desktop.getLibraryDetails,
-        getShotLut: window.desktop.getLibraryLut,
     }, [mode]);
     return { mode, api, mediaURL: (id: string) => `shot-media://local/${mode === 'library' ? 'library' : 'shots'}/${id}/original` };
 }

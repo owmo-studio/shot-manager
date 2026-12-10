@@ -8,7 +8,7 @@ import { readSmallFile } from "./discovery";
 import { mediaFileIdentity, VideoFingerprintStore } from "./fingerprints";
 import type { VideoMetadata } from "../shared/shots";
 import { viewingProfile } from "../shared/viewing";
-import { resolveViewingLut } from "./viewing";
+import { loadViewingLuts } from "./viewing";
 
 const execute = promisify(execFile);
 const maximumImageBytes = 2 * 1024 * 1024;
@@ -87,7 +87,7 @@ export class ThumbnailQueue {
     private cacheDirectory: string;
     private legacyLocations = new Map<string, { input: string; sourceIdentity: string }[]>();
 
-    constructor(cacheDirectory: string, private fingerprints = new VideoFingerprintStore(), private assertWritable?: () => Promise<void>) {
+    constructor(cacheDirectory: string, private fingerprints = new VideoFingerprintStore(), private assertWritable?: () => Promise<void>, private viewingLuts = loadViewingLuts()) {
         this.cacheDirectory = cacheDirectory;
     }
 
@@ -127,7 +127,9 @@ export class ThumbnailQueue {
         const fingerprint = await this.fingerprints.identify(input, signal);
         const digest = fingerprint.value;
         const profile = metadata ? viewingProfile(metadata) : null;
-        const lut = profile ? await resolveViewingLut(profile).catch(() => null) : null;
+        let lut = profile ? (await this.viewingLuts).get(profile) : undefined;
+        // FFmpeg opens the LUT by path. Never cache new file contents under the startup table's fingerprint.
+        if (lut && await stat(lut.path).then(mediaFileIdentity, () => null) !== lut.identity) lut = undefined;
         const transform = lut?.table.fingerprint ?? "passthrough";
         const filename = (key: string) => join(this.cacheDirectory, `${createHash("sha256").update(key).digest("hex")}.jpg`);
         const identity = mediaFileIdentity(info);

@@ -200,7 +200,7 @@ export class ProxyQueue {
         const scratch = await inspectScratch(configuration, this.scanner.mediaDirectories());
         return listReplacements(scratch.directory, location);
     }
-    async replacementScratch() { return inspectScratch(await this.configuration(), this.scanner.mediaDirectories()); }
+    async replacementScratch(create = true) { return inspectScratch(await this.configuration(), this.scanner.mediaDirectories(), create); }
     setLibraryJobs(jobs: ProcessingJob[], { cancelActive = false } = {}) {
         this.jobs = (this.workerEnabled ? jobs : []).filter(job => job.shot.id !== this.current?.id || job.store.kind !== this.current.kind).sort((a,b) => a.queuedAt - b.queuedAt || a.shot.id.localeCompare(b.shot.id));
         if (cancelActive && this.current) this.current.controller.abort();

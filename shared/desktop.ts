@@ -1,6 +1,6 @@
 import type { IngestReview, IngestStatus, StopScope, WorkQueue } from './ingestion'
 import type { DiscoveryRequest, ShotChange, ShotCollection, ShotDetails } from './shots'
-import type { ViewingLut } from './viewing'
+import type { ViewingLut, ViewingProfile } from './viewing'
 import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
 import type { IPCResult } from './errors'
 import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteResult, OrphanDataReview, OrphanDataResult } from './library'
@@ -75,7 +75,7 @@ export interface DesktopAPI {
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>
-  retryProcessing: (id?: string) => Promise<LibraryCollection>
+  retryProcessing: (ids?: string | string[]) => Promise<LibraryCollection>
   refreshCatalogue: () => Promise<LibraryCollection>
   onLibraryChanged: (listener: (change: ShotChange) => void) => () => void
   getLibraryVocabulary: () => Promise<TagVocabulary>
@@ -96,7 +96,6 @@ export interface DesktopAPI {
   getLibraryThumbnail: DesktopAPI['getShotThumbnail']
   setLibraryThumbnail: DesktopAPI['setShotThumbnail']
   getLibraryDetails: DesktopAPI['getShotDetails']
-  getLibraryLut: DesktopAPI['getShotLut']
   getIngestStatus: () => Promise<IngestStatus>
   refreshLibrary: () => Promise<IngestStatus>
   controlQueue: (queue: WorkQueue, pause: boolean) => Promise<IngestStatus>
@@ -133,8 +132,9 @@ export interface DesktopAPI {
   onShotsChanged: (listener: (change: ShotChange) => void) => () => void
   getShotThumbnail: (id: string) => Promise<string | null>
   setShotThumbnail: (id: string, dataUrl: string) => Promise<void>
+  hasPreviewProxy: (id: string) => Promise<boolean>
   getShotDetails: (id: string) => Promise<ShotDetails>
-  getShotLut: (id: string) => Promise<ViewingLut | null>
+  getViewingLut: (profile: ViewingProfile) => Promise<ViewingLut | null>
 }
 
 export interface SaveStatus { pending: number; failed: number; error?: string; closing?: boolean; shutdownPhase?: 'saving' | 'backend' }

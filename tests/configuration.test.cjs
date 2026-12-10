@@ -105,7 +105,7 @@ const { tmpdir } = require('node:os');
             assert.ok(await extract(generatedVideo, 'first-source'));
             const appleLog = { color: { transfer: 'apple-log', primaries: 'bt2020' } };
             process.env.SHOT_MANAGER_LUT_DIRECTORY = join(root, 'user-luts');
-            const applePaths = () => contentQueue.cachePaths(generatedVideo, 'source', appleLog, new AbortController().signal);
+            const applePaths = (queue = contentQueue) => queue.cachePaths(generatedVideo, 'source', appleLog, new AbortController().signal);
             const passthrough = await applePaths();
             assert.equal(passthrough.lutPath, undefined);
             await fs.unlink(passthrough.generated);
@@ -115,7 +115,8 @@ const { tmpdir } = require('node:os');
             await fs.mkdir(process.env.SHOT_MANAGER_LUT_DIRECTORY);
             const lutPath = join(process.env.SHOT_MANAGER_LUT_DIRECTORY, 'apple-log-rec709.cube');
             await fs.writeFile(lutPath, cube);
-            const configured = await applePaths();
+            assert.equal((await applePaths()).lutPath, undefined, 'A LUT installed mid-session waits for restart');
+            const configured = await applePaths(new ThumbnailQueue(contentCache));
             assert.equal(configured.lutPath, lutPath);
             assert.notEqual(configured.generated, passthrough.generated);
             assert.equal(configured.custom, passthrough.custom, 'A manual capture survives LUT changes');
@@ -344,8 +345,23 @@ const { tmpdir } = require('node:os');
         }
 
         server = createServer('fixture-token', undefined, cache);
+        const warnings = [];
+        const warn = console.warn;
+        try {
+            console.warn = message => warnings.push(message);
+            process.env.PATH = root; // No FFmpeg, with Worker Mode off.
+            await server.ready();
+        } finally {
+            console.warn = warn;
+            if (originalPath === undefined) delete process.env.PATH;
+            else process.env.PATH = originalPath;
+        }
+        assert.deepEqual(warnings, [], 'Missing optional playback tools do not warn at startup');
         assert.equal((await server.inject({ method: 'DELETE', url: '/api/cache' })).statusCode, 401);
         const headers = { authorization: 'Bearer fixture-token' };
+        const media = '/api/library/' + 'a'.repeat(64);
+        assert.equal((await server.inject({url:media + '/preview-proxy', headers})).json(), false);
+        assert.equal((await server.inject({url:media + '/media/proxy', headers})).statusCode, 404, 'Restoring PATH does not change startup capabilities');
         await fs.writeFile(join(cache, 'a'.repeat(64) + '.jpg'), 'test');
         assert.deepEqual((await server.inject({ method: 'GET', url: '/api/cache', headers })).json(), { files: 1, bytes: 4 });
         assert.deepEqual((await server.inject({ method: 'DELETE', url: '/api/cache', headers })).json(), { files: 0, bytes: 0 });

@@ -35,8 +35,11 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
         const tags = single ? data?.[field] ? [data[field]] : [] : data?.tags ?? [];
         for (const tag of new Set(tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
-    const options = vocabulary.filter(tag => tag.toLocaleLowerCase().startsWith(query.toLocaleLowerCase())).map(tag => ({ tag, create: false }));
-    if (query && !vocabulary.some(value => value.toLocaleLowerCase() === query.toLocaleLowerCase())) {
+    const mixed = [...counts.values()].some(count => count < shots.length);
+    const collapsedMixedTags = !single && mixed && !focused;
+    const available = mixed ? [...new Set([...vocabulary, ...counts.keys()])] : vocabulary;
+    const options = available.filter(tag => tag.toLocaleLowerCase().startsWith(query.toLocaleLowerCase())).map(tag => ({ tag, create: false }));
+    if (query && !available.some(value => value.toLocaleLowerCase() === query.toLocaleLowerCase())) {
         try { options.push({ tag: single ? normalizeOption(query) : normalizeTag(query), create: true }); } catch {}
     }
     const showSuggestions = focused && !disabled && (single || query.length > 0);
@@ -61,10 +64,10 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
     const chips = [...counts].map(([tag, count]) => {
         const partial = count !== shots.length;
         return <span key={tag} data-tag={tag} data-field={field} data-shared={!partial} data-tag-selected={selectedTag === tag && focused && !disabled}
-            title={partial ? `${count} of ${shots.length} selected shots` : 'Shared by all selected shots'}
+            title={partial ? `${count} selected ${count === 1 ? 'shot' : 'shots'}` : 'Shared by all selected shots'}
             className={`inline-flex max-w-full items-center gap-1 text-zinc-300 ${single ? 'text-xs' : `rounded-md border px-2 py-1 text-[11px] ${partial ? 'border-dashed border-white/25' : 'border-white/15 bg-white/8'} ${selectedTag === tag && focused && !disabled ? 'ring-1 ring-blue-300 bg-blue-400/15 text-blue-100' : ''}`}`}>
             <span className={single ? 'min-w-0 truncate' : 'min-w-0 break-all'} title={tag}>{tag}</span>
-            {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}/{shots.length}</span>}
+            {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}</span>}
             {!single && <button type="button" disabled={disabled} aria-label={`Remove tag ${tag}`}
                 title="Remove from selected shots" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
                 className="ml-0.5 grid size-4 shrink-0 place-items-center rounded text-sm opacity-60 hover:bg-white/10 hover:opacity-100 disabled:opacity-30">×</button>}
@@ -73,8 +76,8 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
     const editor = <input ref={input} id={id} data-tag-input role="combobox" aria-label={labels[field]}
         aria-expanded={showSuggestions} aria-autocomplete="list" aria-controls={`${id}-options`}
         aria-activedescendant={showSuggestions && options.length ? `${id}-option-${active}` : undefined}
-        autoComplete="off" spellCheck={false} disabled={disabled} value={query}
-        placeholder={single ? 'Search or add…' : shots.length ? 'Choose or add tags…' : ''} maxLength={single ? 128 : 64}
+        autoComplete="off" spellCheck={false} disabled={disabled} value={collapsedMixedTags ? '' : query}
+        placeholder={collapsedMixedTags ? 'Mixed' : single ? 'Search or add…' : shots.length ? 'Choose or add tags…' : ''} maxLength={single ? 128 : 64}
         title={single ? 'Select an existing value or type a new name; Enter saves and Tab completes.' : 'Space/Enter adds a tag; Tab completes. Use / for hierarchy.'}
         onFocus={() => setFocused(true)} onClick={() => { setSelectedTag(null); setFocused(true); }}
         onChange={event => { setSelectedTag(null); setQuery(single ? event.target.value.normalize('NFC') : event.target.value.normalize('NFC').toLowerCase()); setHighlight(0); setOptionChosen(false); setFocused(true); setError(null); }}
@@ -117,7 +120,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                 aria-haspopup="listbox" aria-expanded={showSuggestions} aria-controls={`${id}-options`}
                 onClick={() => { setQuery(''); setHighlight(0); setOptionChosen(false); setFocused(!focused); }}
                 className="flex min-h-10 min-w-0 flex-1 items-center justify-between gap-2 px-2 py-1.5 text-left hover:bg-white/4">
-                <span className="option-chips flex max-h-14 min-w-0 flex-wrap gap-1.5 overflow-y-auto">{chips.length ? chips : <span className="px-1 text-xs text-zinc-600">{shots.length ? 'Not assigned' : ''}</span>}</span>
+                <span className="min-w-0 truncate text-xs text-zinc-400">{mixed ? 'Mixed' : chips.length ? chips : shots.length ? 'Not assigned' : ''}</span>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="size-4 shrink-0 text-zinc-500" aria-hidden="true"><path d="m5 7 5 5 5-5" strokeWidth="1.5" /></svg>
             </button>
             {counts.size > 0 && <button type="button" disabled={disabled}
@@ -126,7 +129,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                 title={`Clear ${labels[field]} from selected shots`} className="mr-2 grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-white/10 hover:text-zinc-200">×</button>}
         </div> : <div onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('button')) { setSelectedTag(null); setFocused(true); input.current?.focus(); } }}
             className="tag-control mt-1.5 flex h-19 cursor-text flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-black/10 p-2 focus-within:border-blue-400/50">
-            {chips}{editor}
+            {!collapsedMixedTags && chips}{editor}
         </div>}
         {showSuggestions && <div className="absolute top-full z-30 mt-1 w-full rounded-lg border border-white/15 bg-[#242a34] p-1 shadow-xl">
             {single && <div className="mb-1 flex border-b border-white/10 px-1 py-1">{editor}</div>}
@@ -137,7 +140,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                         onMouseEnter={() => { setHighlight(index); setOptionChosen(true); }}
                         className={`flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-zinc-300 ${index === active ? 'bg-white/10' : 'hover:bg-white/5'}`}>
                         <span className="min-w-0 flex-1 break-all">{option.create ? `Add “${option.tag}”` : option.tag}</span>
-                        {counts.get(option.tag) === shots.length ? <span aria-hidden="true" className="text-zinc-400">✓</span> : counts.has(option.tag) ? <span className="text-[10px] text-zinc-500">{counts.get(option.tag)}/{shots.length}</span> : null}
+                        {counts.get(option.tag) === shots.length ? <span aria-hidden="true" className="text-zinc-400">✓</span> : counts.has(option.tag) ? <span className="text-[10px] text-zinc-500">{counts.get(option.tag)}</span> : null}
                     </button>
                 </li>)}
                 {!options.length && <li className="px-2 py-2 text-xs text-zinc-500">{query ? 'No matches' : single ? 'No options yet — type to add one' : 'No tags yet — type to add one'}</li>}

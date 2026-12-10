@@ -1,3 +1,4 @@
+import type { ViewingLut } from '../shared/viewing'
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, utilityProcess } from 'electron'
 import type { IpcMainInvokeEvent, UtilityProcess } from 'electron'
 import { randomBytes } from 'node:crypto'
@@ -163,6 +164,7 @@ async function startBackend(): Promise<void> {
       SHOT_MANAGER_CACHE_PARENT: cache.parent, SHOT_MANAGER_CACHE_MOUNT: cache.mount,
       SHOT_MANAGER_SETUP_SCRIPT: setupScript, SHOT_MANAGER_WORKER_SETUP_ARGS: workerSetupArgs,
       SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory,
+      SHOT_MANAGER_FALLBACK_LUT_DIRECTORY: app.isPackaged ? '' : join(profilePath, 'Resources', 'LUT'),
       SHOT_MANAGER_OLLAMA_MODELS: join(dirname(lutDirectory), 'Ollama'),
       SHOT_MANAGER_WHISPER_MODEL: process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(dirname(lutDirectory), 'Whisper', 'ggml-small.en.bin') }
   })
@@ -342,9 +344,10 @@ if (!app.requestSingleInstanceLock()) {
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
     handle('library:retry-processing', async (event, value?: unknown) => {
       requireMainWindow(event)
-      const id = value === undefined ? undefined : validateIngestIds([value])[0]
+      const ids = value === undefined ? undefined : validateIngestIds(Array.isArray(value) ? value : [value])
       await flushDrafts()
-      return backendRequest(id ? `/api/library/${id}/processing/retry` : '/api/library/processing/retry', { method: 'POST' })
+      if (ids) return backendRequest('/api/library/processing/retry-selected', { method: 'POST', body: JSON.stringify({ shotIds: ids }) })
+      return backendRequest('/api/library/processing/retry', { method: 'POST' })
     })
     handle('library:refresh', async event => { requireMainWindow(event); await flushDrafts(); return viewRequest('/api/library/refresh', { method: 'POST' }) })
     for (const action of ['review', 'revert'] as const) handle(`library:${action}`, async (event, value: unknown) => {
@@ -403,7 +406,7 @@ if (!app.requestSingleInstanceLock()) {
       void textWrites.flush().catch(() => undefined)
       return draftWrites.run(operation)
     })
-    for (const asset of ['thumbnail', 'details', 'lut'] as const) handle(`library:${asset}`, async (event, id: unknown) => {
+    for (const asset of ['thumbnail', 'details'] as const) handle(`library:${asset}`, async (event, id: unknown) => {
       requireMainWindow(event)
       if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid Library shot ID')
       const result = await viewRequest<{ dataUrl: string | null }>(`/api/library/${id}/${asset}`)
@@ -680,17 +683,21 @@ if (!app.requestSingleInstanceLock()) {
       requireMainWindow(event)
       return backendRequest('/api/cache', { method: 'DELETE' })
     })
+    handle('preview:proxy', (event, value: unknown) => {
+      requireMainWindow(event)
+      return viewRequest(`/api/library/${validateIngestIds([value])[0]}/preview-proxy`)
+    })
     protocol.handle('shot-media', async (request) => {
       const url = new URL(request.url)
-      const match = /^\/(shots|library)\/([a-f0-9]{64})\/original$/.exec(url.pathname)
-      if (url.hostname !== 'local' || url.search || !match || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 })
+      const match = /^\/(shots|library)\/([a-f0-9]{64})\/(original|proxy)$/.exec(url.pathname)
+      const validQuery = !url.search || (match?.[3] === 'proxy' && /^\?start=\d{1,10}(?:\.\d{1,3})?$/.test(url.search))
+      if (url.hostname !== 'local' || !validQuery || !match || (match[3] === 'proxy' && match[1] !== 'library') || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 })
       if (quitting || !backendURL) return new Response(null, { status: 503 })
       const headers = new Headers({ Authorization: `Bearer ${token}` })
       const range = request.headers.get('range')
       if (range) headers.set('Range', range)
-      const { signal } = viewShutdown
       try {
-        const response = await fetch(`${backendURL}/api/${match[1]}/${match[2]}/media/original`, {
+        const response = await fetch(`${backendURL}/api/${match[1]}/${match[2]}/media/${match[3]}${url.search}`, {
           method: request.method, headers, signal: AbortSignal.any([request.signal, mediaShutdown.signal])
         })
         const responseHeaders = new Headers(response.headers)
@@ -698,10 +705,10 @@ if (!app.requestSingleInstanceLock()) {
         return new Response(response.body, { status: response.status, headers: responseHeaders })
       } catch { return new Response(null, { status: 503 }) }
     })
-    handle('shots:lut', async (event, id: unknown) => {
+    handle('preview:lut', async (event, profile: unknown) => {
       requireMainWindow(event)
-      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid shot ID')
-      return viewRequest(`/api/shots/${id}/lut`)
+      if (profile !== 'sony-slog3-cine' && profile !== 'apple-log') throw new Error('Invalid viewing profile')
+      return (await viewRequest<{ lut: ViewingLut | null }>(`/api/preview/lut/${profile}`)).lut
     })
     handle('shots:details', async (event, id: unknown) => {
       requireMainWindow(event)

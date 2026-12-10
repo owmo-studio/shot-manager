@@ -1,6 +1,30 @@
 import type { FileHandle } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { extname } from "node:path";
 import type { FastifyReply, FastifyRequest } from "fastify";
+
+// The MOV is already open and verified. Inherit its seekable descriptor rather
+// than making FFmpeg resolve a Library path a second time.
+export async function sendProxyPreview(request: FastifyRequest, reply: FastifyReply, file: FileHandle, start: number, ffmpeg: string) {
+    try {
+        reply.type('video/mp4').header('Cache-Control', 'no-store').header('Accept-Ranges', 'none');
+        if (request.method === 'HEAD' || reply.raw.destroyed) return reply.send();
+        const child = spawn(ffmpeg, [
+            '-nostdin', '-v', 'error', '-protocol_whitelist', 'fd', '-f', 'mov',
+            '-readrate', '1.5', '-readrate_initial_burst', '2', '-noaccurate_seek', '-ss', String(start), '-fd', '3', '-i', 'fd:',
+            '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-write_tmcd', '0',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p',
+            '-threads', '2', '-fps_mode', 'passthrough', '-c:a', 'aac',
+            '-movflags', '+empty_moov+default_base_moof', '-frag_duration', '250000', '-f', 'mp4', 'pipe:1'
+        ], { stdio: ['ignore', 'pipe', 'ignore', file.fd] });
+        const output = child.stdout!;
+        const stop = () => { child.kill('SIGKILL'); };
+        reply.raw.once('close', stop);
+        child.once('error', error => output.destroy(error));
+        child.once('close', () => reply.raw.off('close', stop));
+        return reply.send(output);
+    } finally { await file.close(); }
+}
 
 export async function sendVideo(request: FastifyRequest, reply: FastifyReply, file: FileHandle, path: string) {
     try {

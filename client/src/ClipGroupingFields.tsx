@@ -15,6 +15,11 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush }
     const values = shots.map(clip => String(clip.organization?.[field] ?? ''));
     const mixed = values.some(value => value !== values[0]);
     const choices = field === 'camera' ? cameraLabels : field === 'rank' ? rankLabels : undefined;
+    function optionLabel(key: string, title: string) {
+        if (!mixed) return title;
+        const count = values.filter(value => value === key).length;
+        return count ? `${title} (${count})` : title;
+    }
     const saved = mixed ? (choices ? 'mixed' : '') : values[0] ?? '';
     const [value, setValue] = useState(saved);
     const input = useRef<HTMLInputElement>(null);
@@ -30,9 +35,9 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush }
     return <div data-attribute-field={field} data-library-diff={changed} className={'min-w-0 text-xs text-zinc-400' + (changed ? ' rounded-md bg-amber-400/5 ring-1 ring-amber-400/50' : '')}>
         <AttributeLabel onClear={() => edit('')}>{label}</AttributeLabel>
         {choices ? <select aria-label={label} value={value} className={inputStyle} onChange={e => edit(e.target.value)}>
-            <option value="">{field === 'rank' ? 'Unranked' : 'Unassigned'}</option>
+            <option value="">{optionLabel('', field === 'rank' ? 'Unranked' : 'Unassigned')}</option>
             {mixed && <option disabled value="mixed">Mixed</option>}
-            {Object.entries(choices).map(([key, title]) => <option key={key} value={key}>{field === 'camera' ? key + ' — ' + title : title}</option>)}
+            {Object.entries(choices).map(([key, title]) => <option key={key} value={key}>{optionLabel(key, field === 'camera' ? key + ' — ' + title : title)}</option>)}
         </select> : <input ref={input} type="text" aria-label={label} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
             className={inputStyle} maxLength={GROUPING_MAX_LENGTH} placeholder={mixed ? 'Mixed' : ''} value={value}
             onChange={e => edit(e.target.value)} onBlur={() => {

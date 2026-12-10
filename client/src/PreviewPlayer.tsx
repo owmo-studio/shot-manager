@@ -1,10 +1,11 @@
 import { useClipView } from "./ClipViewContext";
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import type { VideoShot } from '../../shared/shots'
 import { viewingProfile } from '../../shared/viewing'
 import type { ViewingLut } from '../../shared/viewing'
 import { cardDuration } from './mediaInfo'
+import { usePreviewMedia } from './usePreviewMedia'
 import { ViewingRenderer } from './viewingRenderer'
 
 export interface PreviewHandle { captureThumbnail: () => string }
@@ -14,20 +15,11 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
 }) {
   const { api, mediaURL } = useClipView();
   const video = useRef<HTMLVideoElement>(null)
-  const source = mediaURL(shot.id)
-  useLayoutEffect(() => {
-    const player = video.current!
-    player.src = source
-    return () => {
-      // Removing a video from the DOM alone can leave its SMB range request open.
-      player.removeAttribute('src')
-      player.load()
-    }
-  }, [source])
+  const media = usePreviewMedia(video, shot, mediaURL(shot.id), api)
   const canvas = useRef<HTMLCanvasElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const renderer = useRef<ViewingRenderer | null>(null)
-  const [lutEnabled, setLutEnabled] = useState(true)
+  const [lutEnabled, setLutEnabled] = useState(() => sessionStorage.getItem('preview:lut') !== 'off')
   const enabled = useRef(lutEnabled)
   enabled.current = lutEnabled
   const readyCallback = useRef(onReady)
@@ -35,7 +27,12 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   const scrubbing = useRef(false)
   const scrubbingCallback = useRef(onScrubbing)
   scrubbingCallback.current = onScrubbing
+  const scrubTarget = useRef<number | null>(null)
+  const latestSeek = useRef(media.seek)
+  latestSeek.current = media.seek
   function finishScrubbing() {
+    if (scrubTarget.current !== null) latestSeek.current(scrubTarget.current)
+    scrubTarget.current = null
     scrubbing.current = false
     scrubbingCallback.current(false)
   }
@@ -53,28 +50,24 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   }, [])
   const [lut, setLut] = useState<ViewingLut | null | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
-  const [lutError, setLutError] = useState<string | null>(null)
   const [gpuError, setGpuError] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [muted, setMuted] = useState(false)
-  const [position, setPosition] = useState(0)
-  const [duration, setDuration] = useState(0)
+  const { position, duration } = media
   const profile = viewingProfile(shot.metadata)
 
   useEffect(() => {
     let disposed = false
     setLut(undefined)
-    setLutError(null)
     if (!profile) { setLut(null); return }
-    api.getShotLut(shot.id).then((table) => {
+    api.getViewingLut(profile).then((table) => {
       if (disposed) return
-      if (table && table.profile !== profile) throw new Error('Missing LUT')
       setLut(table)
     }).catch(() => {
-      if (!disposed) { setLut(null); setLutError('Viewing LUT is unavailable. Showing the original video.') }
+      if (!disposed) setLut(null)
     })
     return () => { disposed = true }
-  }, [shot.id, profile])
+  }, [api, profile])
 
   useEffect(() => {
     const player = video.current, output = canvas.current
@@ -96,7 +89,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
       readyCallback.current(false)
       setGpuError(true)
     }
-    const refresh = () => { draw(); setPosition(player.currentTime) }
+    const refresh = draw
     player.addEventListener('loadeddata', refresh)
     player.addEventListener('seeked', refresh)
     player.addEventListener('seeking', loading)
@@ -137,29 +130,32 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
     } finally { gpu.draw(player, enabled.current) }
   } }), [gpuError, lut, profile])
 
-  const previewWarning = error ?? (gpuError && lut ? 'Viewing LUT unavailable. Showing original video.' : lutError)
   return <div ref={container} className="preview-player bg-black">
     <div className="preview-image relative aspect-video overflow-hidden">
-      {lut && !gpuError && <button type="button" aria-label="Toggle viewing LUT" aria-pressed={lutEnabled}
-        title={lutEnabled ? "LUT on — view in Rec.709" : "LUT off — view original"}
-        onClick={() => setLutEnabled((enabled) => !enabled)}
-        className={"absolute left-2 top-2 z-20 flex h-7 items-center gap-1.5 rounded-md border px-2 text-[10px] font-medium transition duration-75 focus-visible:outline-2 focus-visible:outline-blue-400 " + (lutEnabled ? "border-white/15 bg-black/70 text-zinc-200 hover:border-white/25 hover:bg-white/15 hover:text-white" : "border-white/10 bg-black/70 text-zinc-500 hover:bg-white/8")}>
-        <span aria-hidden="true" className={"size-1.5 rounded-full " + (lutEnabled ? "bg-green-400" : "bg-zinc-600")} />LUT
-      </button>}
+      {lut && !gpuError && <PreviewToggle name="LUT" active={lutEnabled} onClick={() => {
+        sessionStorage.setItem('preview:lut', lutEnabled ? 'off' : 'on')
+        setLutEnabled(!lutEnabled)
+      }} />}
+      {media.available && <PreviewToggle name="Proxy" active={media.proxy} onClick={media.toggle} />}
       <video ref={video} crossOrigin="anonymous"
         className={'absolute inset-0 size-full object-contain ' + (gpuError ? '' : 'opacity-0')}
-        controls={gpuError} controlsList="nodownload noplaybackrate noremoteplayback"
+        controls={gpuError && !media.proxy} controlsList="nodownload noplaybackrate noremoteplayback"
         disablePictureInPicture disableRemotePlayback playsInline preload="auto" aria-label={'Preview ' + shot.filename}
-        onLoadStart={() => { readyCallback.current(false); setError(null); setPosition(0); setDuration(0); setPlaying(false) }}
-        onLoadedMetadata={() => setDuration(Number.isFinite(video.current?.duration) ? video.current!.duration : 0)}
-        onTimeUpdate={() => setPosition(video.current?.currentTime ?? 0)}
+        onLoadStart={() => { readyCallback.current(false); setError(null); setPlaying(false) }}
+        onLoadedMetadata={media.loaded} onDurationChange={media.updateDuration}
+        onTimeUpdate={() => { if (scrubTarget.current === null) media.updateTime() }}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
-        onError={() => { readyCallback.current(false); setError('Preview unavailable. Check the file or codec.') }} />
+        onError={() => { readyCallback.current(false); if (!media.proxyFailed()) setError('Preview unavailable. Check the file or codec.') }} />
       {!gpuError && <canvas ref={canvas} className="absolute inset-0 size-full object-contain" aria-label="Video viewing image" />}
     </div>
-    {!gpuError && <div className="flex items-center gap-3 px-3 py-2 text-xs text-zinc-400">
+    {(!gpuError || media.proxy) && <div className="flex items-center gap-3 px-3 py-2 text-xs text-zinc-400">
       <button type="button" aria-label={playing ? 'Pause preview' : 'Play preview'} className="size-6 hover:text-white"
-        onClick={() => { const p = video.current; if (p) { if (p.paused) void p.play().catch(() => setError('Playback could not start.')); else p.pause() } }}>{playing ? 'Ⅱ' : '▶'}</button>
+        onClick={() => {
+          const player = video.current!
+          if (media.proxy && player.ended) media.seek(0, true)
+          else if (player.paused) void player.play().catch(() => setError('Playback could not start.'))
+          else player.pause()
+        }}>{playing ? 'Ⅱ' : '▶'}</button>
       <span className="whitespace-nowrap text-[11px] tabular-nums">{cardDuration(position)} / {cardDuration(duration)}</span>
       <input type="range" aria-label="Seek preview" min={0} max={duration || 1} step={.01} value={Math.min(position, duration || 1)}
         onPointerDown={(event) => {
@@ -169,7 +165,9 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
           scrubbingCallback.current(true)
         }}
         onPointerUp={finishScrubbing} onPointerCancel={finishScrubbing} onLostPointerCapture={finishScrubbing}
-        disabled={!duration} onChange={(event) => { if (video.current) video.current.currentTime = Number(event.target.value) }} className="min-w-0 flex-1 accent-zinc-400" />
+        disabled={!duration} onChange={(event) => { const time = Number(event.target.value)
+          if (media.proxy && scrubbing.current) { scrubTarget.current = time; media.setPosition(time) }
+          else media.seek(time) }} className="min-w-0 flex-1 accent-zinc-400" />
       <button type="button" aria-label={muted ? 'Unmute preview' : 'Mute preview'} className="size-6 hover:text-white"
         onClick={() => { if (video.current) { video.current.muted = !muted; setMuted(!muted) } }}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5z" />{muted ? <path d="m16 9 6 6m0-6-6 6"/> : <path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>}</svg>
@@ -178,8 +176,18 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>
       </button>
     </div>}
-    {previewWarning && <p role="status" className="px-3 pb-3 text-xs leading-5 text-amber-300">
-      {previewWarning}
+    {error && <p role="status" className="px-3 pb-3 text-xs leading-5 text-amber-300">
+      {error}
     </p>}
   </div>
+}
+
+function PreviewToggle({ name, active, onClick }: {
+  name: 'LUT' | 'Proxy'; active: boolean; onClick: () => void
+}) {
+  return <button type="button" aria-label={name === 'LUT' ? 'Toggle viewing LUT' : 'Toggle proxy playback'}
+    aria-pressed={active} onClick={onClick} title={name + (active ? ' on' : ' off')}
+    className={`absolute top-2 ${name === 'LUT' ? 'left-2' : 'right-2'} z-20 flex h-7 items-center gap-1.5 rounded-md border px-2 text-[10px] font-medium transition duration-75 focus-visible:outline-2 focus-visible:outline-blue-400 ${active ? 'border-white/15 bg-black/70 text-zinc-200 hover:border-white/25 hover:bg-white/15 hover:text-white' : 'border-white/10 bg-black/70 text-zinc-500 hover:bg-white/8'}`}>
+    <span aria-hidden="true" className={'size-1.5 rounded-full ' + (active ? 'bg-green-400' : 'bg-zinc-600')} />{name}
+  </button>
 }

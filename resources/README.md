@@ -30,4 +30,4 @@ After the full `worker` install verifies every required model, it removes obsole
 
 Google publishes YAMNet under Apache 2.0. Its class names come from Google’s AudioSet ontology, available under CC BY-SA 4.0. [YAMNet model](https://www.kaggle.com/models/google/yamnet) · [AudioSet attribution and license](https://research.google.com/audioset/download.html)
 
-For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Reselect the shot after installing the file.
+For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Restart Shot Manager after installing the file. Development builds also look in the active profile’s installed `Resources/LUT/` folder if the checkout has no usable LUT for that profile.

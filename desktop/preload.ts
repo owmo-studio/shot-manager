@@ -21,7 +21,7 @@ const desktop: DesktopBridge = {
   reviewLibrarySync: (ids, destinationToken) => invoke('sync:review', ids, destinationToken),
   startLibrarySync: (token, ids) => invoke('sync:start', token, ids),
   resumeLibraryPolling: () => invoke('configuration:resume-library'),
-  retryProcessing: id => invoke('library:retry-processing', id),
+  retryProcessing: ids => invoke('library:retry-processing', ids),
   refreshCatalogue: () => invoke('library:refresh'),
   onLibraryChanged: listener => {
     const handler = (_event: Electron.IpcRendererEvent, change: Parameters<typeof listener>[0]) => listener(change)
@@ -58,7 +58,6 @@ const desktop: DesktopBridge = {
   getLibraryThumbnail: id => invoke('library:thumbnail', id),
   setLibraryThumbnail: (id, dataUrl) => invoke('library:set-thumbnail', id, dataUrl),
   getLibraryDetails: id => invoke('library:details', id),
-  getLibraryLut: id => invoke('library:lut', id),
   getIngestStatus: () => invoke('ingestion:status'),
   refreshLibrary: () => invoke('ingestion:refresh-library'),
   controlQueue: (queue, pause) => invoke('work:control-queue', queue, pause),
@@ -107,8 +106,9 @@ const desktop: DesktopBridge = {
   },
   getShotThumbnail: (id) => invoke('shots:thumbnail', id),
   setShotThumbnail: (id, dataUrl) => invoke('shots:set-thumbnail', id, dataUrl),
+  hasPreviewProxy: id => invoke('preview:proxy', id),
   getShotDetails: (id) => invoke('shots:details', id),
-  getShotLut: (id) => invoke('shots:lut', id)
+  getViewingLut: profile => invoke('preview:lut', profile)
 }
 
 contextBridge.exposeInMainWorld('desktopBridge', desktop)

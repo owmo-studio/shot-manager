@@ -1,3 +1,4 @@
+import { RetryProcessingButton } from './RetryProcessingButton';
 import { useClipView } from "./ClipViewContext";
 import { canStopClip, hasPendingCommit } from "./clipState";
 import { errorMessage } from '../../shared/errors';
@@ -146,6 +147,7 @@ export function ClipInspector({
                         </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
+                        {mode === 'library' && <RetryProcessingButton shots={selectedShot ? [selectedShot] : []} onUpdated={onOrganizationUpdated} />}
                         <StopClipButton count={canStopClip(shot, stopKind) ? 1 : 0} busy={clipActionBusy} kind={stopKind} onClick={onStop} />
                         <button
                             type="button"

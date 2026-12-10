@@ -2,6 +2,13 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.8.0 - 2026-12-10
+
+- The multi-shot inspector keeps the selected filenames in a scrollable list. Editable drop-downs show **Mixed** when values differ; expand one to see how many selected shots use each option.
+- The preview player can switch between the original and a proxy without changing controls or the viewing LUT. **Proxy** is off by default. Shot Manager checks for FFmpeg and optional viewing LUTs at startup and hides controls that aren’t available.
+- Library cards now dim when shots aren’t ready to export, instead of showing a separate readiness dot. Proxy and Analysis still show progress. Locked shots are grayscale with a centered lock so you can distinguish them from shots that are still editable.
+- If Proxy or Analysis fails, select the affected shots and use **Retry failed processing** beside **Stop** in the inspector. It retries only failed work and disappears once the jobs are requeued.
+
 ## 0.7.0 - 2026-12-09
 
 - Workers analyze each shot’s proxy for dialogue, sounds and visual details. Exports include timestamped Insights with framing and angle, subtitles for spoken dialogue, and metadata for editing. Analysis adds search tags without replacing your own.

@@ -6,7 +6,7 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 
 ## Requirements
 
-- To run Shot Manager: macOS, FFmpeg, and FFprobe. Proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
+- Shot Manager runs on macOS. Media inspection uses FFprobe; thumbnail generation and optional proxy playback use FFmpeg. Worker proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
 For a Worker, install the command-line dependencies in one Homebrew command. Worker setup uses the Python 3.9+ selected by your Terminal, including pyenv and virtual environments.
@@ -107,7 +107,7 @@ Enable **Worker Mode** beside Processing on each Mac that should pick up Library
 
 ### Shot Analysis and Media Readiness
 
-Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. If Proxy or Insights fails, its icon returns to not ready. Click the red **!** on Media Readiness to requeue that shot, or use **Refresh Library** or **Refresh Processing** to retry failed shots across the Library. Worker Mode can stay off on the Mac requesting the retry. Diagnostics contains the error details. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
+Commit queues the proxy. Once it is published, one Worker claims the shot for Analysis. The filmstrip on the thumbnail shows Proxy status. The star shows Analysis waiting, running, or complete. If Proxy or Insights fails, its icon returns to not ready. Select the affected shots and click **Retry failed processing** in the inspector to requeue just their failed work, or use **Refresh Library** or **Refresh Processing** to retry failed shots across the Library. Worker Mode can stay off on the Mac requesting the retry. Diagnostics contains the error details. Closing the main window leaves the Worker running. Turning Worker Mode off releases the claim. If a Worker disappears, another can take over after the 90-second lease expires.
 
 The shot inspector keeps ten optional fields: Identity, Project, Sequence, Shot, Take, Camera, Rank, Scene, Notes, and Tags. Sequence groups related footage; Shot identifies an intended shot within the project/sequence; Take is a positive integer. Camera is an editorial role (A, B, C, or S) and Rank applies only to the selected clip. Notes are editor direction: they export but do not match shot search. Exported Insights contain all ten fields under `attributes`; Resolve CSV keeps the description in Description, the shot code in Scene, the numerical attempt in Take, and editor direction in Comments.
 
@@ -133,7 +133,12 @@ Shot Manager reads device information embedded in each original. Import scans MP
 - Sony ZV-E10 II
 - Apple iPhone
 
-Optional Sony S-Log3 and Apple Log viewing LUTs apply to previews and thumbnails. After installing a LUT, reselect the shot to use it. [Supported LUTs and required filenames](resources/README.md)
+The preview has two optional controls:
+
+- **Proxy** (top right, off by default) requires FFmpeg and a proxy for the selected shot. It streams the proxy without creating another file. If either is missing, the button stays hidden and the player uses the original.
+- **LUT** (top left, on by default) appears for matching Sony S-Log3 or Apple Log footage when its [viewing LUT](resources/README.md) is installed. The LUT works with original and proxy playback and is also used for thumbnails.
+
+Both toggles remember your choice for the session. Restart Shot Manager after installing FFmpeg or a LUT. The shot’s proxy is checked when you select it, not during playback.
 
 ### Export
 

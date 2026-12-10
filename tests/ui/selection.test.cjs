@@ -279,7 +279,7 @@ if (!process.versions.electron) {
                 getConfiguration:()=>ipcRenderer.invoke('fixture:configuration'),chooseLibrary:()=>ipcRenderer.invoke('fixture:choose-library'),saveConfigurationLocations:changes=>ipcRenderer.invoke('fixture:save-locations',changes),
                 getCacheSummary:()=>ipcRenderer.invoke('fixture:cache'),clearCache:()=>ipcRenderer.invoke('fixture:clear-cache'),
                 getLocalDataSummary:()=>ipcRenderer.invoke('fixture:local-summary'),clearLocalData:selection=>ipcRenderer.invoke('fixture:local-clear',selection),browseCache:async()=>{},getCacheInventory:async()=>({metadata:{files:1,bytes:200},thumbnails:{files:2,bytes:2048},fingerprints:{files:6,bytes:600},proxies:{files:1,bytes:4096},total:{files:10,bytes:6944}}),
-                previewConfigurationOptions:removals=>ipcRenderer.invoke('fixture:preview-options',removals),saveConfigurationOptions:(removals,reviewToken)=>ipcRenderer.invoke('fixture:save-options',removals,reviewToken),getTagVocabulary:()=>ipcRenderer.invoke('fixture:vocabulary'),updateOrganization:(ids,action)=>ipcRenderer.invoke('fixture:organization',ids,action),
+                hasPreviewProxy:async()=>false,previewConfigurationOptions:removals=>ipcRenderer.invoke('fixture:preview-options',removals),saveConfigurationOptions:(removals,reviewToken)=>ipcRenderer.invoke('fixture:save-options',removals,reviewToken),getTagVocabulary:()=>ipcRenderer.invoke('fixture:vocabulary'),updateOrganization:(ids,action)=>ipcRenderer.invoke('fixture:organization',ids,action),
                 getBackendStatus:async()=>({state:'connected',health:{status:'ok'}}),getShots:()=>ipcRenderer.invoke('fixture:shots'),
                 onShotsChanged:listener=>{const fn=(_,value)=>listener(value);ipcRenderer.on('shots:changed',fn);return()=>ipcRenderer.removeListener('shots:changed',fn)},
                 onOrphanCleanupRequested:()=>()=>{}, setReprocessEnabled:async()=>{}, onReprocessRequested:()=>()=>{},
@@ -745,8 +745,13 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.activeElement?.getAttribute('aria-label')==='Inspect Clip 1.mp4'`), false);
             await inspect(1);
             assert.equal(await js(`!!document.querySelector('#clip-inspector [aria-label="Skip selected shots"]')`), false);
+            const inspectorLayout = () => js(`Array.from(document.querySelectorAll(
+                '#clip-inspector [data-inspector-preview], #clip-inspector [role="tablist"], #clip-inspector [data-attribute-field]'
+            ), element => element.getBoundingClientRect().top)`);
+            const singleLayout = await inspectorLayout();
             await inspect(2, { metaKey: true });
             assert.deepEqual(await selected(), [1, 2]);
+            assert.deepEqual(await inspectorLayout(), singleLayout, "Selecting multiple shots keeps the preview, tabs and fields aligned");
             assert.equal(await js(`document.querySelector('#clip-inspector h2').textContent`), "2 Selected Shots");
             assert.equal(await js(`document.querySelector('#clip-inspector video')`), null);
             assert.deepEqual(
@@ -1150,9 +1155,16 @@ if (!process.versions.electron) {
             await inspect(5);
             await tag("Project", "beta");
             await inspect(4, { metaKey: true });
-            await wait(`document.querySelectorAll('[data-field="project"][data-shared="false"]').length===2`);
-
-            assert.ok(await js(`document.querySelector('[data-tag="Alpha Project"]').textContent.includes('1/2')`));
+            for (const label of ['Project', 'Identity']) {
+                assert.equal(await js(`document.querySelector('[aria-label="${label} selection"]').textContent`), 'Mixed');
+            }
+            await click('Project selection');
+            await wait(`Array.from(document.querySelectorAll('[aria-label="Project suggestions"] [role="option"]'), el => el.textContent).includes('Alpha Project1')`);
+            assert.ok(await js(`Array.from(document.querySelectorAll('[aria-label="Project suggestions"] [role="option"]'), el => el.textContent).includes('beta1')`));
+            await wait(`document.querySelector('[aria-label="Tags"]').placeholder==='Mixed'`);
+            assert.equal(await js(`!!document.querySelector('[data-field="tags"][data-tag]')`), false);
+            await js(`document.querySelector('[aria-label="Tags"]').focus()`);
+            assert.equal(await js(`document.querySelector('[data-tag="music/rock"] > span:nth-child(2)').textContent`), '1');
             await tag("Project", "shared");
             await wait(`!!document.querySelector('[data-tag="shared"][data-shared="true"]')`);
             assert.deepEqual(
@@ -1224,6 +1236,10 @@ if (!process.versions.electron) {
             await js(`document.activeElement?.blur()`);
             await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,sequence: '', take: null, shot:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rank:shot.filename==='Clip 4.mp4'?'preferred':'approved'}}:shot));
             await wait(`document.querySelector('[aria-label="Shot"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]').value==='mixed'&&document.querySelector('[aria-label="Rank"]').value==='mixed'`);
+            for (const label of ['Camera', 'Rank']) {
+                assert.equal(await js(`document.querySelector('[aria-label="${label}"] option:checked').textContent`), 'Mixed');
+                assert.equal(await js(`Array.from(document.querySelectorAll('[aria-label="${label}"] option')).filter(option => option.textContent.endsWith('(1)')).length`), 2);
+            }
             await fill('Shot','TH01-T02');await fill('Camera','B');
             await js(`(()=>{const el=document.querySelector('[aria-label="Rank"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,'approved');el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
             await fill("Notes", "Shared notes");

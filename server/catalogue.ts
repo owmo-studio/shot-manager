@@ -334,7 +334,7 @@ export class LibraryCatalogue {
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
             refreshedAt: this.state.path === path ? this.state.refreshedAt : undefined, error: this.error, warnings: [...this.warnings] };
     }
-    refresh(background = false, retry?: string): Promise<LibraryCollection> {
+    refresh(background = false, retry?: string | Set<string>): Promise<LibraryCollection> {
         // An explicit retry must run even if a read-only poll is already in flight.
         if (this.refreshRun && !retry) return this.refreshRun;
         const { signal } = this.scanShutdown;
@@ -363,7 +363,7 @@ export class LibraryCatalogue {
                 await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
                     while (!signal.aborted && next < ids.length) {
                         const id = ids[next++];
-                        const retryFailed = retry === id || retry === 'all';
+                        const retryFailed = retry instanceof Set ? retry.has(id) : retry === id || retry === 'all';
                         try {
                             const previous = old.get(id);
                             const identity = await libraryFileIdentity(join(location.path, libraryAssetName(id, 'metadata', 'json')));
@@ -1083,6 +1083,24 @@ export class LibraryCatalogue {
             }
             throw error;
         }
+    }
+    async openPreviewProxy(id: string) {
+        const { entry, location } = await this.entry(id);
+        if (!entry.source) throw new Error('Library source is missing.');
+        let path = join(location.path, libraryAssetName(id, 'proxy', 'mov'));
+        const staged = this.staged.get(id);
+        if (staged && this.proxies) {
+            const scratch = await this.proxies.replacementScratch(false);
+            const sourceIdentity = await regularIdentity(join(location.path, entry.source));
+            if (!sourceIdentity) throw new Error('Library source is unavailable.');
+            path = (await checkReplacement(scratch.directory, staged, id, location, entry.source, sourceIdentity)).path;
+        }
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            const info = await file.stat();
+            if (!info.isFile() || !info.size) throw new Error('Preview proxy is not a nonempty regular file.');
+            return file;
+        } catch (error) { await file.close(); throw error; }
     }
     async openVideo(id: string) {
         const { entry, location } = await this.entry(id);

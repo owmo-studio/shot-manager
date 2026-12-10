@@ -16,9 +16,9 @@ import type { IngestStatus, WorkQueue, StopScope } from '../shared/ingestion';
 import type { ShotChange, WorkspaceRestore } from '../shared/shots'
 import { WorkspaceManager } from './workspace'
 import { pruneThumbnailCache } from './thumbnails'
-import { sendVideo } from './media'
-import { viewingProfile } from '../shared/viewing'
-import { loadViewingLut } from './viewing'
+import { sendProxyPreview, sendVideo } from './media'
+import { findWorkerTool } from './transcript'
+import type { ViewingProfile } from '../shared/viewing'
 import { validateOptionRemovals, validateOrganizationAction } from '../shared/organization'
 import type { OrganizationAction, TagVocabulary } from '../shared/organization'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
@@ -105,13 +105,18 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
   server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())
+  server.post<{ Body: { shotIds: string[] } }>('/api/library/processing/retry-selected', { schema: clipIdsBody },
+    request => catalogue.refresh(false, new Set(request.body.shotIds)))
   server.post('/api/library/processing/retry', () => catalogue.refresh(false, 'all'))
   server.post<{ Params: { id: string } }>('/api/library/:id/processing/retry', { schema: assetParams },
     request => catalogue.refresh(false, request.params.id))
   server.post('/api/library/refresh', () => catalogue.refresh())
+  let previewFFmpeg: string | undefined
   let poll: ReturnType<typeof setInterval> | undefined
   const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
   server.addHook('onReady', async () => {
+    previewFFmpeg = await findWorkerTool('ffmpeg')
+    await workspace.scanner.viewingLuts
     await reclaimAnalysisScratch().catch(error => onDiagnostic?.('Analysis cleanup', String(error)))
     const enabled = !!(await configuration().catch(() => null))?.workerMode
     const scan = () => void refresh().catch(error => server.log.warn(error))
@@ -163,13 +168,25 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     return reply.code(204).send()
   })
   server.get<{ Params: { id: string } }>('/api/library/:id/details', { schema: assetParams }, request => catalogue.details(request.params.id))
-  server.get<{ Params: { id: string } }>('/api/library/:id/lut', { schema: assetParams }, async request => {
-    const profile = viewingProfile((await catalogue.details(request.params.id)).metadata)
-    return profile ? loadViewingLut(profile) : null
-  })
+  server.get<{ Params: { profile: ViewingProfile } }>('/api/preview/lut/:profile', {
+    schema: { params: { type: 'object', properties: { profile: { enum: ['sony-slog3-cine', 'apple-log'] } } } }
+  }, async request => ({ lut: (await workspace.scanner.viewingLuts).get(request.params.profile)?.table ?? null }))
   server.get<{ Params: { id: string } }>('/api/library/:id/media/original', { schema: assetParams }, async (request, reply) => {
     const asset = await catalogue.openVideo(request.params.id)
     return sendVideo(request, reply, asset.file, asset.path)
+  })
+  server.get<{ Params: { id: string } }>('/api/library/:id/preview-proxy', { schema: assetParams }, async request => {
+    if (!previewFFmpeg) return false
+    try { const file = await catalogue.openPreviewProxy(request.params.id); await file.close(); return true }
+    catch { return false }
+  })
+  server.get<{ Params: { id: string }; Querystring: { start?: number } }>('/api/library/:id/media/proxy', {
+    schema: { ...assetParams, querystring: { type: 'object', additionalProperties: false,
+      properties: { start: { type: 'number', minimum: 0, maximum: 1e9 } } } }
+  }, async (request, reply) => {
+    if (!previewFFmpeg) return reply.code(404).send()
+    const file = await catalogue.openPreviewProxy(request.params.id)
+    return sendProxyPreview(request, reply, file, request.query.start ?? 0, previewFFmpeg)
   })
   server.post<{ Body: { shotIds: string[] } }>('/api/workspace/eject', {
     schema: { body: { type: 'object', required: ['shotIds'], additionalProperties: false,
@@ -318,11 +335,6 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     finally { if (!paused) proxies.resume() }
   })
   server.get('/api/shots', () => workspace.scanner.snapshot())
-  server.get<{ Params: { id: string } }>('/api/shots/:id/lut', async (request) => {
-    const details = await workspace.scanner.details(request.params.id)
-    const profile = viewingProfile(details.metadata)
-    return profile ? loadViewingLut(profile) : null
-  })
   server.get<{ Params: { id: string } }>('/api/shots/:id/details', (request) => workspace.scanner.details(request.params.id))
   server.get<{ Params: { id: string } }>('/api/shots/:id/media/original', {
     schema: { params: { type: 'object', required: ['id'], properties: {

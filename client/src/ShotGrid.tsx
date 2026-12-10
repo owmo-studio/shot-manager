@@ -10,10 +10,6 @@ import { orderedShots } from "./shotSelection";
 const readinessLabels = {
     none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
 };
-const readinessColors = {
-    none: '', empty: 'border border-white/65', claimed: 'bg-orange-400', filled: 'bg-blue-500',
-    exporting: 'bg-emerald-400', unavailable: 'bg-red-500 text-center text-[10px] leading-3 font-bold text-white',
-};
 const qualityIndicators = {
     preferred: { symbol: '★', label: 'Preferred', color: 'text-yellow-300' },
     approved: { symbol: '✓', label: 'Approved', color: 'text-blue-300' },
@@ -72,7 +68,6 @@ function ShotCard({
     const { api, mode } = useClipView();
     const [thumbnail, setThumbnail] = useState<{ url: string; revision?: number } | null>(null);
     const [failedImage, setFailedImage] = useState(false);
-    const [retrying, setRetrying] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
     const quality = shot.organization?.rank ? qualityIndicators[shot.organization.rank] : null;
     const unavailable = !shot.available;
@@ -106,15 +101,16 @@ function ShotCard({
     const processing = proxyEncoding || analysisRunning;
     const readiness = shot.mediaReadiness ?? { state: 'none' as const };
     const exporting = shot.workKind === 'sync' && shot.ingestState === 'processing';
-    const indicatorState = readiness.state === 'unavailable' ? 'unavailable'
+    const readinessState = readiness.state === 'unavailable' ? 'unavailable'
         : exporting ? 'exporting' : readiness.state;
     const retryTask = readiness.retryTask;
-    const retryLabel = retryTask === 'proxy' ? 'Proxy Encoding Failed - Click to Try Again' : 'Insights Failed - Click to Try Again';
     const analysisState = analysisReadiness(shot.analysisTasks ?? { shot: 'pending' });
-    const readinessLabel = retryTask ? retryLabel : `Media readiness: ${readinessLabels[indicatorState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
+    const readinessLabel = retryTask ? `${retryTask === 'proxy' ? 'Proxy encoding' : 'Analysis'} failed. Retry in the inspector.` : `Media readiness: ${readinessLabels[readinessState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
     const transferring = shot.ingestState === "processing" && !metadataSaving;
     const working = transferring || metadataSaving;
+    const thumbnailState = processing ? 'processing' : !shot.editable ? 'locked'
+        : mode === 'library' && readiness.state !== 'filled' ? 'not-ready' : 'ready';
     const transfer: ShotProgress | undefined = transferring
         ? {kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0} : undefined;
     const progress: ShotProgress | undefined = proxyEncoding
@@ -192,11 +188,11 @@ function ShotCard({
                 aria-controls="clip-inspector"
                 data-editable={shot.editable}
                 data-shot-status={shot.ingestState ?? (discovering ? "discover" : "editable")}
-                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${discovering ? "opacity-50" : ""}`}
+                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${thumbnailState !== 'ready' ? 'shot-card-dimmed' : ''}`}
                 title={[
                     shot.filePath ?? shot.relativePath,
                     activity,
-                    ...(needsAttention ? [readinessLabel] : []),
+                    ...(mode === 'library' ? [readinessLabel] : []),
                     ...(unavailable
                         ? ["Source unavailable. Attributes and cached file information remain accessible."]
                         : inactive
@@ -207,18 +203,15 @@ function ShotCard({
             >
                 <span
                     data-shot-thumbnail
+                    data-media-readiness={mode === 'library' ? readinessState : undefined}
+                    data-proxy-location={shot.proxyLocation}
                     className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
                 >
-                    {mode === "library" && indicatorState !== "none" && !retryTask && <span
-                        data-media-readiness={indicatorState}
-                        data-proxy-state={shot.proxyState}
-                        data-proxy-location={shot.proxyLocation}
-                        data-readiness-working={indicatorState === 'claimed' ? 'true' : undefined}
-                        role="img"
-                        aria-label={readinessLabel}
-                        title={readinessLabel}
-                        className={`absolute left-1.5 top-1.5 z-10 size-3 rounded-full ${readinessColors[indicatorState]}`}
-                    >{indicatorState === 'unavailable' ? '!' : null}</span>}
+                    {!shot.editable && <svg role="img" aria-label="Editing locked" viewBox="0 0 24 24"
+                        className="pointer-events-none absolute inset-0 z-10 m-auto size-12 text-black opacity-60 drop-shadow-[0_0_1px_rgb(255_255_255/65%)]">
+                        <path d="M6.5 10V7a5.5 5.5 0 0 1 11 0v3" fill="none" stroke="currentColor" strokeWidth="2.5" />
+                        <rect x="3" y="9" width="18" height="14" rx="2.5" fill="currentColor" />
+                    </svg>}
                     {(working || progress) && (
                         <span data-shot-activity={working ? 'transfer' : progress?.kind} role="status" className="sr-only">
                             {working ? activity : progress && `${progressLabels[progress.kind]}${progress.percent === undefined ? '' : `: ${progress.percent}%`}`}
@@ -226,7 +219,7 @@ function ShotCard({
                     )}
                     <span
                         data-shot-preview
-                        data-shot-working={(working || processing) ? "true" : undefined}
+                        data-thumbnail-state={thumbnailState}
                         aria-hidden="true"
                         className="absolute inset-0"
                     >
@@ -286,15 +279,6 @@ function ShotCard({
                     <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
                 )}
             </button>
-            {mode === 'library' && retryTask && <button type="button" data-media-readiness="unavailable"
-                title={retryLabel} aria-label={retryLabel} disabled={retrying}
-                className={`absolute left-1.5 top-1.5 z-20 size-3 rounded-full after:absolute after:-inset-1.5 ${readinessColors.unavailable}`}
-                onClick={async () => {
-                    setRetrying(true);
-                    try { await window.desktop.retryProcessing(shot.id); }
-                    catch (cause) { console.error('Could not retry processing:', cause); }
-                    finally { setRetrying(false); }
-                }}>!</button>}
             {(mode === 'library' || failure) && <div className="shot-task-icons pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
                 {failure && <span role="img" aria-label={failure} title={failure}
                     className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}

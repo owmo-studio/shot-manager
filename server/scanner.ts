@@ -15,6 +15,7 @@ import { discoverShots } from "./discovery";
 import { VideoFingerprintStore, mediaFileIdentity, videoFileVersion } from "./fingerprints";
 import type { LibraryPresence } from "./library";
 import { OrganizationStore } from "./organization";
+import { loadViewingLuts } from "./viewing";
 import { ThumbnailQueue } from "./thumbnails";
 import { publishedClipState, receiptMatchesLibrary } from '../shared/clipState';
 
@@ -49,6 +50,7 @@ export class ShotScanner {
     onChange?: (change: ShotChange) => void;
     private vocabularyRevision = 0;
     private vocabularyKey = "";
+    readonly viewingLuts = loadViewingLuts();
     private thumbnailQueue?: ThumbnailQueue;
     private fingerprints: VideoFingerprintStore;
     readonly organization: OrganizationStore;
@@ -389,7 +391,7 @@ export class ShotScanner {
         this.organization = new OrganizationStore(organizationFile, undefined, assertWritable);
         this.fingerprints = new VideoFingerprintStore(fingerprintDirectory, assertWritable);
         if (thumbnailCacheDirectory)
-            this.thumbnailQueue = new ThumbnailQueue(thumbnailCacheDirectory, this.fingerprints, assertWritable);
+            this.thumbnailQueue = new ThumbnailQueue(thumbnailCacheDirectory, this.fingerprints, assertWritable, this.viewingLuts);
     }
 
     private publish() {

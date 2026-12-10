@@ -18,6 +18,9 @@ if (!process.versions.electron) {
             join(root, "profile", "configuration.json"),
             JSON.stringify({ version: 1, libraryPath: null }),
         );
+        const lutFolder = join(root, 'profile', 'Resources', 'LUT');
+        fs.mkdirSync(lutFolder, { recursive: true });
+        fs.writeFileSync(join(lutFolder, 'apple-log-rec709.cube'), 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n');
         for (const color of ["blue", "red"]) {
             const video = spawnSync("ffmpeg", [
                 "-v",
@@ -32,6 +35,8 @@ if (!process.versions.electron) {
                 "libx264",
                 "-pix_fmt",
                 "yuv420p",
+                '-bsf:v', 'h264_metadata=colour_primaries=9:transfer_characteristics=2:matrix_coefficients=9',
+                '-metadata', 'com.apple.quicktime.colorSpace=apple_log', '-movflags', '+use_metadata_tags',
                 join(root, "source", `${color}.mp4`),
             ]);
             if (video.status !== 0) throw new Error("Could not generate synthetic video");
@@ -61,10 +66,12 @@ if (!process.versions.electron) {
         catalogueRefreshes = 0,
         rendererLoads = 0,
         browsedPath;
+    let hidePreviewProxy = false;
     const originalFetch = global.fetch;
     let holdLibraryThumbnail = false, libraryThumbnailHeld = false, releaseLibraryThumbnail;
     let holdCatalogueRefresh = false, releaseCatalogueRefresh;
     global.fetch = async (url, options) => {
+        if (hidePreviewProxy && String(url).endsWith("/preview-proxy")) return Response.json(false);
         if (String(url).endsWith("/api/ingestion") && (!options?.method || options.method === "GET")) ingestReads++;
         if (statusOverride && String(url).endsWith('/api/work/queue')) {
             const { queue, pause } = JSON.parse(options.body);
@@ -345,7 +352,7 @@ if (!process.versions.electron) {
                 await js(`window.desktop.updateOrganization(['${id}'],{field:'tags',operation:'add',value:'unique-${index}'})`);
             }
             await selectCard(1,true);
-            await until(()=>js(`!!document.querySelector('[data-tag="unique-0"][data-shared="false"]')`),'Multi-selection shows mixed tags');
+            await until(()=>js(`document.querySelector('[aria-label="Tags"]')?.placeholder==='Mixed'`),'Multi-selection summarizes mixed tags');
             await clearField('tags');
             await until(()=>js(`window.desktop.getShots().then(c=>c.shots.every(s=>s.organization.tags.length===0))`),'All mixed tags removed in one action');
             assert.equal(await js(`window.desktop.getShots().then(c=>c.shots.find(s=>s.id==='${shotIds[0]}').organization.shot)`),'TH01-T02','Clearing Tags preserves Group');
@@ -432,11 +439,23 @@ if (!process.versions.electron) {
                 executableSha256: 'a'.repeat(64), recognition: { transcription: [{ text: ' Test', tokens: [{ text:' Test', t_dtw:0 }] }] } }));
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
             await js('window.desktop.refreshCatalogue()');
-            const retry = 'Insights Failed - Click to Try Again';
-            await until(() => js(`!!document.querySelector('button[data-media-readiness="unavailable"]') && ${indicator('pending')}`), 'Failed Insights shows an unready star with retry on Media Readiness');
-            assert.equal(await js(`!!document.querySelector('[data-analysis-readiness="error"], [title*="Synthetic analysis failure"]')`),false);
+            const retry = 'Retry failed processing';
+            const retryButton = `document.querySelector('#clip-inspector button[aria-label="${retry}"]')`;
+            await until(() => js(`!!document.querySelector('[data-media-readiness="unavailable"] [data-thumbnail-state="not-ready"]') && ${indicator('pending')}`), 'Failed Analysis dims the thumbnail without changing its task icon');
+            await until(() => js(`(() => {
+                const image = document.querySelector('[data-thumbnail-state="not-ready"]');
+                const style = getComputedStyle(image);
+                return style.opacity === '0.3' && style.filter === 'saturate(0.4)'
+                    && getComputedStyle(image.closest('button')).backgroundColor === 'rgba(0, 0, 0, 0.18)'
+                    && !image.parentElement.querySelector('[aria-label="Editing locked"]');
+            })()`), 'Not ready for export is visually distinct from locked');
+            assert.equal(await js(`!!${retryButton} || !!document.querySelector('[data-shot-card] [aria-label="${retry}"]')`), false, 'No retry action without a failed selection');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await until(()=>js(`${retryButton}?.nextElementSibling?.getAttribute('aria-label').startsWith('Stop selected')`),'Retry appears just left of Stop');
             await click(retry);
-            await until(() => !JSON.parse(fs.readFileSync(analysisPath)).error, 'Clicking readiness requeues the failed Analysis');
+            await until(() => !JSON.parse(fs.readFileSync(analysisPath)).error, 'Inspector retry requeues the failed Analysis');
+            await until(() => js(`!${retryButton}`), 'Retry disappears after requeue');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
             for (const refresh of ['Refresh Library', 'Refresh Processing']) {
                 fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Synthetic analysis failure'}));
                 await js('window.desktop.refreshCatalogue()');
@@ -493,6 +512,36 @@ if (!process.versions.electron) {
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await until(()=>js(`!!document.querySelector('video') && document.querySelector('[aria-label="Notes"]')?.value===''`),'Library inspector and playback');
             assert.equal(await js(`document.querySelector('video').getAttribute('src')`),`shot-media://local/library/${publishedId}/original`);
+            const proxyToggle = `document.querySelector('[aria-label="Toggle proxy playback"]')`;
+            await until(()=>js(`${proxyToggle}?.getAttribute('aria-pressed')==='false'`),'Proxy defaults off for a confirmed proxy');
+            const lutToggle = `document.querySelector('[aria-label="Toggle viewing LUT"]')`;
+            await until(()=>js(`${lutToggle}?.getAttribute('aria-pressed')==='true'`),'Installed profile LUT defaults on for matching footage');
+            await click('Toggle viewing LUT');
+            await click('Toggle proxy playback');
+            const proxyDecoded = `document.querySelector('video').currentSrc.includes('/proxy?start=') && document.querySelector('video').readyState>=2`;
+            await until(()=>js(proxyDecoded),'Electron decodes the streamed ProRes proxy');
+            assert.equal(await js(`${lutToggle}.getAttribute('aria-pressed')`), 'false', 'Proxy uses the same LUT choice');
+            await click('Toggle viewing LUT');
+            await fillAttribute('Seek preview', '0.1');
+            await until(()=>js(`${proxyDecoded} && document.querySelector('video').currentSrc.endsWith('start=0.100')`),'Proxy seeks use the clip timeline');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await until(()=>js(`!document.querySelector('video')`),'Deselecting releases playback');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await until(()=>js(proxyDecoded),'Proxy preference survives a selection change');
+            hidePreviewProxy = true;
+            await js('window.desktop.refreshCatalogue()');
+            assert.ok(await js(proxyDecoded), 'A background refresh does not switch a playing preview');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await until(()=>js(`!${proxyToggle} && document.querySelector('video')?.currentSrc.endsWith('/original')`),'A shot without a proxy plays the original');
+            hidePreviewProxy = false;
+            await js('window.desktop.refreshCatalogue()');
+            assert.ok(await js(`!${proxyToggle}`), 'A newly available proxy waits for reselection');
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await js(`document.getElementById('shot-${publishedId}').click()`);
+            await until(()=>js(proxyDecoded),'Reselecting discovers the proxy without losing the session preference');
+            await click('Toggle proxy playback');
+            await until(()=>js(`document.querySelector('video').currentSrc.endsWith('/original') && document.querySelector('video').readyState>=2`),'Switching off restores original playback');
             // The card slides into place on entry. Compare its settled position across refresh.
             await js(`Promise.all(document.querySelector('[data-shot-card]').getAnimations().map(animation => animation.finished)).then(() => true)`);
             await screenshot("library-view");
@@ -600,7 +649,7 @@ if (!process.versions.electron) {
             await js('window.desktop.refreshCatalogue()');
             await until(() => js(`${appStatus('warning')} === '1 shot needs attention' &&
                 !!document.querySelector('[aria-label="Application status"] .bg-red-400 + .text-red-400') &&
-                !!document.querySelector('button[title="Proxy Encoding Failed - Click to Try Again"]')`), 'Failed proxy marks Media Readiness and footer');
+                !!document.querySelector('#shot-${syncSecondId} [data-media-readiness="unavailable"]')`), 'Failed proxy marks Media Readiness and footer');
             await fillAttribute('Search shots', 'no matching fixture');
             await until(() => js(`!document.getElementById('shot-${syncSecondId}') && ${appStatus('warning')} === '1 shot needs attention'`), 'Filtering does not hide the Library warning');
             await click('Import');
@@ -615,14 +664,20 @@ if (!process.versions.electron) {
             const healthyAnalysis = fs.readFileSync(analysisPath);
             fs.writeFileSync(analysisPath, JSON.stringify({version:1, requests:{}, error:'Other failed shot'}));
             await js('window.desktop.refreshCatalogue()');
-            await click('Proxy Encoding Failed - Click to Try Again');
-            await until(() => !JSON.parse(fs.readFileSync(failureRecord)).error, 'Proxy readiness click requeues the proxy');
+            await js(`document.getElementById('shot-${syncSecondId}').click()`);
+            await until(()=>js(`!!${retryButton}`),'Failed proxy selection offers Retry');
+            await click(retry);
+            await until(() => !JSON.parse(fs.readFileSync(failureRecord)).error, 'Inspector retry requeues the proxy');
             assert.equal(JSON.parse(fs.readFileSync(analysisPath)).error, 'Other failed shot', 'Single-shot retry leaves other failures untouched');
             fs.writeFileSync(failureRecord, JSON.stringify({version:1, requests:{}, error:'Failed proxy'}));
-            await click('Refresh Processing');
+            await js('window.desktop.refreshCatalogue()');
+            await js(`document.getElementById('shot-${publishedId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
+            await until(()=>js(`${retryButton}?.title.includes('2 selected shots')`),'Bulk Retry counts both failed clips');
+            await click(retry);
             await until(() => !JSON.parse(fs.readFileSync(failureRecord)).error && !JSON.parse(fs.readFileSync(analysisPath)).error,
-                'Processing refresh retries both task kinds together without a local Worker');
-            await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:enabled[aria-busy="false"]')`), 'Manual refresh has finished');
+                'Inspector retries both selected task kinds without a local Worker');
+            await until(()=>js(`!${retryButton}`),'Bulk Retry disappears after requeue');
+            await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             fs.writeFileSync(analysisPath, healthyAnalysis);
             fs.unlinkSync(failureRecord);
             fs.writeFileSync(join(root,'library',syncSecondId+'.processing.json'),JSON.stringify({
@@ -639,15 +694,15 @@ if (!process.versions.electron) {
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');
                 const card = thumbnail.closest('[data-shot-card]');
                 const bounds = thumbnail.getBoundingClientRect();
-                const dot = thumbnail.querySelector('[data-media-readiness="claimed"]');
+                const preview = thumbnail.querySelector('[data-thumbnail-state="processing"]');
                 const proxy = card.querySelector('[aria-label="Proxy: Processing"]').getBoundingClientRect();
                 const insights = card.querySelector('[data-analysis-readiness]').getBoundingClientRect();
-                return dot.classList.contains('bg-orange-400') && dot.getBoundingClientRect().left < bounds.left + 12
+                return preview && (matchMedia('(prefers-reduced-motion: reduce)').matches || getComputedStyle(preview).animationName === 'shot-work-pulse')
                     && Math.abs(proxy.top - insights.top) < 1 && proxy.right <= insights.left && insights.left - proxy.right < 12
                     && Math.abs(bounds.right - insights.right) < 12 && Math.abs(insights.top - bounds.top) < 12
                     && thumbnail.querySelectorAll('progress').length === 1 && bar.value === 42 && bar.dataset.remote === 'true'
                     && bar.getBoundingClientRect().height === 6 && Math.abs(bar.getBoundingClientRect().width - bounds.width) < 1;
-            })()`),true,'Proxy has one full-width track, with readiness at top left and both task icons together at top right');
+            })()`),true,'Proxy has one full-width track, with a pulsing thumbnail and unchanged task icons at top right');
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
             await until(()=>js(`document.querySelector('#clip-inspector h2')?.textContent==='2 Selected Shots'`),'Library multi-selection inspector');
@@ -664,7 +719,7 @@ if (!process.versions.electron) {
             await js("window.desktop.controlQueue('sync', true)");
             await click('Export');
             await until(()=>js(`!document.querySelector('dialog[open]') && !!document.querySelector('#clip-inspector [aria-label="Stop selected shots"]:enabled')`),'Bulk Stop is available for queued Exports');
-            assert.equal(await js(`!!document.querySelector('[data-media-readiness="exporting"]')`),false,'Waiting Exports do not turn the readiness dot green');
+            assert.equal(await js(`!!document.querySelector('[data-media-readiness="exporting"]')`),false,'Waiting Exports are not marked as transferring');
             await js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await click('Stop selected shot');
@@ -754,7 +809,7 @@ if (!process.versions.electron) {
             assert.equal((await js('window.desktop.getIngestStatus()')).active,false,'Synced-only confirmation queues no transfers');
             await js('window.desktop.chooseClips()');
             await until(()=>js(`!!document.querySelector('[data-shot-status="synced"]')`),'Explicit discovery can restore a blue card with its receipt intact');
-            await window.loadFile(join(__dirname, "../../out/renderer/index.html"));
+            await window.loadURL(window.webContents.getURL());
             await until(
                 () => js(`!!document.querySelector('[data-shot-status="synced"]')`),
                 "Synced badge lost on renderer reload",
@@ -963,7 +1018,17 @@ if (!process.versions.electron) {
                 "Transfer progress is shown on its thumbnail",
             );
             assert.equal(await js(`document.querySelector('[data-shot-status="processing"] [data-shot-progress]').dataset.workType`), "commit", "Commit uses the blue progress style");
-            assert.equal(await js(`(() => { const preview=document.querySelector('[data-shot-status="queued"] [data-shot-preview]'); const style=getComputedStyle(preview); return style.opacity==='0.45'&&style.filter.includes('grayscale(0.8)'); })()`), true, 'Queued proxy encoding retains locked thumbnail styling');
+            assert.equal(await js(`getComputedStyle(document.querySelector('[data-shot-status="processing"] [data-shot-preview]')).filter`), 'grayscale(1)', 'A transfer keeps its locked treatment while reporting progress');
+            assert.ok(await js(`(() => {
+                const preview = document.querySelector('[data-shot-status="queued"] [data-shot-preview]');
+                const style = getComputedStyle(preview);
+                const lock = preview.parentElement.querySelector('svg[aria-label="Editing locked"]');
+                const icon = lock.getBoundingClientRect(), image = preview.getBoundingClientRect();
+                return style.opacity === '0.3' && style.filter === 'grayscale(1)' && getComputedStyle(lock).opacity === '0.6'
+                    && icon.width === 48 && icon.height === 48
+                    && Math.abs(icon.left + icon.width / 2 - image.left - image.width / 2) < 1
+                    && Math.abs(icon.top + icon.height / 2 - image.top - image.height / 2) < 1;
+            })()`), 'Locked shots have a dark grayscale thumbnail and a large centered lock');
             assert.equal(await js(`document.querySelector('[data-shot-progress]').getBoundingClientRect().height`), 6, "Thumbnail progress bar is easier to see");
             assert.equal(
                 await js(`getComputedStyle(document.querySelector('[data-shot-progress]')).height`),
