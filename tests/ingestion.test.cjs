@@ -83,7 +83,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await assert.rejects(scanner.clearCache(), error => error.statusCode === 409);
         await assert.rejects(scanner.clearLocalData(), error => error.statusCode === 409);
         await assert.rejects(queue.revert([a.id]), /Selected shots are locked/);
-        assert.throws(() => scanner.previewOptions({ identity: [], project: [], tags: [] }), /Wait for scanning/);
+        assert.deepEqual((await scanner.previewOptions({ identity: [], project: [], tags: [] })).clips, [], 'Option changes that touch no committing shot are not blocked by Commit');
         gate = false; release();
         await finish();
         assert.equal((await queue.status()).errors.length, 0);

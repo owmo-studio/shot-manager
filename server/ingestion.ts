@@ -549,7 +549,7 @@ export class IngestQueue {
                 const group = groups.get(kind) ?? [];
                 group.push(job); groups.set(kind, group);
             }
-            for (const [kind, group] of groups) this.scanner.lockLibraryCommit(group.map(job => job.id), kind);
+            for (const [kind, group] of groups) this.scanner.lockLibraryCommit(group.map(job => job.id), kind, kind !== 'sync');
             if (!this.state.active) {
                 this.controller = new AbortController(); this.cancelledIds.clear(); this.transferKeys.clear();
                 this.state = { ...this.state, position: 0, completed: 0, waiting: 0, total: 0, current: undefined, exportCurrent: undefined };

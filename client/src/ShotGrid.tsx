@@ -70,6 +70,10 @@ function ShotCard({
     const [failedImage, setFailedImage] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
     const quality = shot.organization?.rank ? qualityIndicators[shot.organization.rank] : null;
+    // Sequence sits top left, clear of the task icons at top right. Shot and Take share the bottom-left badge.
+    const { sequence, shot: shotName, take, camera } = shot.organization ?? {};
+    const shotLabel = [shotName && `Shot: ${shotName}`, take && `Take: ${take}`].filter(Boolean).join(', ');
+    const sequenceWidth = mode === 'library' ? (failure ? 'max-w-[calc(100%-5rem)]' : 'max-w-[calc(100%-3.5rem)]') : failure ? 'max-w-[calc(100%-2.25rem)]' : 'max-w-[calc(100%-0.75rem)]';
     const unavailable = !shot.available;
     const inactive = !unavailable && !shot.editable;
     const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable' && !shot.mediaReadiness.retryTask;
@@ -245,15 +249,16 @@ function ShotCard({
                             </span>
                         </span>
                     )}
-                    {(['shot', 'camera'] as const).map(field => {
-                            const value = shot.organization?.[field];
-                            const label = field === 'shot' ? 'Shot' : 'Camera';
-                            return value ? <span key={field} data-shot-tag={field}
-                                title={`${label}: ${value}`} aria-label={`${label}: ${value}`}
-                                className={`absolute bottom-2 z-10 max-w-[45%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white ${field === 'shot' ? 'left-1.5' : 'right-1.5'}`}>
-                                {value}
-                            </span> : null;
-                    })}
+                    {sequence && <span data-shot-tag="sequence" title={`Sequence: ${sequence}`} aria-label={`Sequence: ${sequence}`}
+                        className={`${badgeStyle} absolute top-2 left-1.5 z-10 truncate ${sequenceWidth}`}>{sequence}</span>}
+                    {(shotLabel || camera) && <span className="absolute inset-x-1.5 bottom-2 z-10 flex items-end justify-between gap-1.5">
+                        {shotLabel ? <span data-shot-tag="shot" title={shotLabel} aria-label={shotLabel} className={`${badgeStyle} flex min-w-0`}>
+                            {shotName && <span className="truncate">{shotName}</span>}
+                            {take && <span className="shrink-0 whitespace-pre">{shotName ? ' · ' : ''}T{take}</span>}
+                        </span> : <span />}
+                        {camera && <span data-shot-tag="camera" title={`Camera: ${camera}`} aria-label={`Camera: ${camera}`}
+                            className={`${badgeStyle} max-w-[45%] shrink-0 truncate`}>{camera}</span>}
+                    </span>}
                     {progress && <ShotProgressBar key={progress.kind} job={progress} label={taskLabel} />}
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">
@@ -290,6 +295,8 @@ function ShotCard({
         </div>
     );
 }
+
+const badgeStyle = 'rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white whitespace-nowrap';
 
 export function ShotGrid({
     collection, failures = [],

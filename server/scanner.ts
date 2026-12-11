@@ -8,6 +8,7 @@ import { ingestionSignature } from './processingState';
 export { ingestionSignature } from './processingState';
 import type { ClipAttributes, OrganizationAction, TagVocabulary } from "../shared/organization";
 import { organizationKey } from "../shared/organization";
+import { VIDEO_SAMPLE_SCHEME } from "../shared/shots";
 import type { ShotChange, ShotCollection, ShotDetails, DiscoveryScan, VideoShot, VideoMetadata, VideoFingerprint } from "../shared/shots";
 import type { WorkspaceRestore } from "../shared/shots";
 import type { DiscoveredShot } from "./discovery";
@@ -56,12 +57,16 @@ export class ShotScanner {
     readonly organization: OrganizationStore;
     private updatingThumbnails = new Set<string>();
     private clearingCache = false;
+    private resettingDrafts = false;
     private ingestLocks = new Map<string, "queued" | "processing">();
     private ingestLibrary: string | null = null;
     private libraryPresence: LibraryPresence | null = null;
     workPaused = false;
     private transferProgress = new Map<string, number>();
     private workKinds = new Map<string, 'commit' | 'metadata' | 'sync'>();
+    // Commits publish their reviewed attributes back into the shot's draft when they finish,
+    // so an option removal on the same draft would be lost. Keyed by shot ID, valued by draft key.
+    private attributeCommits = new Map<string, string>();
     private prepared = new Set<string>();
 
     libraryProxy(id: string) {
@@ -121,7 +126,11 @@ export class ShotScanner {
             if (this.ingestLocks.has(id) || this.ejecting.has(id) || !result.shot.available)
                 throw new Error("Shots are unavailable or already queued.");
         }
-        ids.forEach((id) => this.ingestLocks.set(id, "queued"));
+        ids.forEach((id) => {
+            this.ingestLocks.set(id, "queued");
+            const fingerprint = this.findShot(id).result.shot.fingerprint;
+            if (fingerprint) this.attributeCommits.set(id, organizationKey(fingerprint));
+        });
         this.publish();
     }
 
@@ -129,9 +138,13 @@ export class ShotScanner {
     workKind(id: string) { return this.workKinds.get(id); }
     transferPercent(id: string) { return this.transferProgress.get(id); }
 
-    lockLibraryCommit(ids: string[], kind: 'commit' | 'metadata' | 'sync' = 'commit') {
+    // Rebuild, Delete and orphan cleanup lock shots too, but only Commit publishes attributes.
+    lockLibraryCommit(ids: string[], kind: 'commit' | 'metadata' | 'sync' = 'commit', publishesAttributes = false) {
         if (this.clearingCache || ids.some(id => this.ingestLocks.has(id) || this.ejecting.has(id) || this.updatingThumbnails.has(id))) throw new Error('Selected shots are locked.');
-        ids.forEach(id => { this.ingestLocks.set(id, 'queued'); this.workKinds.set(id, kind); });
+        ids.forEach(id => {
+            this.ingestLocks.set(id, 'queued'); this.workKinds.set(id, kind);
+            if (publishesAttributes) this.attributeCommits.set(id, organizationKey({ scheme: VIDEO_SAMPLE_SCHEME, value: id }));
+        });
         this.publish();
     }
 
@@ -255,6 +268,7 @@ export class ShotScanner {
         ids.forEach((id) => {
             this.ingestLocks.delete(id);
             this.workKinds.delete(id);
+            this.attributeCommits.delete(id);
             this.transferProgress.delete(id);
         });
         this.publish();
@@ -341,6 +355,7 @@ export class ShotScanner {
             });
         }
         this.clearingCache = true;
+        this.resettingDrafts = true;
         try {
             for (const id of this.jobs.keys()) this.cancelScan(id, false);
             for (const clip of this.clips.values()) clip.controller.abort();
@@ -353,6 +368,7 @@ export class ShotScanner {
             this.prepared.clear();
         } finally {
             this.clearingCache = false;
+            this.resettingDrafts = false;
             this.publish();
         }
     }
@@ -638,8 +654,22 @@ export class ShotScanner {
         }
     }
 
-    private optionsEditable = () =>
-        ![...this.jobs.keys()].some((id) => this.isBusy(id)) && !this.clearingCache && !this.ingestLocks.size;
+    // Option removal rewrites drafts. A scan is rebuilding the shot list the review describes, and
+    // clearing local data resets the drafts. A Commit only conflicts for the shots it is publishing.
+    // Thumbnail cache clears, Export, Rebuild, Delete, orphan cleanup, proxies and Analysis never
+    // write attributes, and draft writes are serialized, so they don't block.
+    private optionsBlock(affected: Set<string> = new Set()) {
+        if ([...this.jobs.keys()].some((id) => this.isBusy(id))) return "Wait for the Import scan to finish, then save again.";
+        if (this.resettingDrafts) return "Wait for Clear Cache to finish, then save again.";
+        const committing = [...this.attributeCommits.values()].filter(key => affected.has(key)).length;
+        if (committing) return `Wait for Commit of ${committing} affected ${committing === 1 ? "shot" : "shots"} to finish, then save again.`;
+        return null;
+    }
+
+    private checkOptionsEditable(affected?: Set<string>) {
+        const block = this.optionsBlock(affected);
+        if (block) throw Object.assign(new Error(block), { statusCode: 409 });
+    }
 
     private activeDraftKeys() {
         return new Set(
@@ -647,21 +677,21 @@ export class ShotScanner {
         );
     }
 
-    previewOptions(removals: TagVocabulary) {
-        if (!this.optionsEditable())
-            throw Object.assign(new Error("Wait for scanning to finish, then save again."), { statusCode: 409 });
-        return this.organization.previewOptions(removals, this.activeDraftKeys());
+    async previewOptions(removals: TagVocabulary) {
+        this.checkOptionsEditable();
+        const plan = await this.organization.previewOptions(removals, this.activeDraftKeys());
+        this.checkOptionsEditable(new Set(plan.clips.map(clip => clip.key)));
+        return plan;
     }
 
     async removeOptions(removals: TagVocabulary, reviewToken: string) {
-        if (!this.optionsEditable())
-            throw Object.assign(new Error("Wait for scanning to finish, then save again."), { statusCode: 409 });
-        const changed = await this.organization.removeOptions(
-            removals,
-            reviewToken,
-            this.optionsEditable,
-            this.activeDraftKeys(),
-        );
+        this.checkOptionsEditable();
+        // The review token pins the plan, so these are the drafts the save will change.
+        const affected = new Set((await this.organization.previewOptions(removals, this.activeDraftKeys())).clips.map(clip => clip.key));
+        this.checkOptionsEditable(affected);
+        let changed;
+        try { changed = await this.organization.removeOptions(removals, reviewToken, () => !this.optionsBlock(affected), this.activeDraftKeys()); }
+        catch (error) { this.checkOptionsEditable(affected); throw error; }
         for (const { result: { shot } } of this.clips.values()) {
             if (shot.fingerprint) {
                 const data = changed.drafts[organizationKey(shot.fingerprint)];
