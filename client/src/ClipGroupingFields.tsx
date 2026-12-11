@@ -56,7 +56,7 @@ function PrimaryAudioToggle({ shots, submit, onInvalid }: Props) {
     const title = 'Primary audio: the agent digest uses dialogue only from checked clips in this Take';
     return <div data-attribute-field="primaryAudio" data-library-diff={changed}
         className={'min-w-0 text-xs text-zinc-400' + (changed ? ' rounded-md bg-amber-400/5 ring-1 ring-amber-400/50' : '')}>
-        <span aria-hidden="true" className="attribute-label">&nbsp;</span>
+        <span aria-hidden="true" className="block select-none">&nbsp;</span>
         <label title={title} className="mt-1.5 flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-black/10 px-2 text-zinc-300">
             <input ref={box} type="checkbox" aria-label="Primary audio" className="accent-blue-500"
                 checked={shots.length > 0 && checked === shots.length} onChange={event => {
