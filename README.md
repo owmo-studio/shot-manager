@@ -86,7 +86,7 @@ Commit copies the full-resolution video as-is and leaves the original in place. 
 
 Shot Manager writes the JSON after the source and thumbnail transfers succeed. After the receipt is saved, the shot leaves Import and appears in Library. You can then eject the source, even with every worker offline.
 
-**Embedded metadata** shows the same snapshot in Import and Library. Viewing a committed shot reads the snapshot, not the video. The separate **Library record** contains Shot Manager’s editable attributes and ingestion information.
+**Embedded** shows the same snapshot in Import and Library. Viewing a committed shot reads the snapshot, not the video. The separate **Record** contains Shot Manager’s editable attributes and ingestion information.
 
 For a Library created before snapshots were saved, run the one-time backfill from this checkout after `npm run build`. Without `--apply` it inventories JSON records only:
 

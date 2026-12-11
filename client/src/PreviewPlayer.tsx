@@ -8,7 +8,7 @@ import { cardDuration } from './mediaInfo'
 import { usePreviewMedia } from './usePreviewMedia'
 import { ViewingRenderer } from './viewingRenderer'
 
-export interface PreviewHandle { captureThumbnail: () => string }
+export interface PreviewHandle { captureThumbnail: () => string; seek: (seconds: number) => void }
 
 export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   shot: VideoShot; ref: Ref<PreviewHandle>; onReady: (ready: boolean) => void; onScrubbing: (scrubbing: boolean) => void
@@ -128,7 +128,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
       context.drawImage(output, 0, 0, image.width, image.height)
       return image.toDataURL('image/jpeg', .9)
     } finally { gpu.draw(player, enabled.current) }
-  } }), [gpuError, lut, profile])
+  }, seek(seconds) { latestSeek.current(seconds) } }), [gpuError, lut, profile])
 
   return <div ref={container} className="preview-player bg-black">
     <div className="preview-image relative aspect-video overflow-hidden">

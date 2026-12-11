@@ -286,10 +286,10 @@ export function ClipInspector({
                                 {error}
                             </p>
                         ))}
-                        {details?.transcript && <TranscriptSection lines={details.transcript} />}
-                        <MetadataDisclosure title="Embedded metadata" rawMetadata={rawMetadata}
+                        {details?.transcript && <TranscriptSection lines={details.transcript} onSeek={(ms) => preview.current?.seek(ms / 1000)} />}
+                        {details?.libraryRecord && <MetadataDisclosure title="Record" rawMetadata={details.libraryRecord} />}
+                        <MetadataDisclosure title="Embedded" rawMetadata={rawMetadata}
                             emptyMessage={details && !details.errors.length ? "No embedded metadata could be extracted." : "Embedded metadata is not available."} />
-                        {details?.libraryRecord && <MetadataDisclosure title="Library record" rawMetadata={details.libraryRecord} />}
                         {shot.warnings.map((warning) => (
                             <p key={warning} className="leading-5 text-amber-300">
                                 {warning}
@@ -312,14 +312,17 @@ function transcriptTime(ms: number) {
     return `${hours ? `${hours}:${String(minutes).padStart(2, "0")}` : minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
-function TranscriptSection({ lines }: { lines: TranscriptLine[] }) {
+function TranscriptSection({ lines, onSeek }: { lines: TranscriptLine[]; onSeek: (ms: number) => void }) {
     return (
-        <details open className={sectionStyle}>
+        <details className={sectionStyle}>
             <summary className={sectionTitleStyle}>Transcript</summary>
             <ol aria-label="Transcript" className="mt-3 max-h-96 space-y-2 overflow-auto pr-1 leading-5">
                 {lines.map((line, index) => (
                     <li key={index} className="grid grid-cols-[3.25rem_minmax(0,1fr)] gap-2">
-                        <time className="text-zinc-500 tabular-nums">{transcriptTime(line.startMs)}</time>
+                        <button type="button" onClick={() => onSeek(line.startMs)} title="Play from here"
+                            className="self-start text-left text-zinc-500 tabular-nums hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-400">
+                            <time>{transcriptTime(line.startMs)}</time>
+                        </button>
                         <p className={line.nonSpeech ? "italic text-zinc-500" : "text-zinc-200"}>
                             {line.words
                                 ? line.words.map((word, position) => {
