@@ -871,9 +871,9 @@ export class LibraryCatalogue {
             log(`Cleanup ${result.stopped ? 'stopped' : 'finished'}: ${result.deleted} of ${label} deleted${result.errors.length ? `, ${result.errors.length} failed` : ''}${result.stopped ? `. ${result.stopped}` : ''}`);
             return result;
         } finally {
-            this.scanner.unlockIngest(fingerprints);
-            this.changed();
-            if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined);
+            // Unlock only after the refresh, so an inspector that reloads on unlock sees the updated Library.
+            try { if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined); }
+            finally { this.scanner.unlockIngest(fingerprints); this.changed(); }
         }
     }
 

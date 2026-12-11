@@ -145,7 +145,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
         onLoadedMetadata={media.loaded} onDurationChange={media.updateDuration}
         onTimeUpdate={() => { if (scrubTarget.current === null) media.updateTime() }}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
-        onError={() => { readyCallback.current(false); if (!media.proxyFailed()) setError('Preview unavailable. Check the file or codec.') }} />
+        onError={() => { readyCallback.current(false); if (!media.proxyFailed() && !media.originalFailed()) setError('Preview unavailable. Check the file or codec.') }} />
       {!gpuError && <canvas ref={canvas} className="absolute inset-0 size-full object-contain" aria-label="Video viewing image" />}
     </div>
     {(!gpuError || media.proxy) && <div className="flex items-center gap-3 px-3 py-2 text-xs text-zinc-400">
