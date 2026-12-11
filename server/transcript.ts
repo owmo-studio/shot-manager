@@ -113,18 +113,15 @@ export function alignedCues(json: Whisper, durationMs: number, warnings?: string
     }
     // A pause or line break can also split a standalone annotation from dialogue.
     const dialogue: Cue[] = [];
-    let sharedStart = false, reordered = false, late = false;
     for (const cue of cues) {
         if (isBracketOnly(cue.text)) continue;
         const previous = dialogue.at(-1);
         // DTW can place several segments on one instant, jump back across segments, or time the
         // last words at or after the end of the picture. Keep their words in recognition order.
+        // This is routine handling, so it is not reported as a warning.
         if (previous && (cue.start <= previous.start || cue.start >= durationMs)) {
             previous.text += ' ' + cue.text;
             previous.end = Math.max(previous.end, cue.end);
-            if (cue.start === previous.start) sharedStart = true;
-            else if (cue.start < previous.start) reordered = true;
-            else late = true;
         } else dialogue.push(cue);
     }
     // Only a first cue can still start at or after the end, and every later cue merged into it.
@@ -134,9 +131,6 @@ export function alignedCues(json: Whisper, durationMs: number, warnings?: string
         cue.end = Math.min(cue.end + 400, dialogue[index + 1]?.start ?? durationMs, durationMs);
         if (cue.end <= cue.start) throw new Error('Whisper cue alignment falls outside the playable interval.');
     }
-    if (sharedStart) warnings?.push('Whisper assigned multiple dialogue cues the same start time. Their text shares one subtitle interval at each affected time.');
-    if (reordered) warnings?.push('Whisper timed some dialogue cues before the cue preceding them. Their text shares the preceding subtitle interval.');
-    if (late) warnings?.push('Whisper timed some dialogue at or after the end of the picture. Its text shares the preceding subtitle interval.');
     if (final) warnings?.push('Whisper timed all dialogue at or after the end of the picture. It is shown as a short subtitle ending with the picture.');
     return dialogue;
 }
