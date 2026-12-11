@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import script from './processingRecord.pl?raw';
 import type { VideoShot } from '../shared/shots';
 import type { ProcessingKind, WorkerTask } from '../shared/library';
@@ -27,6 +28,10 @@ const prefix = (id: string, kind: WorkerTask) => {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid processing shot.');
     return id + { proxy: '.processing', analysis: '.analyzing' }[kind];
 };
+
+// A busy shot lock can surface directly or as the cause of a failed renewal.
+const lockBusy = (error: unknown): boolean => error instanceof AppError ? error.code === 'PROCESSING_LOCK_BUSY'
+    : error instanceof Error && lockBusy(error.cause);
 
 // Node can expose a signed inode while Perl's stat uses unsigned ino_t.
 // SMB identifiers can use all 64 bits, so never pass them through Number.
@@ -61,6 +66,7 @@ async function recordCommand(location: LibraryLocation, id: string, kind: Worker
         const message = detail || `Library ${kind} record operation "${operation}" failed (${error.code ?? error.signal ?? 'no exit status'}).`;
         if (error.code === 75) throw new AppError(message, 'SHOT_IN_USE', 'failed', 409);
         if (error.code === 76) throw new AppError(message, 'QUEUE_PUBLICATION_UNCONFIRMED');
+        if (error.code === 77) throw new AppError(message, 'PROCESSING_LOCK_BUSY');
         throw new Error(message);
     });
     return result.stdout;
@@ -73,13 +79,14 @@ export async function withSourceInUse(location: LibraryLocation, id: string, sou
     return withLibraryLock(location, id, source, signal, 'use-source', operation);
 }
 
-export function withMetadataPublication(location: LibraryLocation, id: string, signal: AbortSignal,
-    operation: (signal: AbortSignal) => Promise<void>) {
+// Analysis record operations wait only briefly for this lock. Validate and stage before taking it.
+export function withMetadataPublication<T>(location: LibraryLocation, id: string, signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<T>) {
     return withLibraryLock(location, id, '', signal, 'use-metadata', operation);
 }
 
-async function withLibraryLock(location: LibraryLocation, id: string, source: string, signal: AbortSignal,
-    lock: 'use-source' | 'use-metadata', operation: (signal: AbortSignal) => Promise<void>) {
+async function withLibraryLock<T>(location: LibraryLocation, id: string, source: string, signal: AbortSignal,
+    lock: 'use-source' | 'use-metadata', operation: (signal: AbortSignal) => Promise<T>) {
     signal.throwIfAborted();
     const child = spawn('/usr/bin/perl', recordArgs(location, id, 'proxy', lock, randomUUID(), 0, ['', source]));
     const lost = new AbortController();
@@ -102,7 +109,7 @@ async function withLibraryLock(location: LibraryLocation, id: string, source: st
         }
         acquired = true;
         active.throwIfAborted();
-        await operation(active);
+        return await operation(active);
     } finally {
         if (acquired) child.stdin.end();
         else child.kill();
@@ -170,24 +177,31 @@ export class ProcessingStore {
         let partialIdentity: string | undefined;
         let expectedBytes = 0;
         let percent = 0, stage = '';
+        // A metadata Commit can hold the shot's lock. A busy helper changed nothing, so repeat a
+        // token-checked operation while the claim is still confirmed. Never repeat a publish or a new claim.
+        const whileClaimed = async (operation: () => Promise<boolean>, retryTimeout = false) => {
+            for (let pause = 250; ; pause = Math.min(2000, pause * 2)) {
+                try { return await operation(); }
+                catch (error) {
+                    const code = error instanceof AppError ? error.code : undefined;
+                    if (!(code === 'PROCESSING_LOCK_BUSY' || retryTimeout && code === 'PROCESSING_RECORD_TIMEOUT') ||
+                        performance.now() >= confirmedUntil) throw error;
+                }
+                combined.throwIfAborted();
+                await delay(pause, undefined, { signal: combined }).catch(() => combined.throwIfAborted());
+            }
+        };
         const extendClaim = async () => {
             const started = performance.now();
-            const extend = () => this.change(location, shot.id, 'renew', token, String(percent), stage);
-            let owned: boolean;
-            try { owned = await extend(); }
-            catch (error) {
-                // Only repeat a token-checked renewal, never a publish or a new claim.
-                if (!(error instanceof AppError && error.code === 'PROCESSING_RECORD_TIMEOUT') || performance.now() >= confirmedUntil) throw error;
-                combined.throwIfAborted();
-                owned = await extend();
-            }
+            // A renewal that timed out has an unknown outcome, but repeating it only extends our own claim.
+            const owned = await whileClaimed(() => this.change(location, shot.id, 'renew', token, String(percent), stage), true);
             if (!owned) throw new Error('Processing claim expired or changed owner.');
             confirmedUntil = started + this.duration;
         };
         let renewal: Promise<void> | undefined;
         const renew = () => renewal ??= extendClaim().catch(error => {
             const reason = error instanceof Error ? error.message : String(error);
-            controller.abort(new Error('Could not renew the processing claim: ' + reason));
+            controller.abort(new Error('Could not renew the processing claim: ' + reason, { cause: error }));
         }).finally(() => { renewal = undefined; });
         const heartbeat = setInterval(() => {
             if (!combined.aborted && !renewal) void renew();
@@ -228,8 +242,8 @@ export class ProcessingStore {
                         const key = owned + ':' + bytes.length;
                         await file.close();
                         combined.throwIfAborted();
-                        if (!await this.change(location, shot.id, 'checkpoint', token, role, basename(source), key,
-                            onShare ? createHash('sha256').update(bytes).digest('hex') : ''))
+                        const digest = onShare ? createHash('sha256').update(bytes).digest('hex') : '';
+                        if (!await whileClaimed(() => this.change(location, shot.id, 'checkpoint', token, role, basename(source), key, digest)))
                             throw new Error('Analysis claim expired.');
                         published = true;
                     } finally {
@@ -244,12 +258,12 @@ export class ProcessingStore {
                     analyzer, whisper, python, signal: combined, publish, progress: (n, label) => { percent = n; stage = label; progress(n, label); }});
                 await readLibraryMetadata(location, shot.id);
                 combined.throwIfAborted();
-                if (!await this.change(location, shot.id, 'merge-tags', token, JSON.stringify(report.synthesis!.result!.tags),
-                    basename(source), sourceIdentity.split(':').slice(0, 3).join(':'))) return false;
+                if (!await whileClaimed(() => this.change(location, shot.id, 'merge-tags', token, JSON.stringify(report.synthesis!.result!.tags),
+                    basename(source), sourceIdentity.split(':').slice(0, 3).join(':')))) return false;
                 try { await clearAnalysisScratch(scratch); scratch = undefined; }
                 catch (error) { report.warnings.push('Temporary media cleanup: ' + String(error)); report.status = 'complete-with-warnings'; await publish('insights', report); }
                 for (const warning of report.warnings) this.reportFailure?.(warning, shot.filename);
-                return await this.change(location, shot.id, 'finish-analysis', token, '', basename(source), identity);
+                return await whileClaimed(() => this.change(location, shot.id, 'finish-analysis', token, '', basename(source), identity));
             }
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
             const local = join(scratch, 'proxy.mov');
@@ -285,7 +299,10 @@ export class ProcessingStore {
             const cause = controller.signal.aborted ? controller.signal.reason : error;
             const message = String(cause instanceof Error ? cause.message : cause).slice(0, 2000);
             if (signal.aborted) await this.change(location, shot.id, 'release', token);
-            else if (await this.change(location, shot.id, 'fail', token, message)) {
+            else if (lockBusy(cause)) {
+                // Lock contention is transient. Requeue the shot instead of recording a sticky error.
+                if (await this.change(location, shot.id, 'release', token)) this.reportFailure?.('Requeued after the shot lock stayed busy. ' + message, shot.filename);
+            } else if (await this.change(location, shot.id, 'fail', token, message)) {
                 // Report a failure of this attempt only after the Library accepts it for our claim.
                 this.reportFailure?.(message, shot.filename);
             }

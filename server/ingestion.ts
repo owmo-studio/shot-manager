@@ -1,4 +1,4 @@
-import { publishEmbeddedSnapshot, readEmbeddedSnapshot } from './embeddedSnapshot';
+import { readEmbeddedSnapshot, stageEmbeddedSnapshot } from './embeddedSnapshot';
 import { withMetadataPublication } from './libraryProcessing';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -676,22 +676,32 @@ export class IngestQueue {
                 ingestion: { ...previous?.metadata.ingestion, completedAt: ingestedAt, transfer: 'rsync' },
             };
             await writeFile(temporaryJSON, JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', flush: true });
-            await validate();
-            const publish = async (active: AbortSignal) => {
-                if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
-                active.throwIfAborted();
-                const snapshotName = entry.names[3];
+            // Validate and stage before taking the shot's metadata lock, which Analysis also needs.
+            // Under the lock, only confirm the reviewed files and rename.
+            const snapshotName = entry.names[3];
+            const snapshotPath = join(location.path, snapshotName);
+            let snapshot: Awaited<ReturnType<typeof stageEmbeddedSnapshot>> | undefined;
+            try {
+                await validate();
+                let verifiedSnapshot: string | null = null;
                 if (!entry.existing[snapshotName] && !entry.transferred?.[snapshotName]) {
-                    await publishEmbeddedSnapshot(location, shot.id, entry.capture.embeddedMetadata, async () => {
-                        active.throwIfAborted();
-                        await validate();
-                    });
-                    (entry.transferred ??= {})[snapshotName] = await libraryFileIdentity(join(location.path, snapshotName));
-                } else await readEmbeddedSnapshot(location, shot.id);
-                active.throwIfAborted();
-                await rename(temporaryJSON, metadataPath);
-            };
-            await withMetadataPublication(location, shot.id, signal, publish);
+                    snapshot = await stageEmbeddedSnapshot(location, shot.id, entry.capture.embeddedMetadata);
+                } else {
+                    verifiedSnapshot = await libraryFileIdentity(snapshotPath);
+                    await readEmbeddedSnapshot(location, shot.id);
+                }
+                await validate();
+                await withMetadataPublication(location, shot.id, signal, async active => {
+                    if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
+                    active.throwIfAborted();
+                    if (snapshot) {
+                        await snapshot.publish();
+                        (entry.transferred ??= {})[snapshotName] = await libraryFileIdentity(snapshotPath);
+                    } else if (await libraryFileIdentity(snapshotPath) !== verifiedSnapshot) throw new Error('Embedded metadata changed after review.');
+                    active.throwIfAborted();
+                    await rename(temporaryJSON, metadataPath);
+                });
+            } finally { await snapshot?.discard(); }
             // Publication is the completion boundary. A concurrent Stop must preserve this success.
             await this.scanner.markIngested(shot.id, { libraryPath: location.path, signature, thumbnailDigest: shot.thumbnailDigest, ingestedAt });
             if (this.libraryRefresh?.path === location.path) {

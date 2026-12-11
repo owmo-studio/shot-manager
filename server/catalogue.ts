@@ -995,19 +995,29 @@ export class LibraryCatalogue {
                 if (await libraryFileIdentity(path) !== identity) throw new Error('Library metadata changed during proxy publication.');
             } else signal.throwIfAborted();
             progress(99);
-            await withMetadataPublication(location, id, capture.proxy ? new AbortController().signal : signal, async active => {
+            // Validate, read and stage before taking the shot's metadata lock, which Analysis also needs.
+            // Under the lock, only confirm the record is unchanged and rename. If it changed, stage again.
+            const publication = capture.proxy ? new AbortController().signal : signal;
+            for (let pass = 1; ; pass++) {
+                await this.validateLocation(location, publication, configuredWait);
                 const latest = await readLibraryMetadata(location, id);
                 if (latest.identity !== identity) {
                     if (!metadataOnly || !isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
                         throw new Error('Library metadata changed during Commit. Review again.');
                 }
-                updated.tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);
-                await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', {flag:'wx', flush:true});
-                await this.validateLocation(location, active, configuredWait);
-                if (await libraryFileIdentity(path) !== latest.identity) throw new Error('Library metadata changed during Commit. Review again.');
-                active.throwIfAborted();
-                await rename(temporary, path);
-            });
+                const tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);
+                if (pass > 1) await unlink(temporary);
+                await writeFile(temporary, JSON.stringify({ ...updated, tags }, null, 2) + '\n', {flag:'wx', flush:true});
+                await this.validateLocation(location, publication, configuredWait);
+                const published = await withMetadataPublication(location, id, publication, async active => {
+                    if (await libraryFileIdentity(path) !== latest.identity) return false;
+                    active.throwIfAborted();
+                    await rename(temporary, path);
+                    return true;
+                });
+                if (published) { updated.tags = tags; break; }
+                if (pass === 3) throw new Error('Library metadata changed during Commit. Review again.');
+            }
             // Publication won a possible Stop race; persist that success without an abort check.
             await this.scanner.organization.markIngested(metadata.fingerprint, { libraryPath: location.path,
                 signature: ingestionSignature(updated, digest), thumbnailDigest: digest, ingestedAt: new Date().toISOString() }, updated);
