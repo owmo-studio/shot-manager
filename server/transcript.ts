@@ -61,7 +61,7 @@ export async function verifyModel(path: string, signal: AbortSignal) {
     }
 }
 
-interface Token { text: string; t_dtw: number }
+interface Token { text: string; t_dtw: number; p?: number }
 interface Whisper { transcription: { text: string; tokens: Token[] }[] }
 interface Cue { text: string; start: number; end: number }
 export interface TranscriptResult {
@@ -140,6 +140,26 @@ export function alignedCues(json: Whisper, durationMs: number, warnings?: string
     if (final) warnings?.push('Whisper timed all dialogue at or after the end of the picture. It is shown as a short subtitle ending with the picture.');
     return dialogue;
 }
+// Recognized words in order, each with Whisper's confidence: the lowest token probability among the
+// word's letter or number tokens, so punctuation does not count. Bracketed annotations are left out.
+export function transcriptWords(transcript: TranscriptResult) {
+    const words: { text: string; confidence: number | null }[] = [];
+    for (const segment of transcript.recognition?.transcription ?? []) {
+        if (typeof segment?.text !== 'string' || isBracketOnly(segment.text) || !Array.isArray(segment.tokens)) continue;
+        for (const token of segment.tokens) {
+            if (typeof token?.text !== 'string' || token.text.startsWith('[_') || !Number.isSafeInteger(token.t_dtw) || token.t_dtw < 0) continue;
+            const word = words.at(-1);
+            const scored = /[\p{L}\p{N}]/u.test(token.text) && typeof token.p === 'number' && Number.isFinite(token.p) ? token.p : null;
+            if (!word || token.text.startsWith(' ')) words.push({ text: token.text.trim(), confidence: scored });
+            else {
+                word.text += token.text;
+                if (scored !== null) word.confidence = word.confidence === null ? scored : Math.min(word.confidence, scored);
+            }
+        }
+    }
+    return words;
+}
+
 export function validateTranscript(data: TranscriptResult, id: string, warnings?: string[]) {
     if (data?.fingerprint !== id || data.version !== 1 || data.recipe !== recipe || (data.buildCommit !== undefined && data.buildCommit !== legacyBuildCommit) || data.model !== modelDigest ||
         data.stream !== '0:a:0' || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0)

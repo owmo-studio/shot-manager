@@ -25,6 +25,7 @@ import { analysisRecipe } from './shotAnalysis';
 import { transcriptSizeLimit, validateTranscript } from './transcript';
 import { ProcessingStore, withMetadataPublication, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, mergeAddedTags, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
+import { transcriptLines } from './agentDigest';
 import { forEachLimited, hasLibraryMetadata, listClipNames, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
 import type { DeleteAsset, OrphanAsset } from './libraryDeletion';
 import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageRecovery';
@@ -1186,15 +1187,24 @@ export class LibraryCatalogue {
         await this.load(); const { metadata: m, source } = this.selected([id])[0];
         const details: ShotDetails = { file: { filename: m.originalFilename, path: join(this.state.path!, source ?? ''), bytes: m.bytes },
             metadata: m.metadata, fingerprint: m.fingerprint, embeddedMetadata: [], libraryRecord: JSON.stringify(m, null, 2), mediaInfo: null, errors: [] };
+        let location: LibraryLocation | undefined;
         try {
-            const location = await this.inspect();
-            if (location.path !== this.state.path) throw new Error('The Library changed. Refresh it first.');
+            location = await this.inspect();
+            if (location.path !== this.state.path) { location = undefined; throw new Error('The Library changed. Refresh it first.'); }
             if (await libraryFileIdentity(join(location.path, libraryAssetName(id, 'embedded', 'json')))) {
                 details.embeddedMetadata = await readEmbeddedSnapshot(location, id);
                 const container = details.embeddedMetadata.find(section => section.label === 'Container and stream metadata');
                 if (container) details.mediaInfo = JSON.parse(container.text);
             } else details.errors.push('No embedded metadata snapshot was saved for this shot.');
         } catch (error) { details.errors.push(error instanceof Error ? error.message : 'Cannot read embedded metadata.'); }
+        // The Data tab shows the transcript only when the shot has recognized speech.
+        if (location) try {
+            const file = await readLibraryAsset(location, id, 'transcript', 'json', transcriptSizeLimit);
+            const lines = transcriptLines(JSON.parse(file.bytes.toString('utf8')), id);
+            if (lines.length) details.transcript = lines;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') details.errors.push(`Cannot read the transcript: ${error instanceof Error ? error.message : String(error)}`);
+        }
         return details;
     }
     stopRefreshing() { this.scanShutdown.abort(); }

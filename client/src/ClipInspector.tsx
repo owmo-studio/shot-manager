@@ -3,7 +3,7 @@ import { useClipView } from "./ClipViewContext";
 import { canStopClip, hasPendingCommit } from "./clipState";
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useRef, useState } from "react";
-import type { ShotCollection, ShotDetails, VideoShot } from "../../shared/shots";
+import type { ShotCollection, ShotDetails, TranscriptLine, VideoShot } from "../../shared/shots";
 import { emptyVideoMetadata } from "../../shared/shots";
 import { durationRow, primaryMetadataRows, quickMediaSummary } from "./mediaInfo";
 import { ResizableInspector } from "./ResizableInspector";
@@ -221,7 +221,7 @@ export function ClipInspector({
                                 (tab === choice ? "bg-white/10 text-zinc-200" : "text-zinc-500 hover:text-zinc-300")
                             }
                         >
-                            {choice === "metadata" ? "Attributes" : "File info"}
+                            {choice === "metadata" ? "Attributes" : "Data"}
                         </button>
                     ))}
                 </div>
@@ -241,7 +241,9 @@ export function ClipInspector({
                         aria-labelledby="inspector-file-tab"
                         className="mt-4 space-y-5 text-xs"
                     >
-                        <dl className="space-y-4 text-zinc-400">
+                        <details open className={sectionStyle}>
+                        <summary className={sectionTitleStyle}>Summary</summary>
+                        <dl className="mt-3 space-y-4 text-zinc-400">
                             {[
                                 ...primaryMetadataRows(shot.metadata),
                                 durationRow(shot.durationSeconds, shot.metadata),
@@ -266,10 +268,11 @@ export function ClipInspector({
                             ))}
                         </dl>
                         {shot.metadata.color.conflicts.map((message) => (
-                            <p key={message} className="leading-5 text-amber-300">
+                            <p key={message} className="mt-3 leading-5 text-amber-300">
                                 {message}
                             </p>
                         ))}
+                        </details>
                         {detailsError && (
                             <p role="status" className="text-amber-300">
                                 {detailsError}
@@ -283,6 +286,7 @@ export function ClipInspector({
                                 {error}
                             </p>
                         ))}
+                        {details?.transcript && <TranscriptSection lines={details.transcript} />}
                         <MetadataDisclosure title="Embedded metadata" rawMetadata={rawMetadata}
                             emptyMessage={details && !details.errors.length ? "No embedded metadata could be extracted." : "Embedded metadata is not available."} />
                         {details?.libraryRecord && <MetadataDisclosure title="Library record" rawMetadata={details.libraryRecord} />}
@@ -295,6 +299,42 @@ export function ClipInspector({
                 )}
             </div>
         </ResizableInspector>
+    );
+}
+
+const sectionStyle = "rounded-lg border border-white/8 p-3";
+const sectionTitleStyle = "cursor-pointer font-medium text-zinc-300";
+// Words Whisper was less sure of are dimmed with a dotted underline. Hover shows the confidence.
+const lowConfidence = 0.5;
+
+function transcriptTime(ms: number) {
+    const total = Math.floor(ms / 1000), hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60, seconds = total % 60;
+    return `${hours ? `${hours}:${String(minutes).padStart(2, "0")}` : minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function TranscriptSection({ lines }: { lines: TranscriptLine[] }) {
+    return (
+        <details open className={sectionStyle}>
+            <summary className={sectionTitleStyle}>Transcript</summary>
+            <ol aria-label="Transcript" className="mt-3 max-h-96 space-y-2 overflow-auto pr-1 leading-5">
+                {lines.map((line, index) => (
+                    <li key={index} className="grid grid-cols-[3.25rem_minmax(0,1fr)] gap-2">
+                        <time className="text-zinc-500 tabular-nums">{transcriptTime(line.startMs)}</time>
+                        <p className={line.nonSpeech ? "italic text-zinc-500" : "text-zinc-200"}>
+                            {line.words
+                                ? line.words.map((word, position) => {
+                                    const low = word.confidence !== null && word.confidence < lowConfidence;
+                                    return <span key={position}>{position ? " " : ""}{low
+                                        ? <span data-low-confidence title={`Confidence ${Math.round(word.confidence! * 100)}%`}
+                                            className="text-zinc-500 underline decoration-dotted underline-offset-2">{word.text}</span>
+                                        : word.text}</span>;
+                                })
+                                : line.text}
+                        </p>
+                    </li>
+                ))}
+            </ol>
+        </details>
     );
 }
 
@@ -318,8 +358,8 @@ function MetadataDisclosure({title, rawMetadata, emptyMessage}: {title: string; 
     }
 
     return (
-        <details className="rounded-lg border border-white/8 p-3">
-            <summary className="cursor-pointer font-medium text-zinc-300">{title}</summary>
+        <details className={sectionStyle}>
+            <summary className={sectionTitleStyle}>{title}</summary>
             {rawMetadata ? (
                 <div className="relative mt-3 rounded-md bg-black/20">
                     <span role="status" className="sr-only">

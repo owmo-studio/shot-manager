@@ -3,10 +3,10 @@
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
 import type { ClipAttributes } from '../shared/organization';
-import type { EmbeddedMetadata, VideoMetadata } from '../shared/shots';
+import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
-import { isBracketOnly, validateTranscript, type TranscriptResult } from './transcript';
+import { isBracketOnly, transcriptWords, validateTranscript, type TranscriptResult } from './transcript';
 
 export const digestSchema = 'shot-manager/agent-digest';
 export const digestSchemaVersion = 1;
@@ -142,6 +142,27 @@ export function dialogueLines(transcript: TranscriptResult, id: string): DigestL
         lines.push({ startMs, endMs: Math.min(Math.max(startMs, Math.round(to)), transcript.durationMs), text, nonSpeech: true });
     }
     return lines.sort((a, b) => a.startMs - b.startMs);
+}
+
+// The inspector's sentences, with each word's confidence matched in order. Words the sentences dropped,
+// such as bracketed annotations inside a cue, are skipped. A sentence that cannot be matched shows
+// its text without confidence.
+export function transcriptLines(transcript: TranscriptResult, id: string): TranscriptLine[] {
+    const words = transcriptWords(transcript);
+    let next = 0;
+    return dialogueLines(transcript, id).map(line => {
+        if (line.nonSpeech) return { startMs: line.startMs, text: line.text, nonSpeech: true as const };
+        const matched: NonNullable<TranscriptLine['words']> = [];
+        let position = next;
+        for (const text of line.text.split(/\s+/u).filter(Boolean)) {
+            const found = words.slice(position, position + 8).findIndex(word => word.text === text);
+            if (found < 0) return { startMs: line.startMs, text: line.text };
+            matched.push({ text, confidence: words[position + found].confidence });
+            position += found + 1;
+        }
+        next = position;
+        return { startMs: line.startMs, text: line.text, words: matched };
+    });
 }
 
 // Each description runs from its sampled view to the next description or the clip end.
