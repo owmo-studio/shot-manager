@@ -43,6 +43,8 @@ interface ReplacementCapture {
 interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
+const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
+const MAX_REPROCESS_REVIEWS = 8;
 
 export class LibraryCatalogue {
     private state: CatalogueState = { path: null, entries: [] };
@@ -66,7 +68,8 @@ export class LibraryCatalogue {
     private analysisRecords = new Map<string, ProcessingRecord & { requiresRebuild?: boolean }>();
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
-    private reprocessReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] };
+    // Keyed by token, so an overlapping review cannot replace the token another request returned.
+    private reprocessReviews = new Map<string, { location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] }>();
     private transfer = rsyncFile;
     private removeAsset = unlink;
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
@@ -536,21 +539,25 @@ export class LibraryCatalogue {
         }
         await this.validateLocation(location);
         if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Rebuild Shot Outputs again.');
-        const token = randomUUID();
-        this.reprocessReview = { token, location, entries, generation, created: Date.now() };
+        const token = randomUUID(), created = Date.now();
+        // Each dialog keeps the token it was given, even when two reviews overlap, as with React's
+        // development double effect. Expired and surplus reviews are dropped; each still revalidates on submit.
+        for (const [key, review] of this.reprocessReviews) if (created - review.created > REPROCESS_REVIEW_LIFETIME) this.reprocessReviews.delete(key);
+        this.reprocessReviews.set(token, { location, entries, generation, created });
+        for (const key of [...this.reprocessReviews.keys()].slice(0, -MAX_REPROCESS_REVIEWS)) this.reprocessReviews.delete(key);
         return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
     async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
         onProgress?: (progress: ReprocessProgress) => void) {
         if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
             throw new Error('Choose which outputs to rebuild.');
-        const review = this.reprocessReview;
-        if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
-            !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Rebuild Shot Outputs again.');
+        const review = this.reprocessReviews.get(token);
+        if (!review || Date.now() - review.created > REPROCESS_REVIEW_LIFETIME ||
+            !ids.length || new Set(ids).size !== ids.length) throw new Error('Nothing was changed. Review Rebuild Shot Outputs again.');
         const selected = new Set(ids);
         const entries = review.entries.filter(entry => selected.has(entry.id));
         if (entries.length !== selected.size) throw new Error('Invalid reviewed shot selection.');
-        this.reprocessReview = undefined;
+        this.reprocessReviews.delete(token);
         let attempted = false;
         try {
             return await this.serialize(async () => {
@@ -722,7 +729,8 @@ export class LibraryCatalogue {
             const checkedPath = async (asset: OrphanAsset) => {
                 const path = join(location.path, asset.name);
                 if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
-                if (await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
+                // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
+                if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
                 return path;
             };
             if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
@@ -995,19 +1003,29 @@ export class LibraryCatalogue {
                 if (await libraryFileIdentity(path) !== identity) throw new Error('Library metadata changed during proxy publication.');
             } else signal.throwIfAborted();
             progress(99);
-            await withMetadataPublication(location, id, capture.proxy ? new AbortController().signal : signal, async active => {
+            // Validate, read and stage before taking the shot's metadata lock, which Analysis also needs.
+            // Under the lock, only confirm the record is unchanged and rename. If it changed, stage again.
+            const publication = capture.proxy ? new AbortController().signal : signal;
+            for (let pass = 1; ; pass++) {
+                await this.validateLocation(location, publication, configuredWait);
                 const latest = await readLibraryMetadata(location, id);
                 if (latest.identity !== identity) {
                     if (!metadataOnly || !isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
                         throw new Error('Library metadata changed during Commit. Review again.');
                 }
-                updated.tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);
-                await writeFile(temporary, JSON.stringify(updated, null, 2) + '\n', {flag:'wx', flush:true});
-                await this.validateLocation(location, active, configuredWait);
-                if (await libraryFileIdentity(path) !== latest.identity) throw new Error('Library metadata changed during Commit. Review again.');
-                active.throwIfAborted();
-                await rename(temporary, path);
-            });
+                const tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);
+                if (pass > 1) await unlink(temporary);
+                await writeFile(temporary, JSON.stringify({ ...updated, tags }, null, 2) + '\n', {flag:'wx', flush:true});
+                await this.validateLocation(location, publication, configuredWait);
+                const published = await withMetadataPublication(location, id, publication, async active => {
+                    if (await libraryFileIdentity(path) !== latest.identity) return false;
+                    active.throwIfAborted();
+                    await rename(temporary, path);
+                    return true;
+                });
+                if (published) { updated.tags = tags; break; }
+                if (pass === 3) throw new Error('Library metadata changed during Commit. Review again.');
+            }
             // Publication won a possible Stop race; persist that success without an abort check.
             await this.scanner.organization.markIngested(metadata.fingerprint, { libraryPath: location.path,
                 signature: ingestionSignature(updated, digest), thumbnailDigest: digest, ingestedAt: new Date().toISOString() }, updated);

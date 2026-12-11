@@ -167,10 +167,18 @@ export async function analyzeShot(options: {
             if (frameError) throw frameError;
             for (const [index, frame] of frames.entries()) {
                 progress(Math.round(50 + 35 * index / frames.length), 'Inspecting frame ' + (index + 1) + ' of ' + frames.length);
-                try {
-                    const description = await analyzer.describeFrame(frame.path, signal);
-                    observations.push({ timeMs: frame.timeMs, sampleSpanMs: frame.sampleSpanMs, ...description });
-                } catch (error) { signal.throwIfAborted(); warnings.push('Frame at ' + frame.timeMs + ' ms: ' + message(error)); }
+                // A runner crash or memory pressure can be transient, so try a failed frame once more. Never retry a stopped job.
+                for (let attempt = 1; ; attempt++) {
+                    try {
+                        const description = await analyzer.describeFrame(frame.path, signal);
+                        observations.push({ timeMs: frame.timeMs, sampleSpanMs: frame.sampleSpanMs, ...description });
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        if (attempt < 2) continue;
+                        warnings.push('Frame at ' + frame.timeMs + ' ms: ' + message(error));
+                    }
+                    break;
+                }
             }
             if (!observations.length) throw new Error(warnings.join(' ') || 'No frame could be inspected.');
             report.visual = {status: 'complete', model: visualRecipe, result: {sampling: visualSamplingMethod, frames: observations}, warnings};

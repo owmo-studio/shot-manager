@@ -59,7 +59,8 @@ async function until(read, label) {
                 assert.equal(response.statusCode, 200, response.body);
                 return response.json();
             };
-            return { request, processingErrors, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
+            const post = (url, payload) => server.inject({ method:'POST', url:'/api/' + url, headers:{authorization:'Bearer ' + name}, payload });
+            return { request, post, processingErrors, setWorker: async enabled => { await setWorker(enabled); await request('work/configure', {}); } };
         }
         if (!speech) {
             const proto = moduleFile.exports.ProxyQueue.prototype;
@@ -200,8 +201,11 @@ async function until(read, label) {
         assert.ok(await fs.stat(join(destination,'Insights',waiting+'.json')));
         assert.equal(JSON.parse(await fs.readFile(join(destination,'Insights',waiting+'.json'))).attributes.scene,'14');
         await mini.setWorker(false);
-        const reviewed = await laptop.request('library/reprocess/review', {shotIds:[proxyReady,ready]});
+        const [reviewed] = await Promise.all([1, 2].map(() => laptop.request('library/reprocess/review', {shotIds:[proxyReady,ready]})));
         assert.deepEqual(await laptop.request('library/reprocess', {token:reviewed.token,shotIds:[proxyReady]}), {cleared:1});
+        const spent = await laptop.post('library/reprocess', {token:reviewed.token,shotIds:[proxyReady]});
+        assert.equal(spent.statusCode, 409, 'A rejected review changed nothing, so the app must not report an unknown outcome');
+        assert.match(spent.json().message, /nothing was changed.*review/i);
         const reset = (await laptop.request('library')).shots.find(s => s.id === proxyReady);
         assert.equal(reset.proxyState,'missing');
         assert.equal(reset.transcriptState,'missing');

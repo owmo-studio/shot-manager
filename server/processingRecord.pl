@@ -50,8 +50,12 @@ sub processing_lock {
     while (!sysopen($mutex, $name, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0600)) {
         my $reason = "$!";
         die "Cannot open this shot's processing lock for exclusive access: $reason\n"
-            unless ($! == EACCES || $! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK)
-                && clock_gettime(CLOCK_MONOTONIC) < $deadline;
+            unless $! == EACCES || $! == EAGAIN || $! == EBUSY || $! == EWOULDBLOCK;
+        if (clock_gettime(CLOCK_MONOTONIC) >= $deadline) {
+            # Still contended. Nothing has changed, so a caller may repeat a token-checked operation.
+            print STDERR "Cannot open this shot's processing lock for exclusive access: $reason\n";
+            exit 77;
+        }
         sleep(0.04 + rand(0.06));
     }
     die "Invalid processing lock" unless -f $mutex && (stat($mutex))[3] == 1;
