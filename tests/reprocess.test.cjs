@@ -90,7 +90,8 @@ async function until(test, message) {
         assert.equal(await fs.readFile(target, 'utf8'), 'new proxy encoding from the same source');
         for (const path of sidecars.slice(0, 2)) await assert.rejects(fs.stat(path), {code:'ENOENT'});
         assert.ok(JSON.parse(await fs.readFile(sidecars[2])).queuedAt);
-        const full = await review();
+        // React's development double effect sends two reviews. A later one must not replace the token the dialog kept.
+        const [full] = await Promise.all([review(), review()]);
         assert.deepEqual(await confirm(full.token), {cleared:1});
         for (const path of results) await assert.rejects(fs.stat(path), {code:'ENOENT'});
         for (const [index,path] of results.entries()) await fs.writeFile(path,previousResults[index]);

@@ -141,7 +141,14 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
       token: { type: 'string', maxLength: 64 }, shotIds: ids,
       kinds: { type: 'array', minItems: 1, maxItems: processingKinds.length, uniqueItems: true, items: { enum: processingKinds } }
     } } },
-  }, request => catalogue.submitReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress))
+  }, async request => {
+    try { return await catalogue.submitReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress) }
+    // Only a partly cleared batch has an unknown outcome. Every earlier rejection changed nothing.
+    catch (error) {
+      const { status, outcome } = error as { status?: number; outcome?: string }
+      throw Object.assign(error as Error, { statusCode: status ?? (outcome === 'unknown' ? 500 : 409) })
+    }
+  })
   server.get('/api/library/orphans/review', () => catalogue.previewOrphanedData())
   server.post<{ Body: { token: string; fileIds: number[] } }>('/api/library/orphans', {
     schema: { body: { type: 'object', required: ['token', 'fileIds'], additionalProperties: false, properties: {

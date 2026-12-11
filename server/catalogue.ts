@@ -43,6 +43,8 @@ interface ReplacementCapture {
 interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
+const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
+const MAX_REPROCESS_REVIEWS = 8;
 
 export class LibraryCatalogue {
     private state: CatalogueState = { path: null, entries: [] };
@@ -66,7 +68,8 @@ export class LibraryCatalogue {
     private analysisRecords = new Map<string, ProcessingRecord & { requiresRebuild?: boolean }>();
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
-    private reprocessReview?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] };
+    // Keyed by token, so an overlapping review cannot replace the token another request returned.
+    private reprocessReviews = new Map<string, { location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] }>();
     private transfer = rsyncFile;
     private removeAsset = unlink;
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
@@ -536,21 +539,25 @@ export class LibraryCatalogue {
         }
         await this.validateLocation(location);
         if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Rebuild Shot Outputs again.');
-        const token = randomUUID();
-        this.reprocessReview = { token, location, entries, generation, created: Date.now() };
+        const token = randomUUID(), created = Date.now();
+        // Each dialog keeps the token it was given, even when two reviews overlap, as with React's
+        // development double effect. Expired and surplus reviews are dropped; each still revalidates on submit.
+        for (const [key, review] of this.reprocessReviews) if (created - review.created > REPROCESS_REVIEW_LIFETIME) this.reprocessReviews.delete(key);
+        this.reprocessReviews.set(token, { location, entries, generation, created });
+        for (const key of [...this.reprocessReviews.keys()].slice(0, -MAX_REPROCESS_REVIEWS)) this.reprocessReviews.delete(key);
         return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
     async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
         onProgress?: (progress: ReprocessProgress) => void) {
         if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
             throw new Error('Choose which outputs to rebuild.');
-        const review = this.reprocessReview;
-        if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000 ||
-            !ids.length || new Set(ids).size !== ids.length) throw new Error('Review Rebuild Shot Outputs again.');
+        const review = this.reprocessReviews.get(token);
+        if (!review || Date.now() - review.created > REPROCESS_REVIEW_LIFETIME ||
+            !ids.length || new Set(ids).size !== ids.length) throw new Error('Nothing was changed. Review Rebuild Shot Outputs again.');
         const selected = new Set(ids);
         const entries = review.entries.filter(entry => selected.has(entry.id));
         if (entries.length !== selected.size) throw new Error('Invalid reviewed shot selection.');
-        this.reprocessReview = undefined;
+        this.reprocessReviews.delete(token);
         let attempted = false;
         try {
             return await this.serialize(async () => {
