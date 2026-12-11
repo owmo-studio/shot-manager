@@ -77,7 +77,7 @@ export interface ExportedContent { lines: DigestLine[] | null; visual: DigestSpa
 const readingOrder = [
     "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
     "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
-    'Use Media/ for review and assembly. Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
+    'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
 ];
 const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',

@@ -182,7 +182,7 @@ if (!process.versions.electron) {
                 const review = await window.desktop.reviewLibrarySync(['${id}'], destination.token);
                 await window.desktop.startLibrarySync(review.token, ['${id}']);
             })()`);
-            assert.ok(!fs.existsSync(join(root, 'export', 'Metadata', 'resolve-import.csv')), 'Export waits for the missing proxy');
+            assert.ok(!fs.existsSync(join(root, 'export', 'Media', 'Metadata', 'resolve-import.csv')), 'Export waits for the missing proxy');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]:enabled')?.getAttribute('aria-checked') === 'false' &&
                 !!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
                 !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
@@ -274,7 +274,7 @@ if (!process.versions.electron) {
                 version:1,fingerprint:id,recipe:'small.en-dtw-v1',durationMs:300,stream:'0:a:0',outcome:'empty',
                 model:'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'});
             if (!testSpeech) remote();
-            await until(() => fs.existsSync(join(root, 'export', 'Metadata', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
+            await until(() => fs.existsSync(join(root, 'export', 'Media', 'Metadata', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
             const digest = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json')));

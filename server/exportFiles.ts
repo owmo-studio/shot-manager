@@ -8,10 +8,10 @@ import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
-// Context/ is for agents, Media/ holds the usable files, Metadata/ holds editor-specific data. Parents come first.
-const exportDirectories = ['Context', 'Context/Transcripts', 'Context/Frames', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Metadata'] as const;
+// Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/. Parents come first.
+const exportDirectories = ['Context', 'Context/Transcripts', 'Context/Frames', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'] as const;
 export const exportTranscriptsDirectory = 'Context/Transcripts';
-export const exportMetadataFilename = 'Metadata/resolve-import.csv';
+export const exportMetadataFilename = 'Media/Metadata/resolve-import.csv';
 export const exportDigestFilename = 'Context/digest.json';
 export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
 export function exportPath(root: string, name: string) {
