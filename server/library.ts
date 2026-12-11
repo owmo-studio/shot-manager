@@ -60,7 +60,10 @@ export function within(parent: string, child: string) {
 // an empty /Volumes/Share directory must never stand in for a disconnected share.
 export async function inspectLibrary(configured: string, sources: string[] = []): Promise<LibraryLocation> {
     if (!isAbsolute(configured) || configured.includes('\0')) throw new Error('Choose a Library folder in Configuration.');
-    const { stdout } = await execute('/sbin/mount', [], { timeout: 5000, maxBuffer: 1024 * 1024 });
+    // Listing mounts can stall briefly while an SMB share is busy. Try once more before
+    // reporting the Library unavailable; a missing mount still fails below.
+    const listMounts = () => execute('/sbin/mount', [], { timeout: 5000, maxBuffer: 1024 * 1024 });
+    const { stdout } = await listMounts().catch(async () => { await delay(1000); return listMounts(); });
     const mounts = stdout.split('\n').flatMap(line => {
         const match = /^(.*?) on (.*?) \(([^, )]+)/.exec(line);
         return match ? [{ device: match[1], path: match[2], type: match[3] }] : [];
