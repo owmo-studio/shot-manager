@@ -5,7 +5,6 @@ import type { LibraryDeleteReview } from '../../shared/library';
 import { errorMessage } from '../../shared/errors';
 import { dangerButton, inspectorDangerButton, secondaryButton } from './buttonStyles';
 import { ModalDialog } from './ModalDialog';
-import { ErrorDialog } from './ErrorDialog';
 
 export function DeleteButton({ shots, onClick }: { shots: VideoShot[]; onClick: () => void }) {
     return <button type="button" aria-label="Delete" title="Delete from Library" disabled={!shots.length || shots.some(shot => !shot.editable)} onClick={onClick} className={inspectorDangerButton}>
@@ -21,7 +20,6 @@ export function LibraryDeleteDialog({ shots, onClose }: { shots: VideoShot[]; on
     const [confirming, setConfirming] = useState(false);
     const deleting = useRef(false);
     const [error, setError] = useState<string | null>(null);
-    const [finishedError, setFinishedError] = useState<string | null>(null);
     const [excluded, setExcluded] = useState<string[]>([]);
     const clips = review?.clips ?? shots;
     const included = clips.filter(clip => !excluded.includes(clip.id));
@@ -39,18 +37,14 @@ export function LibraryDeleteDialog({ shots, onClose }: { shots: VideoShot[]; on
         deleting.current = true;
         setBusy(true); setError(null);
         try {
-            const result = await window.desktop.deleteLibraryClips(review.token, included.map(clip => clip.id));
-            if (result.errors.length) setFinishedError([
-                result.deleted.length ? `${result.deleted.length} ${result.deleted.length === 1 ? 'shot' : 'shots'} deleted.` : '',
-                ...result.errors.map(entry => `${entry.filename}: ${entry.message}`),
-            ].filter(Boolean).join('\n'));
-            else onClose();
+            // Delete continues in the background. Diagnostics logs each shot and the summary.
+            await window.desktop.deleteLibraryClips(review.token, included.map(clip => clip.id));
+            onClose();
         } catch (reason) {
             setError(errorMessage(reason, 'Could not delete shots.'));
             setReview(null); // Stale or failed reviews require a fresh confirmation.
         } finally { deleting.current = false; setBusy(false); setConfirming(false); }
     }
-    if (finishedError) return <ErrorDialog title="Delete error" message={finishedError} onDismiss={onClose} />;
     return <><ModalDialog titleId="delete-title" title="Ready to Delete?" busy={busy} onCancel={onClose}>
         <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>
         <p className="mt-2 text-sm text-zinc-500">Delete all associated Library files and their local metadata.</p>

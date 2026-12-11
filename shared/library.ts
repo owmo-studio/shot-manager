@@ -56,6 +56,7 @@ export interface LibraryDeleteReview {
     token: string;
     clips: { id: string; filename: string }[];
 }
+export interface LibraryDeleteStarted { shots: number }
 export interface LibraryDeleteResult {
     deleted: string[];
     errors: { id: string; filename: string; message: string }[];

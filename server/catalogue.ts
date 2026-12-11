@@ -25,7 +25,7 @@ import { analysisRecipe } from './shotAnalysis';
 import { transcriptSizeLimit, validateTranscript } from './transcript';
 import { ProcessingStore, withMetadataPublication, readProcessing, reviewProcessingReset, clearProcessingResults, withSourceInUse, type ProcessingRecord } from './libraryProcessing';
 import { attributesChanged, mergeAddedTags, receiptMatchesLibrary, thumbnailDraftChanged } from '../shared/clipState';
-import { hasLibraryMetadata, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
+import { forEachLimited, hasLibraryMetadata, listClipNames, listDeleteAssets, listOrphanAssets } from './libraryDeletion';
 import type { DeleteAsset, OrphanAsset } from './libraryDeletion';
 import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
@@ -72,6 +72,9 @@ export class LibraryCatalogue {
     private reprocessReviews = new Map<string, { location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] }>();
     private transfer = rsyncFile;
     private removeAsset = unlink;
+    private deleteJobs = Promise.resolve();
+    private deleteShutdown = new AbortController();
+    private deletingShots = 0;
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
         entries: { metadata: LibraryMetadata; assets: DeleteAsset[] }[] };
     private orphanReview?: { token: string; location: LibraryLocation; created: number; assets: OrphanAsset[] };
@@ -633,7 +636,10 @@ export class LibraryCatalogue {
         });
     }
 
-    deleteClips(token: string, ids: string[]): Promise<LibraryDeleteResult> {
+    // Confirmation validates and locks the shots, then their files are deleted in the background so the
+    // rest of the app keeps working. Progress and per-shot failures go to Diagnostics. Jobs run one at a
+    // time and the shots stay locked until their job finishes.
+    startDelete(token: string, ids: string[]): Promise<{ shots: number; done: Promise<LibraryDeleteResult> }> {
         return this.serialize(async () => {
             await this.load();
             const review = this.deleteReview;
@@ -641,54 +647,101 @@ export class LibraryCatalogue {
             if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !review.entries.some(entry => entry.metadata.id === id))) throw new Error('Invalid reviewed Delete selection.');
             const entries = review.entries.filter(entry => ids.includes(entry.metadata.id));
             if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these shots before deleting them.');
+            if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
             this.scanner.lockLibraryCommit(ids);
             try {
                 await this.validateLocation(review.location);
-                const current = await listDeleteAssets(review.location, ids);
-                // Preflight the whole selection before deleting any files.
-                if (this.state.path !== review.location.path || entries.some(entry => JSON.stringify(entry.assets) !== JSON.stringify(current.get(entry.metadata.id)))) throw new Error('Library files changed. Review Delete again.');
+                if (this.state.path !== review.location.path) throw new Error('Library changed. Review Delete again.');
                 await this.assertWritable?.(); // Local metadata must be writable too.
-                this.deleteReview = undefined;
-                const complete: typeof review.entries = [];
-                const result: LibraryDeleteResult = { deleted: [], errors: [] };
-                for (const entry of entries) {
-                    const { id, originalFilename: filename } = entry.metadata;
-                    try {
-                        // Keep the catalogue's publication marker until media deletion succeeds.
-                        const files = [...entry.assets].sort((a, b) => Number(a.name === `${id}.metadata.json`) - Number(b.name === `${id}.metadata.json`));
-                        for (const asset of files) {
-                            await this.validateLocation(review.location);
-                            const path = join(review.location.path, asset.name);
-                            if (await libraryFileIdentity(path) !== asset.identity) throw new Error('Library file changed. Review Delete again.');
-                            await this.removeAsset(path);
-                        }
-                        complete.push(entry);
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        this.verified.set(id, { path: review.location.path, error: `Delete incomplete: ${message}` });
-                        result.errors.push({ id, filename, message });
-                    }
-                }
-                if (complete.length) {
-                    const deleted = complete.map(entry => entry.metadata.id);
-                    try {
-                        await this.scanner.markLibraryDeleted(complete.map(entry => entry.metadata.fingerprint));
-                        await this.save({ ...this.state, entries: this.state.entries.filter(entry => !deleted.includes(entry.metadata.id)) });
-                        for (const id of deleted) this.verified.delete(id);
-                        result.deleted = deleted;
-                    } catch (error) {
-                        for (const entry of complete) {
-                            const message = `Library files were deleted, but the local record could not be updated: ${error instanceof Error ? error.message : String(error)}`;
-                            this.verified.set(entry.metadata.id, { path: review.location.path, error: message });
-                            result.errors.push({ id: entry.metadata.id, filename: entry.metadata.originalFilename, message });
-                        }
-                    }
-                    this.queue.libraryDeleted(review.location.path, deleted);
-                }
-                this.changed();
-                return result;
-            } finally { this.scanner.unlockIngest(ids); this.changed(); }
+            } catch (error) { this.scanner.unlockIngest(ids); this.changed(); throw error; }
+            this.deleteReview = undefined;
+            this.deletingShots += entries.length;
+            const done = this.deleteJobs.then(() => this.runDelete(review.location, entries, ids));
+            this.deleteJobs = done.then(() => undefined);
+            this.changed();
+            return { shots: entries.length, done };
         });
+    }
+
+    deleteClips(token: string, ids: string[]): Promise<LibraryDeleteResult> {
+        return this.startDelete(token, ids).then(job => job.done);
+    }
+
+    get deleting() { return this.deletingShots; }
+
+    private async runDelete(location: LibraryLocation, entries: NonNullable<typeof this.deleteReview>['entries'], ids: string[]) {
+        const log = (message: string) => this.onDiagnostic?.('Library Delete', message);
+        const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+        const total = entries.length;
+        const result: LibraryDeleteResult = { deleted: [], errors: [] };
+        const complete: typeof entries = [];
+        const incomplete = new Map<string, string>(); // Shots that lost some files before failing.
+        let notStarted = 0;
+        log(`Delete started: ${total} ${total === 1 ? 'shot' : 'shots'}`);
+        try {
+            // One name-only listing per job. A file added or removed since the review means other work
+            // touched the shot, so that shot is left alone.
+            let listed: Map<string, string[]> | undefined, listingError = '';
+            try { listed = await listClipNames(location, ids); }
+            catch (error) { listingError = `Library files could not be listed: ${text(error)}`; }
+            for (const [index, entry] of entries.entries()) {
+                const { id, originalFilename: filename } = entry.metadata;
+                if (this.deleteShutdown.signal.aborted) { notStarted = total - index; break; }
+                let removed = 0;
+                try {
+                    if (!listed) throw new Error(listingError);
+                    await this.validateLocation(location); // Once per shot.
+                    if (JSON.stringify(listed.get(id)) !== JSON.stringify(entry.assets.map(asset => asset.name))) throw new Error('Library files changed. Review Delete again.');
+                    const changed = () => new Error('Library file changed. Review Delete again.');
+                    // Check every reviewed file before deleting any of this shot's files.
+                    await forEachLimited(entry.assets, async asset => {
+                        if (await libraryFileIdentity(join(location.path, asset.name)) !== asset.identity) throw changed();
+                    });
+                    // Keep the catalogue's publication marker until media deletion succeeds.
+                    const files = [...entry.assets].sort((a, b) => Number(a.name === `${id}.metadata.json`) - Number(b.name === `${id}.metadata.json`));
+                    for (const asset of files) {
+                        const path = join(location.path, asset.name);
+                        if (await libraryFileIdentity(path) !== asset.identity) throw changed();
+                        await this.removeAsset(path);
+                        removed++;
+                    }
+                    complete.push(entry);
+                    log(`Deleted ${filename} (${index + 1} of ${total})`);
+                } catch (error) {
+                    result.errors.push({ id, filename, message: text(error) });
+                    if (removed) incomplete.set(id, text(error));
+                    log(`Delete failed for ${filename}: ${text(error)}`);
+                }
+            }
+            await this.serialize(async () => {
+                for (const [id, message] of incomplete) this.verified.set(id, { path: location.path, error: `Delete incomplete: ${message}` });
+                if (!complete.length) return;
+                const deleted = complete.map(entry => entry.metadata.id);
+                try {
+                    await this.scanner.markLibraryDeleted(complete.map(entry => entry.metadata.fingerprint));
+                    await this.save({ ...this.state, entries: this.state.entries.filter(entry => !deleted.includes(entry.metadata.id)) });
+                    for (const id of deleted) this.verified.delete(id);
+                    result.deleted = deleted;
+                } catch (error) {
+                    for (const entry of complete) {
+                        const message = `Library files were deleted, but the local record could not be updated: ${text(error)}`;
+                        this.verified.set(entry.metadata.id, { path: location.path, error: message });
+                        result.errors.push({ id: entry.metadata.id, filename: entry.metadata.originalFilename, message });
+                        log(`Delete failed for ${entry.metadata.originalFilename}: ${message}`);
+                    }
+                }
+                this.queue.libraryDeleted(location.path, deleted);
+            });
+        } catch (error) {
+            log(`Delete stopped: ${text(error)}`);
+        } finally {
+            this.scanner.unlockIngest(ids);
+            this.deletingShots -= total;
+            this.changed();
+        }
+        const stopped = notStarted ? `, ${notStarted} not started because the app is closing` : '';
+        log(`Delete finished: ${result.deleted.length} deleted, ${result.errors.length} failed${stopped}`);
+        return result;
     }
 
     private async validateOrphanLocation(location: LibraryLocation, signal?: AbortSignal) {
@@ -1145,5 +1198,6 @@ export class LibraryCatalogue {
         return details;
     }
     stopRefreshing() { this.scanShutdown.abort(); }
-    async close() { this.stopRefreshing(); await this.refreshRun; await this.pending; }
+    // A background Delete stops before its next shot, so no shot is left half-deleted by closing.
+    async close() { this.deleteShutdown.abort(); this.stopRefreshing(); await this.deleteJobs; await this.refreshRun; await this.pending; }
 }
