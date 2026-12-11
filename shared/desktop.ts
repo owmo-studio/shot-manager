@@ -87,7 +87,7 @@ export interface DesktopAPI {
   deleteLibraryClips: (token: string, shotIds: string[]) => Promise<LibraryDeleteStarted>
   setReprocessEnabled: (enabled: boolean) => Promise<void>
   onReprocessRequested: (listener: () => void) => () => void
-  reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>
+  reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[]; skipped?: { filename: string; reason: string }[] }>
   startReprocess: (token: string, ids: string[], kinds: ProcessingKind[]) => Promise<{ shots: number }>
   onReprocessProgress: (listener: (progress: ReprocessProgress) => void) => () => void
   onOrphanCleanupRequested: (listener: () => void) => () => void
