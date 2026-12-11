@@ -23,7 +23,7 @@ const cameraOrder = ['A', 'B', 'C', 'S'];
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
 export interface DigestLine { startMs: number; endMs: number; text: string; nonSpeech?: true }
 export interface DigestSpan { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
-export interface DigestPaths { media: string; proxy: string | null; subtitles: string | null; transcript: string | null; frames: string | null }
+export interface DigestPaths { media: string; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null }
 export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
@@ -76,11 +76,12 @@ export interface ExportedContent { lines: DigestLine[] | null; visual: DigestSpa
 
 const readingOrder = [
     "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
-    "Open a clip's Transcripts/ file, and its frames when paths.frames is set, only when the script needs that clip.",
+    "Open a clip's Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
     'Use Media/ for review and assembly. Context/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
 ];
 const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
+    frames: "Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
     clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
     takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
@@ -264,10 +265,19 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
         dialogue, angleDifferences, visual: spans, warnings };
 }
 
+export interface DigestFolder {
+    present: (path: string) => Promise<boolean>;
+    // The other angles' dialogue, from their transcripts in the export folder.
+    readLines: (id: string, entry: DigestClip) => Promise<DigestLine[] | null>;
+    // Frame images present for a clip, or null when its Frames folder is missing.
+    frameFiles: (id: string) => Promise<Set<string> | null>;
+    dropFrames: (id: string) => Promise<void>;
+}
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
-    sessionNotices: string[], present: (path: string) => Promise<boolean>, readLines: (id: string, entry: DigestClip) => Promise<DigestLine[] | null>) {
+    sessionNotices: string[], folder: DigestFolder) {
+    const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
     notices.push(...sessionNotices);
@@ -277,9 +287,14 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         const media = entry?.paths?.media;
         if (typeof media !== 'string' || !entry.attributes || !entry.technical || !await present(media)) {
             notices.push(`Dropped ${name(key, entry)}: ${typeof media === 'string' ? media : 'its media'} is no longer in the export folder.`);
+            if (/^[a-f0-9]{64}$/.test(key)) {
+                try { await folder.dropFrames(key); }
+                catch (error) { notices.push(`${name(key, entry)}: its Frames folder could not be removed. ${error instanceof Error ? error.message : String(error)}`); }
+            }
             continue;
         }
-        for (const role of ['proxy', 'subtitles', 'transcript', 'frames'] as const) {
+        delete (entry.paths as unknown as Record<string, unknown>).frames;
+        for (const role of ['proxy', 'subtitles', 'transcript', 'thumbnail'] as const) {
             const path: unknown = entry.paths[role];
             if (path === null || path === undefined) { entry.paths[role] = null; continue; }
             if (typeof path !== 'string' || !await present(path)) {
@@ -331,6 +346,14 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         }
         for (const [, entry] of group.members) entry.take = group.label;
         takes.push([group.label, take]);
+    }
+    // Other clips' frame links must still resolve. One folder listing per clip.
+    for (const [, take] of takes) for (const [label, angle] of Object.entries(take.angles)) {
+        if (angle.clip === id || !take.visual[label]?.some(span => span.frame)) continue;
+        const files = await folder.frameFiles(angle.clip);
+        let missing = 0;
+        for (const span of take.visual[label]) if (span.frame && !files?.has(span.frame)) { span.frame = null; missing++; }
+        if (missing) notices.push(`${name(angle.clip, clips.get(angle.clip)!)}: ${missing} frame ${missing === 1 ? 'image is' : 'images are'} no longer in the export folder.`);
     }
     const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();

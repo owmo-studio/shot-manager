@@ -9,8 +9,8 @@ import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
 import type { ExportClipPlan, ExportFormatter, SourceTiming } from './exportPlan';
-import { checkExportDirectories, checkReviewedMedia, exportDigestFilename, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, inspectExportDirectories, publishExportFile, readExportDocument, readExportOwner } from './exportFiles';
-import type { ExportDirectories } from './exportFiles';
+import { checkExportDirectories, checkExportFrames, checkReviewedMedia, exportDigestFilename, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportOwner, removeExportFile, removeExportFrames } from './exportFiles';
+import type { ExportDirectories, ExportFrames } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
@@ -18,14 +18,15 @@ import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
 import { audioStreams, dialogueLines, digestClip, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
-import { formatTranscript, transcriptSizeLimit, validateTranscript } from './transcript';
+import { formatTranscript, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
+import { exportFrameImages } from './visualSampling';
 import { rsyncFile } from './rsync';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
 
 interface FileCopy { from: string; to: string; sourceIdentity: string; targetIdentity: string | null; bytes: number; transferred?: boolean }
 interface Capture { insights?: { from: string; identity?: string }; subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null };
-    transcript?: { name: string; to: string; target: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
+    transcript?: { name: string; to: string; target: string | null }; frames?: ExportFrames; thumbnail?: { from: string; identity: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
 interface Review { view: SyncReview; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
@@ -143,6 +144,11 @@ export class LibrarySync {
                     if (transcriptTarget && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
                     if (transcriptTarget) this.protectOriginal(transcriptTo, transcriptTarget, await exportFileIdentity(from, library) ?? '');
                     capture.transcript = { name: transcriptName, to: transcriptTo, target: transcriptTarget };
+                    // Frame images are extracted from the proxy during Export. The thumbnail is copied as chosen.
+                    capture.frames = await inspectExportFrames(destination.path, id, destination);
+                    if (Object.keys(capture.frames.files).length && !sourceFile.targetIdentity) throw new Error('Exported frames already exist without their source. Choose another destination.');
+                    const thumbnail = join(library.path, libraryAssetName(id, 'thumb', 'jpg'));
+                    capture.thumbnail = { from: thumbnail, identity: await libraryFileIdentity(thumbnail) };
                     const insights = proxyFile.sourceIdentity ? await completedInsights(library, id) : undefined;
                     capture.insights = { from: join(library.path, id + '.insights.json'), identity: insights?.identity };
                     if (!result || !insights) {
@@ -176,6 +182,9 @@ export class LibrarySync {
         if (!subtitle || !transcript || subtitle.source && await libraryFileIdentity(subtitle.from) !== subtitle.source ||
             await exportFileIdentity(subtitle.to, undefined, destination) !== subtitle.target ||
             await exportFileIdentity(transcript.to, undefined, destination) !== transcript.target) throw new Error('Transcript changed after review. Review Export again.');
+        if (!capture.frames || !capture.thumbnail || await libraryFileIdentity(capture.thumbnail.from) !== capture.thumbnail.identity)
+            throw new Error('Thumbnail changed after review. Review Export again.');
+        await checkExportFrames(destination.path, capture.id, capture.frames, destination);
         for (const file of capture.files) {
             if (file.sourceIdentity) checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, library));
             const target = await exportFileIdentity(file.to, undefined, destination);
@@ -369,18 +378,54 @@ export class LibrarySync {
                         };
                         transcriptCopy.target = await publishExportFile(review.destination.path, transcriptCopy.name, asset.bytes, transcriptCopy.target, signal, publicationGuard, review.destination);
                         if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, publicationGuard, review.destination);
+                        const warnings: string[] = [];
+                        // One image per visual description, from the reviewed proxy at the analysed frame, plus the chosen thumbnail.
+                        const visual = visualSpans(insights.report.visual?.result?.frames ?? [], insights.report.durationMs);
+                        const frames = capture.frames!, proxy = capture.files[1], frameGuard = () => guard(signal);
+                        await checkExportFrames(review.destination.path, capture.id, frames, review.destination, frameGuard);
+                        let images = new Map<number, Buffer>();
+                        if (visual.length) {
+                            try {
+                                const source = await inspectProxySource(proxy.from, signal);
+                                const start = Number.isFinite(source.pictureStart) && source.durationSeconds > 0 ? source.pictureStart : (await packetPictureInterval(proxy.from, signal)).pictureStart;
+                                images = await exportFrameImages(proxy.from, visual.map(span => span.frameMs), start, signal);
+                            } catch (error) {
+                                signal.throwIfAborted(); images.clear();
+                                warnings.push(`Frame images were not exported: ${error instanceof Error ? error.message : String(error)}`);
+                            }
+                            checkReviewedMedia(proxy.from, proxy.sourceIdentity, await exportFileIdentity(proxy.from, review.library));
+                        }
+                        const written = new Set<string>();
+                        for (const [timeMs, bytes] of images) {
+                            const name = frameImageName(capture.id, timeMs);
+                            frames.files[name] = (await publishExportFile(review.destination.path, name, bytes, frames.files[name] ?? null, signal, frameGuard, review.destination))!;
+                            written.add(name);
+                        }
+                        for (const span of visual) span.frame = images.has(span.frameMs) ? frameImageName(capture.id, span.frameMs) : null;
+                        let thumbnail: string | null = null;
+                        if (capture.thumbnail!.identity) {
+                            const asset = await readLibraryAsset(review.library, capture.id, 'thumb', 'jpg', 4 * 1024 * 1024);
+                            if (asset.identity !== capture.thumbnail!.identity) throw new Error('Thumbnail changed after review. Review Export again.');
+                            thumbnail = frameImageName(capture.id, 'thumb');
+                            frames.files[thumbnail] = (await publishExportFile(review.destination.path, thumbnail, asset.bytes, frames.files[thumbnail] ?? null, signal, frameGuard, review.destination))!;
+                            written.add(thumbnail);
+                        } else warnings.push('The Library has no thumbnail for this clip.');
+                        // Re-export replaces the clip's frames, so images for descriptions that no longer exist are removed.
+                        for (const [name, identity] of Object.entries(frames.files)) {
+                            if (written.has(name)) continue;
+                            await removeExportFile(review.destination.path, name, identity, frameGuard, review.destination);
+                            delete frames.files[name];
+                        }
                         let streams = null;
                         try { streams = audioStreams(await readEmbeddedSnapshot(review.library, capture.id), !!insights.report.audio); }
                         catch { signal.throwIfAborted(); }
-                        const warnings: string[] = [];
                         if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
                         if (cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
                         if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
                         const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
-                            paths: { media: plan.source, proxy: plan.proxy, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, frames: null } });
+                            paths: { media: plan.source, proxy: plan.proxy, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail } });
                         const lines = dialogueLines(transcript, capture.id);
-                        const visual = visualSpans(insights.report.visual?.result?.frames ?? [], insights.report.durationMs);
                         // Other angles of a take are read from the transcripts already in this export folder.
                         const exportedLines = async (id: string, entry: DigestClip) => {
                             if (typeof entry.paths.transcript !== 'string') return null;
@@ -389,8 +434,11 @@ export class LibrarySync {
                                 return copy.content === undefined ? null : dialogueLines(JSON.parse(copy.content), id);
                             } catch { signal.throwIfAborted(); return null; }
                         };
-                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped,
-                            name => exportFilePresent(review.destination.path, name), exportedLines);
+                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped, {
+                            present: name => exportFilePresent(review.destination.path, name), readLines: exportedLines,
+                            frameFiles: async id => { try { return await exportFrameNames(review.destination.path, id); } catch { signal.throwIfAborted(); return null; } },
+                            dropFrames: id => removeExportFrames(review.destination.path, id, frameGuard, review.destination),
+                        });
                         // Publish the digest and the row only after this clip's media has succeeded.
                         await publishExportFile(review.destination.path, exportDigestFilename, digestContent, digest.identity, signal, publicationGuard, review.destination);
                         await publishExportFile(review.destination.path, exportMetadataFilename,

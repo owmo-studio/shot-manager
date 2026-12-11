@@ -40,7 +40,9 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             else Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
                 recognition: { transcription: [{ text: '[BLANK_AUDIO]', tokens: [{ text: ' [BLANK_AUDIO]', t_dtw: 1 }] }] } });
             await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
-            await fs.writeFile(join(library, `${id}.proxy.mov`), `proxy-${id[0]}`);
+            // The first clip has a playable proxy, so its frame images can be extracted.
+            if (id === ids[0]) await fs.copyFile(fixtureSources[0].path, join(library, `${id}.proxy.mov`));
+            else await fs.writeFile(join(library, `${id}.proxy.mov`), `proxy-${id[0]}`);
             require('./insights-fixture.cjs').completeAnalysis(library,id);
             if (id === ids[0]) {
                 const location = join(library,id+'.insights.json');
@@ -83,7 +85,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal((await fs.readdir(destination)).length, 0, 'Rejected selection queues nothing');
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.deepEqual((await queue.status()).tasks.sync, { completed: 1, total: 1, percent: 100 }, 'Completed Export progress is retained until the next work session');
-        assert.deepEqual((await fs.readdir(destination)).sort(), ['Context', 'Media', 'Transcripts'], 'Agent and Resolve files have their own folders');
+        assert.deepEqual((await fs.readdir(destination)).sort(), ['Context', 'Frames', 'Media', 'Transcripts'], 'Agent and Resolve files have their own folders');
+        assert.deepEqual(await fs.readdir(join(destination,'Frames',ids[0])), ['000000000.jpg', 'thumb.jpg'], 'One frame per visual description and the thumbnail');
+        assert.deepEqual(await fs.readFile(join(destination,'Frames',ids[0],'thumb.jpg')), original.get(`${ids[0]}.thumb.jpg`));
+        assert.deepEqual((await fs.readFile(join(destination,'Frames',ids[0],'000000000.jpg'))).subarray(0, 2), Buffer.from([255, 216]), 'Frames are JPEG images');
         assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['digest.json', 'resolve-import.csv']);
         assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Proxy', 'Subtitles'].sort());
         assert.deepEqual(await fs.readFile(join(destination,'Media',`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
@@ -97,11 +102,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
         assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
         assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello' }] }, 'Dialogue is listed once per take, in sentences');
-        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing]), [[0, 1000, 0, detailFrame.description, detailFrame.framing]], 'A visual span runs to the clip end');
+        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
-        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Transcripts/${ids[0]}.json`, frames: null });
+        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Transcripts/${ids[0]}.json`, thumbnail: `Frames/${ids[0]}/thumb.jpg` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
         assert.equal(JSON.stringify(digest).includes('findings'), false, 'Tag-selection internals stay in the Library');
         const subtitleFile = join(destination, 'Media', 'Subtitles', ids[0] + '.srt');

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
@@ -8,7 +8,7 @@ import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
-const exportDirectories = ['Context', 'Transcripts', 'Media', 'Media/Proxy', 'Media/Subtitles'] as const;
+const exportDirectories = ['Context', 'Transcripts', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Frames'] as const;
 export const exportMetadataFilename = 'Context/resolve-import.csv';
 export const exportDigestFilename = 'Context/digest.json';
 export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
@@ -80,6 +80,56 @@ export function checkReviewedMedia(path: string, expected: string, actual: strin
     throw new Error(`The reviewed Library ${role} changed (${changed.join(', ')}). Review Export again.`);
 }
 
+// Frames/<id>/ holds the clip's thumbnail and one image per visual description, named by
+// zero-padded milliseconds. Only these names are managed; other files there are left alone.
+const frameImage = /^(?:thumb|\d{9})\.jpg$/;
+export const frameImageName = (id: string, timeMs: number | 'thumb') => `Frames/${id}/${timeMs === 'thumb' ? 'thumb' : String(timeMs).padStart(9, '0')}.jpg`;
+export interface ExportFrames { directory: string | null; files: Record<string, string> }
+export async function inspectExportFrames(root: string, id: string, location?: LibraryLocation): Promise<ExportFrames> {
+    const path = exportPath(root, `Frames/${id}`), directory = await directoryIdentity(path);
+    const files: Record<string, string> = {};
+    if (!directory) return { directory, files };
+    for (const name of (await readdir(path)).filter(name => frameImage.test(name)).sort()) {
+        const identity = await exportFileIdentity(join(path, name), undefined, location);
+        if (identity) files[`Frames/${id}/${name}`] = identity;
+    }
+    if (await directoryIdentity(path) !== directory) throw new Error('Export folder changed. Review Export again.');
+    return { directory, files };
+}
+// The digest only needs to know which frame images are still present.
+export async function exportFrameNames(root: string, id: string) {
+    const path = exportPath(root, `Frames/${id}`);
+    if (!await directoryIdentity(path)) return null;
+    return new Set((await readdir(path)).filter(name => frameImage.test(name)).map(name => `Frames/${id}/${name}`));
+}
+// Confirm the clip's frames are as reviewed, creating the folder after its parent was checked.
+export async function checkExportFrames(root: string, id: string, expected: ExportFrames, location?: LibraryLocation, beforeCreate?: () => Promise<void>) {
+    const current = await inspectExportFrames(root, id, location);
+    if (current.directory !== expected.directory || JSON.stringify(current.files) !== JSON.stringify(expected.files))
+        throw new Error('Exported frames changed after review. Review Export again.');
+    if (!beforeCreate || current.directory) return;
+    await beforeCreate();
+    try { await mkdir(exportPath(root, `Frames/${id}`)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    expected.directory = await directoryIdentity(exportPath(root, `Frames/${id}`));
+    if (!expected.directory) throw new Error('Export folder is unavailable.');
+}
+// Remove one managed export file only if it is still the file that was reviewed or written.
+export async function removeExportFile(root: string, name: string, expected: string, guard: () => Promise<void>, location?: LibraryLocation) {
+    await guard();
+    const path = exportPath(root, name);
+    if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
+    await unlink(path);
+}
+// A clip dropped from the digest loses its frames. The folder is removed only once empty.
+export async function removeExportFrames(root: string, id: string, guard: () => Promise<void>, location?: LibraryLocation) {
+    const frames = await inspectExportFrames(root, id, location);
+    if (!frames.directory) return;
+    for (const [name, identity] of Object.entries(frames.files)) await removeExportFile(root, name, identity, guard, location);
+    await guard();
+    if (await directoryIdentity(exportPath(root, `Frames/${id}`)) !== frames.directory) throw new Error('Export folder changed.');
+    try { await rmdir(exportPath(root, `Frames/${id}`)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' && (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+}
 export async function readExportDocument(root: string, name: string, location?: LibraryLocation, sizeLimit = 16 * 1024 * 1024) {
     const path = exportPath(root, name), identity = await exportFileIdentity(path, undefined, location);
     if (!identity) return { identity, content: undefined };

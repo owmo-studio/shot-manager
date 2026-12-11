@@ -142,3 +142,21 @@ export async function extractFrames(input: string, scratch: string, duration: nu
     }));
     return {frames, warnings};
 }
+
+// Export one JPEG per described frame, at the analysis size and quality. Times are milliseconds
+// from the first picture and were rounded from the frame's timestamp, so seeking to half a
+// millisecond earlier lands on that same frame.
+export async function exportFrameImages(input: string, timesMs: number[], pictureStart: number, signal: AbortSignal) {
+    if (!Number.isFinite(pictureStart)) throw new Error('Unknown picture timing.');
+    const images = new Map<number, Buffer>();
+    for (const timeMs of [...new Set(timesMs)].sort((a, b) => a - b)) {
+        signal.throwIfAborted();
+        const seconds = Math.max(0, pictureStart + (timeMs - 0.5) / 1000);
+        const { stdout } = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-seek_timestamp', '1', '-ss', seconds.toFixed(6), '-i', input,
+            '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", '-q:v', '3', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
+            { signal, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
+        if (!stdout.length) throw new Error(`No picture at ${timeMs} ms.`);
+        images.set(timeMs, stdout);
+    }
+    return images;
+}
