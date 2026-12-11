@@ -142,8 +142,25 @@ Both toggles remember your choice for the session. Restart Shot Manager after in
 
 ### Export
 
-Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or completed Analysis. Ready shots export first. Every exported shot includes `Insights/<fingerprint>.json` with its committed attributes, relative artifact paths, clip-relative millisecond observations and warnings. Speech produces a source-aligned subtitle file in `Transcripts/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. When each export starts it uses the latest committed Library metadata. Sources use the full shot fingerprint and their source extension, and matching proxies use `Proxy/<fingerprint>.mov`. For DaVinci Resolve, `_metadata.csv` matches shots by the exported source filename and includes a readable Clip Name based on the original camera filename. Re-exporting into a folder with files under the previous naming scheme keeps those files and their CSV rows.
+Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or completed Analysis. Ready shots export first. When each export starts it uses the latest committed Library metadata. Every export writes this layout:
 
-When importing `_metadata.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
+```
+<export folder>/
+  Context/
+    digest.json            summary of every exported shot for an editing agent
+    resolve-import.csv     clip metadata for DaVinci Resolve
+  Transcripts/
+    <fingerprint>.json     full Whisper output, copied unchanged from the Library
+  Media/
+    <fingerprint>.<ext>    original source
+    Proxy/<fingerprint>.mov
+    Subtitles/<fingerprint>.srt
+```
+
+Give an agent `Context/digest.json` first. It states its schema version, export time, reading order and time conventions. Clips are keyed by fingerprint and list committed attributes, device, duration, frame rate, resolution, start timecode, audio streams with the analysed stream and channel, Analysis status and warnings, dialogue sentences and visual spans. Times are milliseconds from the clip’s first frame, and paths are relative to the export folder. Exporting more shots into the same folder merges them into the digest by fingerprint. Each export removes entries whose media is no longer in the folder and lists them under `warnings`. Sound events and tag selection details stay in the Library.
+
+Speech produces a source-aligned subtitle file in `Media/Subtitles/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. Sources use the full shot fingerprint and their source extension. For DaVinci Resolve, `Context/resolve-import.csv` matches shots by the exported source filename in `Media/` and includes a readable Clip Name based on the original camera filename. Exporting into a folder from an earlier version leaves its files and `_metadata.csv` in place and writes the new layout beside them. Choose a new folder for a clean export.
+
+When importing `Context/resolve-import.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 
 Use the first merge option to import populated cells and preserve existing values for blank cells. Choose the second option when blank cells should clear those fields in Resolve.

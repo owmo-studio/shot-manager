@@ -624,12 +624,14 @@ if (!process.versions.electron) {
             await until(()=>js(`!!document.querySelector('dialog [data-sync-included]') && Array.from(document.querySelectorAll('dialog button')).find(el=>el.textContent.trim()==='Export')?.disabled===false`),'Export plan ready');
             await screenshot("sync-review");
             await click('Export');
-            await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(root,'destination','_metadata.csv')),'Resolve Export completes');
+            await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(root,'destination','Context','resolve-import.csv')),'Resolve Export completes');
             const exportBase=publishedId;
-            assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['_metadata.csv','Insights','Proxy',`${exportBase}.mp4`].sort());
-            for(const [name,role] of [[`${exportBase}.mp4`,'source.mp4'],[`Proxy/${exportBase}.mov`,'proxy.mov']]) assert.deepEqual(fs.readFileSync(join(root,'destination',name)),fs.readFileSync(join(root,'library',`${publishedId}.${role}`)));
+            assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['Context','Media','Transcripts']);
+            assert.deepEqual(fs.readdirSync(join(root,'destination','Context')).sort(),['digest.json','resolve-import.csv']);
+            assert.deepEqual(fs.readdirSync(join(root,'destination','Media')).sort(),['Proxy',`${exportBase}.mp4`].sort());
+            for(const [name,role] of [[`Media/${exportBase}.mp4`,'source.mp4'],[`Media/Proxy/${exportBase}.mov`,'proxy.mov'],[`Transcripts/${exportBase}.json`,'transcript.json']]) assert.deepEqual(fs.readFileSync(join(root,'destination',name)),fs.readFileSync(join(root,'library',`${publishedId}.${role}`)));
             assert.ok(!fs.existsSync(join(root,'destination','Metadata')),'Export does not create a Metadata folder');
-            const manifest=fs.readFileSync(join(root,'destination','_metadata.csv'),'utf8');
+            const manifest=fs.readFileSync(join(root,'destination','Context','resolve-import.csv'),'utf8');
             assert.ok(manifest.startsWith('File Name,Clip Directory,Clip Name,'));
             assert.ok(manifest.includes(`\r\n${exportBase}.mp4,`),'CSV matches exported media filename');
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'scene',operation:'set',value:'Pending Export test'})`);

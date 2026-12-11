@@ -50,7 +50,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             }
             await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
         }
-        const metadataFile=join(destination,'_metadata.csv');
+        const metadataFile=join(destination,'Context','resolve-import.csv'), digestFile=join(destination,'Context','digest.json');
+        const readDigest = async (folder = destination) => JSON.parse(await fs.readFile(join(folder,'Context','digest.json'),'utf8'));
         const original = new Map(await Promise.all((await fs.readdir(library)).map(async name => [name, await fs.readFile(join(library, name))])));
         const inspect = () => inspectLibrary(library);
         scanner = new ShotScanner(join(cache, 'thumbnails'), undefined, join(cache, 'metadata.json'));
@@ -76,36 +77,46 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(blankShot.mediaReadiness.state, 'filled');
         await catalogue.update([ids[1]], { field: 'notes', operation: 'set', value: 'Pending' });
         let r = await review(ids);
-        assert.equal(r.clips[0].outputFilename, `${ids[0]}.mp4`);
+        assert.equal(r.clips[0].outputFilename, `Media/${ids[0]}.mp4`);
         assert.match(r.clips[1].issue, /Commit or Revert/);
         await assert.rejects(sync.submit(r.token, ids), /Exclude/);
         assert.equal((await fs.readdir(destination)).length, 0, 'Rejected selection queues nothing');
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.deepEqual((await queue.status()).tasks.sync, { completed: 1, total: 1, percent: 100 }, 'Completed Export progress is retained until the next work session');
-        assert.deepEqual((await fs.readdir(destination)).sort(), [`${ids[0]}.mp4`, '_metadata.csv', 'Proxy', 'Transcripts', 'Insights'].sort(), 'Source is directly in the chosen folder');
-        assert.deepEqual(await fs.readFile(join(destination,`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
-        assert.deepEqual(await fs.readFile(join(destination,'Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
-        assert.equal(await fs.stat(join(destination,'Metadata')).catch(()=>null),null,'No metadata subfolder is created');
-        const exportedInsights = JSON.parse(await fs.readFile(join(destination,'Insights',ids[0]+'.json'),'utf8'));
-        assert.deepEqual(exportedInsights.visual.result.frames, [detailFrame]);
-        assert.deepEqual(exportedInsights.attributes.tags, []);
-        const subtitleFile = join(destination, 'Transcripts', ids[0] + '.srt');
+        assert.deepEqual((await fs.readdir(destination)).sort(), ['Context', 'Media', 'Transcripts'], 'Agent and Resolve files have their own folders');
+        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['digest.json', 'resolve-import.csv']);
+        assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Proxy', 'Subtitles'].sort());
+        assert.deepEqual(await fs.readFile(join(destination,'Media',`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
+        assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
+        assert.deepEqual(await fs.readFile(join(destination,'Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
+        let digest = await readDigest();
+        assert.equal(digest.schemaVersion, 1);
+        assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
+        const exported = digest.clips[ids[0]];
+        assert.deepEqual(exported.visual.spans.map(span => [span.startMs, span.frameMs, span.description, span.framing]), [[0, 0, detailFrame.description, detailFrame.framing]]);
+        assert.deepEqual(exported.attributes.tags, []);
+        assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
+        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Transcripts/${ids[0]}.json`, frames: null });
+        for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
+        assert.equal(JSON.stringify(digest).includes('findings'), false, 'Tag-selection internals stay in the Library');
+        const subtitleFile = join(destination, 'Media', 'Subtitles', ids[0] + '.srt');
         assert.match(await fs.readFile(subtitleFile, 'utf8'), /00:01:00,037 --> 00:01:00,127\nHello/);
         let rows=await parseCSV(metadataFile);
-        assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],destination);
+        assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],join(destination,'Media'));
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
         for(const field of ['Description','Scene','Camera #','Good Take','Comments','Keywords','Identity','Rank']) assert.equal(rows[0][field],'','Optional metadata stays blank');
         assert.equal(rows[0]['Start TC'], '00:00:59;29');
         assert.equal(rows[0]['End TC'], '00:01:00;04');
         const firstManifest=await fs.readFile(metadataFile);
         r = await review([ids[0]]); assert.equal(r.clips[0].mode, 'replace');
-        const destinationFile = join(destination, `${ids[0]}.mp4`);
+        const destinationFile = join(destination, 'Media', `${ids[0]}.mp4`);
         const librarySource = join(library, `${ids[0]}.source.mp4`);
         const before = await fs.stat(destinationFile);
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'rsync quick check avoids recopying');
-        assert.deepEqual((await fs.readdir(destination)).filter(name=>name.endsWith('.csv')),['_metadata.csv'],'Repeated exports keep one CSV');
+        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(),['digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
         assert.deepEqual(await fs.readFile(metadataFile),firstManifest,'Re-export updates the same row without duplicates');
+        assert.deepEqual(Object.keys((await readDigest()).clips), [ids[0]], 'Re-export never duplicates a digest clip');
         r = await review([ids[0]]);
         await fs.writeFile(destinationFile, 'Changed after review');
         await assert.rejects(sync.submit(r.token, [ids[0]]), /Destination files changed/);
@@ -154,8 +165,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal((await queue.status()).exportCurrent.id, ids[0], 'Import Stop cannot cancel a Library Export');
         await queue.cancel([ids[0]], 'sync'); gate = undefined; await idle();
         assert.equal(aborts, 1); assert.equal((await catalogue.snapshot()).shots.find(s => s.id === ids[0]).editable, true);
-        assert.ok(await fs.stat(join(destination, `${ids[1]}.mp4`)), 'Unrelated appended clip completes');
-        const blankSrt = join(destination,'Transcripts',ids[1]+'.srt');
+        assert.ok(await fs.stat(join(destination, 'Media', `${ids[1]}.mp4`)), 'Unrelated appended clip completes');
+        const blankSrt = join(destination,'Media','Subtitles',ids[1]+'.srt');
         await assert.rejects(fs.stat(blankSrt), {code:'ENOENT'});
         const oldSrt = '1\n00:00:00,010 --> 00:00:00,100\n[BLANK_AUDIO]\n';
         await fs.writeFile(blankSrt,oldSrt);
@@ -191,9 +202,9 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.ok((await catalogue.snapshot()).shots.every(s => s.editable && !s.ingestState), 'Failures unlock; exports do not create Commit state');
         // Subfolder replacement and symlinks must not redirect writes.
         r = await review([ids[0]]);
-        await fs.rename(join(destination,'Proxy'),join(destination,'Proxy-saved'));await fs.mkdir(join(destination,'Proxy'));
+        await fs.rename(join(destination,'Media','Proxy'),join(destination,'Media','Proxy-saved'));await fs.mkdir(join(destination,'Media','Proxy'));
         await assert.rejects(sync.submit(r.token,[ids[0]]),/Export folder changed/);
-        await fs.rmdir(join(destination,'Proxy'));await fs.rename(join(destination,'Proxy-saved'),join(destination,'Proxy'));
+        await fs.rmdir(join(destination,'Media','Proxy'));await fs.rename(join(destination,'Media','Proxy-saved'),join(destination,'Media','Proxy'));
         const outside=join(root,'outside');await fs.mkdir(outside);
         const savedCSV=join(root,'saved.csv');await fs.rename(metadataFile,savedCSV);
         const outsideCSV=join(outside,'external.csv');await fs.copyFile(savedCSV,outsideCSV);
@@ -215,8 +226,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const legacyBase = `Camera-${ids[0][0]}__${ids[0].slice(0,8)}`;
         const legacyPath=join(destination,'Metadata',`${legacyBase}.metadata.json`);
         await fs.writeFile(legacyPath,'{broken');
-        const legacySource = join(destination, `${legacyBase}.mp4`);
-        const legacyProxy = join(destination, 'Proxy', `${legacyBase}.mov`);
+        const legacySource = join(destination, `${ids[0]}.mp4`);
+        await fs.mkdir(join(destination, 'Proxy')); await fs.mkdir(join(destination, 'Insights'));
+        const legacyProxy = join(destination, 'Proxy', `${ids[0]}.mov`);
+        const legacyInsights = join(destination, 'Insights', `${ids[0]}.json`); await fs.writeFile(legacyInsights, '{broken');
+        const legacyCSVFile = join(destination, '_metadata.csv'); await fs.writeFile(legacyCSVFile, 'old flat CSV');
         const legacyRow = firstManifest.toString().split('\r\n')[1].replace(`${ids[0]}.mp4,`, `${legacyBase}.mp4,`);
         await fs.copyFile(librarySource, legacySource);
         await fs.copyFile(join(library, `${ids[0]}.proxy.mov`), legacyProxy);
@@ -230,22 +244,24 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(await fs.readFile(legacyCSV,'utf8'),'old dated CSV');
         assert.deepEqual(await fs.readFile(legacySource), original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(legacyProxy), original.get(`${ids[0]}.proxy.mov`));
+        assert.equal(await fs.readFile(legacyInsights, 'utf8'), '{broken');
+        assert.equal(await fs.readFile(legacyCSVFile, 'utf8'), 'old flat CSV');
         assert.deepEqual(await parseCSV(metadataFile), previousExports, 'Re-export preserves rows for previously exported names');
         // A subfolder redirected during rsync must also block subsequent publication.
         let redirectedStarted; const redirectedActive=new Promise(resolve=>{redirectedStarted=resolve;});gate=true;entered=redirectedStarted;
         await submit([ids[0]]);await redirectedActive;
-        await fs.rename(join(destination,'Proxy'),join(destination,'Proxy-saved'));await fs.symlink(outside,join(destination,'Proxy'));
+        await fs.rename(join(destination,'Media','Proxy'),join(destination,'Media','Proxy-saved'));await fs.symlink(outside,join(destination,'Media','Proxy'));
         gate();await idle();
         assert.match((await queue.status()).errors.at(-1).message,/real directories/);
         assert.deepEqual(await fs.readdir(outside),[],'Transfer never follows a newly redirected export directory');
-        await fs.unlink(join(destination,'Proxy'));await fs.rename(join(destination,'Proxy-saved'),join(destination,'Proxy'));
+        await fs.unlink(join(destination,'Media','Proxy'));await fs.rename(join(destination,'Media','Proxy-saved'),join(destination,'Media','Proxy'));
         // Formatting preserves multiline/quoted values and source format, including blank fields.
         const full=validateLibraryMetadata(JSON.parse(original.get(`${ids[0]}.metadata.json`)),ids[0]);
         Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',notes:'First line\nSecond \"quoted\" line',tags:['b-roll','synth']});
-        const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`${ids[0]}.mov`);
+        const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`Media/${ids[0]}.mov`);
         const csvFixture=join(root,'format.csv'),csvText=resolveFormatter.manifest([formatted],destination);
         assert.ok(csvText.startsWith('File Name,Clip Directory,Clip Name,'),'Resolve matching headers are plain text');
-        assert.ok(csvText.split('\r\n')[1].startsWith(formatted.source+','),'Resolve matching filenames are not unnecessarily quoted');
+        assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
         assert.deepEqual(csvHeaders.slice(-7),['Identity','Project','Sequence','Shot','Take','Camera','Rank'],'Custom headers match the user-facing Resolve fields');
@@ -278,11 +294,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
         const renamed = resolveFormatter.clip({ ...full, originalFilename: 'Renamed clip.MOV' }, 'mov');
         assert.equal(renamed.source, formatted.source);
-        assert.equal(renamed.proxy, `Proxy/${ids[0]}.mov`);
+        assert.equal(renamed.proxy, `Media/Proxy/${ids[0]}.mov`);
         assert.ok(renamed.fields['Clip Name'].endsWith(' · Renamed clip'));
         assert.throws(()=>exportPath(destination,'../outside'));assert.throws(()=>exportPath(destination,'/absolute'));
         // Existing media identifies its owner without an app metadata sidecar.
-        const proxyFile = join(destination, 'Proxy', `${ids[0]}.mov`);
+        const proxyFile = join(destination, 'Media', 'Proxy', `${ids[0]}.mov`);
         const filesBeforeConflict = (await fs.readdir(destination)).sort();
         const csvBeforeConflict = await fs.readFile(metadataFile);
         await fs.writeFile(destinationFile, 'another clip');r=await review([ids[0]]);
@@ -300,10 +316,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         // Reproduce the SMB client's post-read ctime change after each transfer.
         // Both media files already exist on retry when subtitle publication previously failed.
         const smbDestination = join(root, 'smb-export');
-        await fs.mkdir(join(smbDestination,'Proxy'), {recursive:true});
-        await fs.copyFile(librarySource, join(smbDestination, ids[0]+'.mp4'));
+        await fs.mkdir(join(smbDestination,'Media','Proxy'), {recursive:true});
+        await fs.copyFile(librarySource, join(smbDestination,'Media',ids[0]+'.mp4'));
         const libraryProxy = join(library, ids[0]+'.proxy.mov');
-        await fs.copyFile(libraryProxy, join(smbDestination,'Proxy',ids[0]+'.mov'));
+        await fs.copyFile(libraryProxy, join(smbDestination,'Media','Proxy',ids[0]+'.mov'));
         const smb = new LibrarySync(catalogue, scanner, queue, async () => ({...await inspect(), mount:'fixture:/share:smbfs'}),
             async (from, ...args) => {
                 await rsyncFile(from, ...args);
@@ -317,8 +333,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(retry.clips[0].mode, 'replace');
         await smb.submit(retry.token,[ids[0]]);
         await idle();
-        assert.equal((await parseCSV(join(smbDestination,'_metadata.csv'))).length,1);
-        assert.match(await fs.readFile(join(smbDestination,'Transcripts',ids[0]+'.srt'),'utf8'), /Hello/);
+        assert.equal((await parseCSV(join(smbDestination,'Context','resolve-import.csv'))).length,1);
+        assert.match(await fs.readFile(join(smbDestination,'Media','Subtitles',ids[0]+'.srt'),'utf8'), /Hello/);
         // A name lookup can carry attributes from the previous proxy generation.
         // Make just that lookup stale during review, then export the unchanged current file.
         const cachedAttributes = await fs.lstat(libraryProxy, {bigint:true});
@@ -361,8 +377,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await sync.submit(pausedReview.token, [ids[0]]); await proxyStarted;
             await queue.controlQueue('sync', true);
             gate = undefined; holdProxy = false;
-            const source = join(pausedDestination, `${ids[0]}.mp4`);
-            const csv = join(pausedDestination, '_metadata.csv');
+            const source = join(pausedDestination, 'Media', `${ids[0]}.mp4`);
+            const csv = join(pausedDestination, 'Context', 'resolve-import.csv');
             assert.deepEqual(await fs.readFile(source), original.get(`${ids[0]}.source.mp4`));
             await assert.rejects(fs.stat(csv), { code: 'ENOENT' });
             if (changed) await fs.writeFile(source, 'External destination edit');
@@ -410,7 +426,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             assert.equal((await catalogue.refresh()).shots.find(s=>s.id===id).mediaReadiness.state,'filled');
             await submit([id]); await idle();
             const row = (await parseCSV(metadataFile)).find(row=>row['File Name']===id+'.'+extension);
-            const path = join(destination,'Transcripts',id+'.srt');
+            const path = join(destination,'Media','Subtitles',id+'.srt');
             if (scenario === 'absent' || scenario === 'vfr-untagged') {
                 assert.equal(row['Start TC'],variable ? '' : '00:00:00:00');
                 assert.match(await fs.readFile(path,'utf8'),/00:00:00,010 --> 00:00:00,410/);

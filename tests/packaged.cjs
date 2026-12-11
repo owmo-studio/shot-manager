@@ -182,7 +182,7 @@ if (!process.versions.electron) {
                 const review = await window.desktop.reviewLibrarySync(['${id}'], destination.token);
                 await window.desktop.startLibrarySync(review.token, ['${id}']);
             })()`);
-            assert.ok(!fs.existsSync(join(root, 'export', '_metadata.csv')), 'Export waits for the missing proxy');
+            assert.ok(!fs.existsSync(join(root, 'export', 'Context', 'resolve-import.csv')), 'Export waits for the missing proxy');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]:enabled')?.getAttribute('aria-checked') === 'false' &&
                 !!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
                 !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
@@ -274,28 +274,29 @@ if (!process.versions.electron) {
                 version:1,fingerprint:id,recipe:'small.en-dtw-v1',durationMs:300,stream:'0:a:0',outcome:'empty',
                 model:'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'});
             if (!testSpeech) remote();
-            await until(() => fs.existsSync(join(root, 'export', '_metadata.csv')), 'Hidden worker did not finish the waiting Export');
+            await until(() => fs.existsSync(join(root, 'export', 'Context', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
-            assert.ok(fs.existsSync(join(root,'export','Insights',id+'.json')));
+            const exported = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json'))).clips[id];
+            for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok(fs.existsSync(join(root,'export',path)));
             const result = JSON.parse(fs.readFileSync(join(root, 'library', id + '.transcript.json')));
             assert.equal(result.outcome, testSpeech ? 'speech' : 'empty');
             if (testSpeech) {
                 assert.match(result.recognizerVersion, /^\d+\.\d+\.\d+/);
                 assert.equal(result.durationMs,8000);
-                const insights = JSON.parse(fs.readFileSync(join(root,'export','Insights',id+'.json')));
-                assert.deepEqual(insights.visual.result.frames.map(frame => frame.timeMs), [3958],
+                const insights = JSON.parse(fs.readFileSync(join(root,'library',id+'.insights.json')));
+                assert.deepEqual(exported.visual.spans.map(span => span.frameMs), [3958],
                     'The static run uses its middle sample and the actual VFR presentation time');
-                const observed = insights.visual.result.frames[0];
+                const observed = exported.visual.spans[0];
                 assert.ok(typeof observed.description === 'string' && observed.description.trim());
                 for (const field of ['framing','angle']) {
                     assert.ok(observed[field] === null || (typeof observed[field] === 'string' && observed[field].trim()),
                         'Exported frame includes ' + field + ' as prose or null');
                 }
                 assert.ok(!Object.hasOwn(observed, 'movement') && !Object.hasOwn(observed, 'motion'));
-                assert.equal(insights.dialogue.result.outcome, 'speech');
-                assert.ok(insights.dialogue.result.cues.some(cue => /camera/i.test(cue.text)));
-                assert.equal(insights.audio.channel, 'left');
+                assert.equal(exported.dialogue.outcome, 'speech');
+                assert.ok(exported.dialogue.sentences.some(sentence => /camera/i.test(sentence.text)));
+                assert.deepEqual(exported.audio.analysed, {stream: '0:a:0', channel: 'left'});
                 const windows = insights.sounds.result.windows;
                 assert.ok(windows.some(w => w.startMs <= 1000 && w.endMs > 200 &&
                     w.labels.some(item => item.label === 'Ding' && item.score >= 0.35)), 'The exported sound evidence locates the left-channel chime');
@@ -307,14 +308,13 @@ if (!process.versions.electron) {
                 assert.ok(judge.candidates.length && judge.candidates.every(c => c.findingIndexes.length &&
                     c.findingIndexes.every(i => insights.synthesis.result.findings[i].suggestions.includes(c.entry))));
                 assert.ok(judge.selectedEntries.length <= 10);
-                assert.ok(insights.synthesis.result.tags.every(tag => insights.attributes.tags.includes(tag)));
-                for (const path of Object.values(insights.paths)) assert.ok(fs.existsSync(join(root,'export',path)));
-                const srt = fs.readFileSync(join(root,'export','Transcripts',id+'.srt'),'utf8');
+                assert.ok(insights.synthesis.result.tags.every(tag => exported.attributes.tags.includes(tag)));
+                const srt = fs.readFileSync(join(root,'export','Media','Subtitles',id+'.srt'),'utf8');
                 assert.match(srt, /camera/i);
                 assert.match(srt, /00:00:0[2-4],\d{3} --> /);
             }
-            assert.ok(fs.readFileSync(join(root, 'export', `${id}.mp4`)).equals(fs.readFileSync(join(root, 'source', 'sample.mp4'))));
-            assert.ok(fs.readFileSync(join(root, 'export', 'Proxy', `${id}.mov`)).equals(fs.readFileSync(target)));
+            assert.ok(fs.readFileSync(join(root, 'export', 'Media', `${id}.mp4`)).equals(fs.readFileSync(join(root, 'source', 'sample.mp4'))));
+            assert.ok(fs.readFileSync(join(root, 'export', 'Media', 'Proxy', `${id}.mov`)).equals(fs.readFileSync(target)));
             await setWorker(false);
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.work.workerEnabled)'), 'Worker did not turn off');
             fs.writeFileSync(target, 'old proxy');

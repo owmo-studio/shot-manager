@@ -1,5 +1,5 @@
 import { readResolveTimecode } from './resolveTimecode';
-import { extname } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import type { ExportFormatter } from './exportPlan';
 
 // "Rating" is Resolve's built-in star field; keep our Rank value in custom "Rank".
@@ -52,7 +52,7 @@ export const resolveFormatter: ExportFormatter = {
     clip(metadata, extension) {
         const originalExtension = extname(metadata.originalFilename);
         const originalStem = metadata.originalFilename.slice(0, metadata.originalFilename.length - originalExtension.length);
-        const source = `${metadata.id}.${extension}`, proxy = `Proxy/${metadata.id}.mov`;
+        const source = `Media/${metadata.id}.${extension}`, proxy = `Media/Proxy/${metadata.id}.mov`;
         const clipName = [metadata.identity, metadata.project, metadata.scene, metadata.camera, originalStem].filter(Boolean).join(' · ');
         const keywords = [...metadata.tags, ...(metadata.identity ? [`identity:${metadata.identity}`] : []),
             ...(metadata.project ? [`project:${metadata.project}`] : []), ...(metadata.rank ? [`rank:${metadata.rank}`] : [])];
@@ -64,7 +64,11 @@ export const resolveFormatter: ExportFormatter = {
     },
     manifest(clips, destination, existing) {
         const rows = new Map((existing === undefined ? [] : readRows(existing)).map(row => [row[0], row]));
-        for (const clip of clips) rows.set(clip.source, columns.map(column => column === 'File Name' ? clip.source : column === 'Clip Directory' ? destination : clip.fields[column] ?? ''));
+        // Resolve matches a row by the media's own filename and folder.
+        for (const clip of clips) {
+            const name = basename(clip.source), directory = join(destination, dirname(clip.source));
+            rows.set(name, columns.map(column => column === 'File Name' ? name : column === 'Clip Directory' ? directory : clip.fields[column] ?? ''));
+        }
         return [columns, ...rows.values()].map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
     },
 };

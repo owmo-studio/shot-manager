@@ -1,11 +1,11 @@
 # Reading framing and angle in Insights
 
-For the editing workflow in [#12](https://github.com/owmo-studio/shot-manager/issues/12), use Scene and Tags to shortlist clips. To choose moments within a clip, read the observations in `visual.result.frames[]` in its exported Insights file:
+For the editing workflow in [#12](https://github.com/owmo-studio/shot-manager/issues/12), use Scene and Tags to shortlist clips. To choose moments within a clip, read its `visual.spans[]` in the export’s `Context/digest.json`. The digest builds each span from one observation in the clip’s Library Insights:
 
 | Field | What it tells the editor |
 | --- | --- |
-| `timeMs` | The representative frame to inspect, in milliseconds from the first playable picture. |
-| `sampleSpanMs` | First and last similar sampled previews; these are not edit points. |
+| `frameMs` | The representative frame to inspect, in milliseconds from the first playable picture. |
+| `startMs`, `endMs` | The visually stable run this frame represents, on a half-second sampling grid; these are not edit points. |
 | `description` | The subjects, setting and visible action. |
 | `framing` | A short free-text description of how tight or wide the view is **and what it frames**. |
 | `angle` | A short free-text description of the viewpoint. |
@@ -14,11 +14,13 @@ Example from the isolated trial, without correcting the model’s wording:
 
 ```json
 {
-  "timeMs": 14982,
-  "sampleSpanMs": [14481, 14982],
+  "startMs": 14481,
+  "endMs": 15482,
+  "frameMs": 14982,
   "description": "A person's hands are unwrapping a plastic bag to reveal a spool of 3D printing filament on a wooden table.",
   "framing": "Close-up shot focusing on the hands and the spool.",
-  "angle": "Overhead view looking down at the hands and table."
+  "angle": "Overhead view looking down at the hands and table.",
+  "frame": null
 }
 ```
 
