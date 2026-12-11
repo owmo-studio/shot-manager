@@ -1,15 +1,25 @@
-import { lstat, opendir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { libraryAssetName } from '../shared/library';
 import { libraryFileIdentity } from './library';
 import type { LibraryLocation } from './library';
+import { leaseMs, readProcessing } from './libraryProcessing';
 
 export interface DeleteAsset { name: string; identity: string }
-export interface OrphanAsset extends DeleteAsset { fingerprint: string }
+// A staging file was reviewed beside a published clip rather than as part of an unpublished one.
+export interface OrphanAsset extends DeleteAsset { fingerprint: string; staging?: boolean }
 
 const fingerprintedName = /^([a-f0-9]{64})\.(.+)$/;
 // rsync stages transfers under the destination name with a leading dot and a random suffix.
 const rsyncTemporaryName = /^\.([a-f0-9]{64})\.(?:source\.[a-z0-9]+|thumb\.jpg|proxy\.mov)\.(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{10})$/;
+// Unfinished writes under a writer's random token: Worker proxy copies, analysis checkpoints and tag
+// merges, proxy replacements and their rsync temporaries, metadata and embedded snapshot publication,
+// and processing record staging.
+const token = '[a-f0-9-]{36}';
+const stagingSuffix = new RegExp(`^(?:(?:processing|transcribing|analyzing|proxy|metadata|embedded)\\.${token}\\.partial|` +
+    `analyzing\\.${token}\\.(?:insights|transcript)\\.partial|(?:processing|transcribing|analyzing)\\.${token}\\.\\d+\\.tmp)$`);
+const rsyncPartialName = new RegExp(`^\\.([a-f0-9]{64})\\.proxy\\.${token}\\.partial\\.(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{10})$`);
 
 // Include other tools' derived assets and partials, but never descend into folders
 // (including NAS recycle folders) or follow an asset symlink.
@@ -38,30 +48,76 @@ export async function hasLibraryMetadata(location: LibraryLocation, fingerprint:
     }
 }
 
+// Use the opened file's times, as SMB directory attributes can lag. A rename into place changes ctime.
+async function changedWithin(path: string, period: number) {
+    let handle;
+    try { handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+    }
+    try {
+        const info = await handle.stat();
+        return Date.now() - Math.max(info.mtimeMs, info.ctimeMs, info.birthtimeMs) < period;
+    } finally { await handle.close(); }
+}
+
+// Rebuild Shot Outputs waits for the same claims and requests. An unreadable record keeps the files.
+async function processingIdle(location: LibraryLocation, fingerprint: string) {
+    try {
+        const now = Date.now();
+        for (const kind of ['proxy', 'analysis'] as const) {
+            const record = await readProcessing(location, fingerprint, kind);
+            if (record && ((record.claim?.until ?? 0) > now || Object.values(record.requests).some(until => until > now))) return false;
+        }
+        return true;
+    } catch { return false; }
+}
+
 export async function listOrphanAssets(location: LibraryLocation, unlocked: (id: string) => boolean, signal: AbortSignal) {
     const names = new Map<string, string[]>();
+    const staging = new Map<string, string[]>();
     const published = new Set<string>();
+    const add = (files: Map<string, string[]>, fingerprint: string, name: string) => {
+        const list = files.get(fingerprint) ?? [];
+        list.push(name);
+        files.set(fingerprint, list);
+    };
     for await (const entry of await opendir(location.path)) {
         signal.throwIfAborted();
+        const partial = rsyncPartialName.exec(entry.name);
+        if (partial && entry.isFile()) add(staging, partial[1], entry.name);
         const match = fingerprintedName.exec(entry.name) ?? rsyncTemporaryName.exec(entry.name);
         if (!match) continue;
         const [, fingerprint, suffix] = match;
         if (suffix === 'metadata.json') published.add(fingerprint);
         else if (entry.isFile()) {
-            const files = names.get(fingerprint) ?? [];
-            files.push(entry.name);
-            names.set(fingerprint, files);
+            add(names, fingerprint, entry.name);
+            if (suffix === undefined || stagingSuffix.test(suffix)) add(staging, fingerprint, entry.name);
         }
     }
     const assets: OrphanAsset[] = [];
+    const list = async (fingerprint: string, name: string, staged = false) => {
+        signal.throwIfAborted();
+        const identity = await libraryFileIdentity(join(location.path, name));
+        if (identity) assets.push({ fingerprint, name, identity, ...(staged ? { staging: true } : {}) });
+    };
     for (const [fingerprint, files] of names) {
         signal.throwIfAborted();
         if (published.has(fingerprint) || !unlocked(fingerprint) || await hasLibraryMetadata(location, fingerprint)) continue;
-        for (const name of files) {
-            signal.throwIfAborted();
-            const identity = await libraryFileIdentity(join(location.path, name));
-            if (identity) assets.push({ fingerprint, name, identity });
-        }
+        staging.delete(fingerprint);
+        for (const name of files) await list(fingerprint, name);
+    }
+    // A published clip keeps its finished files and records. Its staging files are unfinished by definition.
+    // List them once the clip has no local work or processing lease, and none of them changed within the
+    // lease, which could be another Mac's write in progress.
+    for (const [fingerprint, files] of staging) {
+        signal.throwIfAborted();
+        if (!unlocked(fingerprint) || !(published.has(fingerprint) || await hasLibraryMetadata(location, fingerprint)) ||
+            !await processingIdle(location, fingerprint)) continue;
+        let recent = false;
+        for (const name of files) if (!recent) recent = await changedWithin(join(location.path, name), leaseMs);
+        if (!recent) for (const name of files) await list(fingerprint, name, true);
     }
     return assets.sort((a, b) => a.name.localeCompare(b.name));
 }

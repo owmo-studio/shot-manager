@@ -722,7 +722,8 @@ export class LibraryCatalogue {
             const checkedPath = async (asset: OrphanAsset) => {
                 const path = join(location.path, asset.name);
                 if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
-                if (await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
+                // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
+                if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
                 return path;
             };
             if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
