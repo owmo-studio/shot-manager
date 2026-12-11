@@ -13,7 +13,8 @@ export function RetryProcessingButton({ shots, onUpdated }: {
     const ids = shots.filter(shot => shot.mediaReadiness?.retryTask).map(shot => shot.id);
 
     async function retry() {
-        setBusy(true);
+        if (busy) return;
+        setBusy(true); setError('');
         try {
             const collection = await window.desktop.retryProcessing(ids);
             onUpdated(collection);

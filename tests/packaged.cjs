@@ -182,7 +182,7 @@ if (!process.versions.electron) {
                 const review = await window.desktop.reviewLibrarySync(['${id}'], destination.token);
                 await window.desktop.startLibrarySync(review.token, ['${id}']);
             })()`);
-            assert.ok(!fs.existsSync(join(root, 'export', 'Context', 'resolve-import.csv')), 'Export waits for the missing proxy');
+            assert.ok(!fs.existsSync(join(root, 'export', 'Media', 'Metadata', 'resolve-import.csv')), 'Export waits for the missing proxy');
             await until(() => js(`document.querySelector('[aria-label="Worker Mode"]:enabled')?.getAttribute('aria-checked') === 'false' &&
                 !!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
                 !!document.querySelector('[aria-label="Stop Exports"]:enabled')`),
@@ -274,7 +274,7 @@ if (!process.versions.electron) {
                 version:1,fingerprint:id,recipe:'small.en-dtw-v1',durationMs:300,stream:'0:a:0',outcome:'empty',
                 model:'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'});
             if (!testSpeech) remote();
-            await until(() => fs.existsSync(join(root, 'export', 'Context', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
+            await until(() => fs.existsSync(join(root, 'export', 'Media', 'Metadata', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
             const digest = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json')));
@@ -386,21 +386,9 @@ if (!process.versions.electron) {
             await js(`(${button('−')}).click()`);
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
             assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), false);
-            // Hold the completion reply so even a one-shot local reset has visible progress.
-            const fetchBackend = global.fetch;
-            let releaseCompletion;
-            const completion = new Promise(resolve => { releaseCompletion = resolve; });
-            global.fetch = async (url, options) => {
-                const response = await fetchBackend(url, options);
-                if (String(url).endsWith('/api/library/reprocess')) await completion;
-                return response;
-            };
-            try {
-                await js(`(${button('Rebuild Shot Outputs')}).click()`);
-                await until(() => js(`document.querySelector('dialog[open] progress[aria-label="Shots cleared"]')?.value === 1 &&
-                    document.querySelector('dialog[open]').textContent.includes('1 of 1 shot cleared')`), 'Missing completed shot count');
-            } finally { global.fetch = fetchBackend; releaseCompletion(); }
-            await until(() => js(`!document.querySelector('dialog[open]')`), 'Completed reprocess dialog did not close');
+            // Rebuild runs in the background, so the dialog closes as soon as the shots are locked.
+            await js(`(${button('Rebuild Shot Outputs')}).click()`);
+            await until(() => js(`!document.querySelector('dialog[open]')`), 'Rebuild dialog did not close');
             await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Reprocess clears both jobs');
             assert.ok(!fs.existsSync(join(root,'library',id+'.insights.json')));
             if (testSpeech) await setWorker(true);

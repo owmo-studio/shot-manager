@@ -552,52 +552,83 @@ export class LibraryCatalogue {
         for (const key of [...this.reprocessReviews.keys()].slice(0, -MAX_REPROCESS_REVIEWS)) this.reprocessReviews.delete(key);
         return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
     }
-    async submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
-        onProgress?: (progress: ReprocessProgress) => void) {
+    // Rebuild runs like Library Delete: the request returns once the shots are locked, and the
+    // removal continues in the background, reported in Diagnostics.
+    startReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
+        onProgress?: (progress: ReprocessProgress) => void): Promise<{ shots: number; done: Promise<{ cleared: number }> }> {
         if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
-            throw new Error('Choose which outputs to rebuild.');
+            return Promise.reject(new Error('Choose which outputs to rebuild.'));
         const review = this.reprocessReviews.get(token);
         if (!review || Date.now() - review.created > REPROCESS_REVIEW_LIFETIME ||
-            !ids.length || new Set(ids).size !== ids.length) throw new Error('Nothing was changed. Review Rebuild Shot Outputs again.');
+            !ids.length || new Set(ids).size !== ids.length) return Promise.reject(new Error('Nothing was changed. Review Rebuild Shot Outputs again.'));
         const selected = new Set(ids);
         const entries = review.entries.filter(entry => selected.has(entry.id));
-        if (entries.length !== selected.size) throw new Error('Invalid reviewed shot selection.');
+        if (entries.length !== selected.size) return Promise.reject(new Error('Invalid reviewed shot selection.'));
         this.reprocessReviews.delete(token);
-        let attempted = false;
+        return this.serialize(async () => {
+            if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
+                review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
+                throw new Error('Shots changed or are in use. Review Rebuild Shot Outputs again.');
+            if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
+            this.scanner.lockLibraryCommit(ids, 'rebuild');
+            this.changed();
+            const done = this.deleteJobs.then(() => this.runReprocess(token, review, entries, ids, kinds, onProgress));
+            this.deleteJobs = done.then(() => undefined, () => undefined);
+            return { shots: entries.length, done };
+        });
+    }
+
+    // Waits for the background job, for callers that need its outcome.
+    submitReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
+        onProgress?: (progress: ReprocessProgress) => void) {
+        return this.startReprocess(token, ids, kinds, onProgress).then(job => job.done);
+    }
+
+    private async runReprocess(token: string, review: { location: LibraryLocation; generation: number }, entries: { id: string; filename: string; source: string; reviewed: string }[],
+        ids: string[], kinds: readonly ProcessingKind[], onProgress?: (progress: ReprocessProgress) => void) {
+        const log = (message: string) => this.onDiagnostic?.('Rebuild Shot Outputs', message);
+        const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+        const total = entries.length, label = `${total} ${total === 1 ? 'shot' : 'shots'}`;
+        let attempted = false, checked = 0, cleared = 0;
+        const report = () => onProgress?.({ token, total, checked, cleared });
+        log(`Rebuild started: ${label} (${kinds.map(kind => kind === 'proxy' ? 'Proxy' : 'Analysis').join(', ')})`);
         try {
+            // Serialize with scans so an older observation cannot restore a cleared result.
             return await this.serialize(async () => {
-                if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
-                    review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
-                    throw new Error('Shots changed or are in use. Review Rebuild Shot Outputs again.');
-                this.scanner.lockLibraryCommit(ids, 'rebuild');
-                let checked = 0;
-                let cleared = 0;
-                const report = () => onProgress?.({ token, total: entries.length, checked, cleared });
-                try {
-                    // Preflight every included shot before changing the first one.
-                    for (const { id, source, reviewed } of entries) {
-                        await this.validateLocation(review.location);
-                        if (await reviewProcessingReset(review.location, id, source) !== reviewed)
-                            throw new Error('Library files changed. Review Rebuild Shot Outputs again.');
-                        checked++;
-                        report();
-                    }
-                    for (const entry of entries) {
-                        await this.validateLocation(review.location);
-                        if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Rebuild Shot Outputs again.');
-                        attempted = true;
-                        await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed, kinds);
-                        cleared++;
-                        report();
-                    }
-                    return { cleared };
-                } catch (error) {
-                    if (!attempted) throw error;
-                    throw new AppError(`Cleared ${cleared} of ${entries.length} shots. Check the Library before trying again. ${error instanceof Error ? error.message : error}`, 'REPROCESS_INCOMPLETE', 'unknown');
-                } finally { this.scanner.unlockIngest(ids); }
+                // Preflight every included shot before changing the first one.
+                for (const { id, source, reviewed } of entries) {
+                    await this.validateLocation(review.location);
+                    if (await reviewProcessingReset(review.location, id, source) !== reviewed)
+                        throw new Error('Library files changed. Review Rebuild Shot Outputs again.');
+                    checked++;
+                    report();
+                }
+                for (const [index, entry] of entries.entries()) {
+                    await this.validateLocation(review.location);
+                    if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Rebuild Shot Outputs again.');
+                    if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
+                    attempted = true;
+                    await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed, kinds);
+                    cleared++;
+                    report();
+                    log(`Cleared ${entry.filename} (${index + 1} of ${total})`);
+                }
+                log(`Rebuild queued: ${label} cleared`);
+                return { cleared };
             });
+        } catch (error) {
+            if (!attempted) {
+                log(`Rebuild did not start. Nothing was changed: ${text(error)}`);
+                throw error;
+            }
+            const message = `Cleared ${cleared} of ${total} shots. Check the Library before trying again. ${text(error)}`;
+            log(`Rebuild stopped: ${message}`);
+            throw new AppError(message, 'REPROCESS_INCOMPLETE', 'unknown');
         } finally {
-            if (attempted) await this.refresh(true);
+            // Keep the shots locked until the refresh has observed the cleared outputs. The inspector
+            // shows the preview again as soon as a shot unlocks, as it did when the dialog closed.
+            try { if (attempted) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`)); }
+            finally { this.scanner.unlockIngest(ids); this.changed(); }
         }
     }
     private async captureReplacement(shot: VideoShot, location: LibraryLocation): Promise<ReplacementCapture | undefined> {
@@ -766,7 +797,9 @@ export class LibraryCatalogue {
         });
     }
 
-    deleteOrphanedData(token: string, ids: number[]): Promise<OrphanDataResult> {
+    // Like Library Delete, cleanup locks the affected shots and continues in the background,
+    // reported in Diagnostics. Every check from the review still runs before each removal.
+    startOrphanCleanup(token: string, ids: number[]): Promise<{ files: number; done: Promise<OrphanDataResult> }> {
         return this.serialize(async () => {
             const review = this.orphanReview;
             if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000) {
@@ -779,44 +812,69 @@ export class LibraryCatalogue {
             this.orphanReview = undefined;
             const assets = ids.map(id => review.assets[id]);
             const fingerprints = [...new Set(assets.map(asset => asset.fingerprint))];
-            const result: OrphanDataResult = { deleted: 0, errors: [] };
-            const { location } = review;
-            const checkedPath = async (asset: OrphanAsset) => {
-                const path = join(location.path, asset.name);
-                if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
-                // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
-                if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
-                return path;
-            };
-            if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
+            if (!this.scanner.canEditLibrary(fingerprints))
+                throw Object.assign(new Error('Wait for work on the selected shots to finish, then review orphaned files again.'), { statusCode: 409, orphanStopped: true });
+            if (this.deleteShutdown.signal.aborted) throw Object.assign(new Error('The app is closing.'), { statusCode: 409 });
             this.scanner.lockLibraryCommit(fingerprints, 'cleanup');
-            try {
-                // Verify the entire selection before deleting any files.
-                try {
-                    await this.validateOrphanLocation(location);
-                    for (const asset of assets) await checkedPath(asset);
-                } catch (error) {
-                    return { ...result, stopped: error instanceof Error ? error.message : String(error) };
-                }
-                for (const asset of assets) {
-                    try { await this.validateOrphanLocation(location); }
-                    catch (error) {
-                        result.stopped = error instanceof Error ? error.message : String(error);
-                        break;
-                    }
-                    try {
-                        await this.removeAsset(await checkedPath(asset));
-                        result.deleted++;
-                    } catch (error) {
-                        result.errors.push({ filename: asset.name, message: error instanceof Error ? error.message : String(error) });
-                    }
-                }
-                return result;
-            } finally {
-                this.scanner.unlockIngest(fingerprints);
-                if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined);
-            }
+            this.changed();
+            const done = this.deleteJobs.then(() => this.serialize(() => this.runOrphanCleanup(review.location, assets, fingerprints)));
+            this.deleteJobs = done.then(() => undefined, () => undefined);
+            return { files: assets.length, done };
         });
+    }
+
+    // Waits for the background job, for callers that need its outcome.
+    async deleteOrphanedData(token: string, ids: number[]): Promise<OrphanDataResult> {
+        try { return await (await this.startOrphanCleanup(token, ids)).done; }
+        catch (error) {
+            if ((error as { orphanStopped?: boolean }).orphanStopped) return { deleted: 0, errors: [], stopped: (error as Error).message };
+            throw error;
+        }
+    }
+
+    private async runOrphanCleanup(location: LibraryLocation, assets: OrphanAsset[], fingerprints: string[]) {
+        const log = (message: string) => this.onDiagnostic?.('Clean Orphaned Data', message);
+        const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+        const total = assets.length, label = `${total} ${total === 1 ? 'file' : 'files'}`;
+        const result: OrphanDataResult = { deleted: 0, errors: [] };
+        const checkedPath = async (asset: OrphanAsset) => {
+            const path = join(location.path, asset.name);
+            if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
+            // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
+            if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
+            return path;
+        };
+        log(`Cleanup started: ${label}`);
+        try {
+            // Verify the entire selection before deleting any files.
+            try {
+                await this.validateOrphanLocation(location);
+                for (const asset of assets) await checkedPath(asset);
+            } catch (error) {
+                result.stopped = text(error);
+                log(`Cleanup did not start. Nothing was deleted: ${result.stopped}`);
+                return result;
+            }
+            for (const asset of assets) {
+                if (this.deleteShutdown.signal.aborted) { result.stopped = 'The app is closing.'; break; }
+                try { await this.validateOrphanLocation(location); }
+                catch (error) { result.stopped = text(error); break; }
+                try {
+                    await this.removeAsset(await checkedPath(asset));
+                    result.deleted++;
+                    log(`Deleted ${asset.name} (${result.deleted + result.errors.length} of ${total})`);
+                } catch (error) {
+                    result.errors.push({ filename: asset.name, message: text(error) });
+                    log(`Delete failed for ${asset.name}: ${text(error)}`);
+                }
+            }
+            log(`Cleanup ${result.stopped ? 'stopped' : 'finished'}: ${result.deleted} of ${label} deleted${result.errors.length ? `, ${result.errors.length} failed` : ''}${result.stopped ? `. ${result.stopped}` : ''}`);
+            return result;
+        } finally {
+            // Unlock only after the refresh, so an inspector that reloads on unlock sees the updated Library.
+            try { if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined); }
+            finally { this.scanner.unlockIngest(fingerprints); this.changed(); }
+        }
     }
 
     async published(metadata: LibraryMetadata, location: LibraryLocation, names: string[]) {

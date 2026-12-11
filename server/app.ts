@@ -147,8 +147,13 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
       kinds: { type: 'array', minItems: 1, maxItems: processingKinds.length, uniqueItems: true, items: { enum: processingKinds } }
     } } },
   }, async request => {
-    try { return await catalogue.submitReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress) }
-    // Only a partly cleared batch has an unknown outcome. Every earlier rejection changed nothing.
+    // The job continues after this reply, like Library Delete. Its outcome is reported in Diagnostics.
+    try {
+      const job = await catalogue.startReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress)
+      void job.done.catch(() => undefined)
+      return { shots: job.shots }
+    }
+    // Every rejection before the job starts changed nothing.
     catch (error) {
       const { status, outcome } = error as { status?: number; outcome?: string }
       throw Object.assign(error as Error, { statusCode: status ?? (outcome === 'unknown' ? 500 : 409) })
@@ -160,7 +165,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
       token: { type: 'string', minLength: 1, maxLength: 64 },
       fileIds: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'integer', minimum: 0 } }
     } } }
-  }, request => catalogue.deleteOrphanedData(request.body.token, request.body.fileIds))
+  }, async request => {
+    // The job continues after this reply, like Library Delete. Its outcome is reported in Diagnostics.
+    const job = await catalogue.startOrphanCleanup(request.body.token, request.body.fileIds)
+    void job.done.catch(() => undefined)
+    return { files: job.files }
+  })
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/library/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: { shotIds: ids,
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {

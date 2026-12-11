@@ -56,7 +56,7 @@ function InsightsIndicator({ state }: { state: Exclude<AnalysisState, 'error'> }
     </span>;
 }
 
-function ShotCard({
+export function ShotCard({
     shot, failure,
     selected,
     onSelect,
@@ -116,6 +116,8 @@ function ShotCard({
     const working = transferring || metadataSaving;
     const thumbnailState = processing ? 'processing' : !shot.editable ? 'locked'
         : mode === 'library' && readiness.state !== 'filled' ? 'not-ready' : 'ready';
+    // Pending changes keep their yellow card while media processes; the thumbnail still shows the work.
+    const dimCard = thumbnailState !== 'ready' && statusCardStyle !== 'ingest-card-needs-sync';
     const transfer: ShotProgress | undefined = transferring
         ? {kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0} : undefined;
     const progress: ShotProgress | undefined = proxyEncoding
@@ -195,7 +197,7 @@ function ShotCard({
                 aria-controls="clip-inspector"
                 data-editable={shot.editable}
                 data-shot-status={shot.ingestState ?? (discovering ? "discover" : "editable")}
-                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${thumbnailState !== 'ready' ? 'shot-card-dimmed' : ''}`}
+                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${dimCard ? 'shot-card-dimmed' : ''}`}
                 title={[
                     shot.filePath ?? shot.relativePath,
                     activity,

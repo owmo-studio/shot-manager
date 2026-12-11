@@ -1,7 +1,7 @@
 import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../shared/errors';
-import type { OrphanDataReview, OrphanDataResult } from '../../shared/library';
+import type { OrphanDataReview } from '../../shared/library';
 import { dangerButton, inspectorButton, secondaryButton } from './buttonStyles';
 import { ModalDialog } from './ModalDialog';
 
@@ -10,7 +10,6 @@ export function OrphanCleanupDialog({ onClose }: { onClose: () => void }) {
     const deleting = useRef(false);
     const [review, setReview] = useState<OrphanDataReview | null>(null);
     const [excluded, setExcluded] = useState(new Set<number>());
-    const [result, setResult] = useState<OrphanDataResult | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const files = review?.files.filter(file => !excluded.has(file.id)) ?? [];
@@ -27,13 +26,15 @@ export function OrphanCleanupDialog({ onClose }: { onClose: () => void }) {
     }, []);
 
     async function confirm() {
-        if (!review || !files.length || deleting.current || result || error) return;
+        if (!review || !files.length || deleting.current || error) return;
         deleting.current = true;
         setBusy(true);
+        // The files are checked and deleted in the background. Diagnostics reports the outcome.
         try {
-            setResult(await window.desktop.deleteOrphanedData(review.token, files.map(file => file.id)));
+            await window.desktop.deleteOrphanedData(review.token, files.map(file => file.id));
+            onClose();
         } catch (reason) {
-            setError(errorMessage(reason, 'Could not complete orphan cleanup.'));
+            setError(errorMessage(reason, 'Could not start orphan cleanup. Nothing was deleted.'));
         } finally {
             deleting.current = false;
             setBusy(false);
@@ -42,7 +43,7 @@ export function OrphanCleanupDialog({ onClose }: { onClose: () => void }) {
 
     return <ModalDialog titleId="orphan-cleanup-title" title="Clean Orphaned Data" busy={busy} onCancel={onClose}>
         {!review && !error && <p role="status" className="mt-3 text-sm text-zinc-400">Scanning the Library…</p>}
-        {review && !error && !result && <>
+        {review && !error && <>
             <p className="mt-3 text-sm text-zinc-400">
                 {files.length ? `Permanently delete ${files.length} orphaned ${files.length === 1 ? 'file' : 'files'} from the Library?`
                     : review.files.length ? 'All files were excluded.' : 'No orphaned files available for cleanup.'}
@@ -57,17 +58,10 @@ export function OrphanCleanupDialog({ onClose }: { onClose: () => void }) {
             </ShotList>}
         </>}
         {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
-        {result && <>
-            <p role="status" className="mt-3 text-sm text-zinc-400">{result.deleted} {result.deleted === 1 ? 'file' : 'files'} deleted.</p>
-            {result.stopped && <p role="alert" className="mt-3 text-sm text-red-300">{result.stopped}</p>}
-            {result.errors.length > 0 && <ul aria-label="File deletion errors" className="mt-3 max-h-[45vh] space-y-2 overflow-y-auto text-sm text-red-300">
-                {result.errors.map(file => <li key={file.filename} className="break-all"><ShotName name={file.filename} /><p>{file.message}</p></li>)}
-            </ul>}
-        </>}
         <div className="mt-5 flex justify-end gap-3">
-            <button autoFocus type="button" disabled={busy} onClick={onClose} className={secondaryButton}>{result || error ? 'Close' : 'Cancel'}</button>
-            {!result && !error && <button type="button" disabled={busy || !files.length} onClick={() => void confirm()} className={dangerButton}>
-                {busy ? 'Deleting…' : 'Confirm'}
+            <button autoFocus type="button" disabled={busy} onClick={onClose} className={secondaryButton}>{error ? 'Close' : 'Cancel'}</button>
+            {!error && <button type="button" disabled={busy || !files.length} onClick={() => void confirm()} className={dangerButton}>
+                {busy ? 'Starting…' : 'Confirm'}
             </button>}
         </div>
     </ModalDialog>;

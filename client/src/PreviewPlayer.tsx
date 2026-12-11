@@ -8,7 +8,7 @@ import { cardDuration } from './mediaInfo'
 import { usePreviewMedia } from './usePreviewMedia'
 import { ViewingRenderer } from './viewingRenderer'
 
-export interface PreviewHandle { captureThumbnail: () => string }
+export interface PreviewHandle { captureThumbnail: () => string; seek: (seconds: number) => void }
 
 export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   shot: VideoShot; ref: Ref<PreviewHandle>; onReady: (ready: boolean) => void; onScrubbing: (scrubbing: boolean) => void
@@ -128,7 +128,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
       context.drawImage(output, 0, 0, image.width, image.height)
       return image.toDataURL('image/jpeg', .9)
     } finally { gpu.draw(player, enabled.current) }
-  } }), [gpuError, lut, profile])
+  }, seek(seconds) { latestSeek.current(seconds) } }), [gpuError, lut, profile])
 
   return <div ref={container} className="preview-player bg-black">
     <div className="preview-image relative aspect-video overflow-hidden">
@@ -145,7 +145,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
         onLoadedMetadata={media.loaded} onDurationChange={media.updateDuration}
         onTimeUpdate={() => { if (scrubTarget.current === null) media.updateTime() }}
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
-        onError={() => { readyCallback.current(false); if (!media.proxyFailed()) setError('Preview unavailable. Check the file or codec.') }} />
+        onError={() => { readyCallback.current(false); if (!media.proxyFailed() && !media.originalFailed()) setError('Preview unavailable. Check the file or codec.') }} />
       {!gpuError && <canvas ref={canvas} className="absolute inset-0 size-full object-contain" aria-label="Video viewing image" />}
     </div>
     {(!gpuError || media.proxy) && <div className="flex items-center gap-3 px-3 py-2 text-xs text-zinc-400">

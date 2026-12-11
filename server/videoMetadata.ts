@@ -50,7 +50,20 @@ export function sonyMetadata(container: EmbeddedContainer) {
     return null;
 }
 
-export function normalizeVideoMetadata(info: Record<string, unknown> | undefined, embedded: EmbeddedContainer, sony = sonyMetadata(embedded)) {
+// Comica VM40 transmitters write bare WAVs with no device chunks, named VM40-TX<n>-<counter>.wav,
+// as 48 kHz 32-bit float. Both the name and that stream are required, so a renamed file is not misread.
+export function comicaVM40(filename: string | undefined, info: Record<string, unknown> | undefined) {
+    const match = filename ? /^VM40-TX(\d+)-\d+\.wav$/i.exec(filename) : null;
+    if (!match) return null;
+    const streams = list(object(info).streams).map(object);
+    if (streams.some(stream => stream.codec_type === "video")) return null;
+    const audio = streams.filter(stream => stream.codec_type === "audio");
+    if (audio.length !== 1 || audio[0].codec_name !== "pcm_f32le" || Number(audio[0].sample_rate) !== 48000) return null;
+    return { transmitter: `TX${Number(match[1])}` };
+}
+
+export function normalizeVideoMetadata(info: Record<string, unknown> | undefined, embedded: EmbeddedContainer, sony = sonyMetadata(embedded), filename?: string) {
+    const comica = sony ? null : comicaVM40(filename, info);
     const data = object(info);
     const streams = list(data.streams).map(object);
     const video = streams.find((stream) => stream.codec_type === "video" && object(stream.disposition).attached_pic !== 1) ?? {};
@@ -88,7 +101,9 @@ export function normalizeVideoMetadata(info: Record<string, unknown> | undefined
     const quarterTurn = Math.abs(rotation) % 180 === 90;
     const declaredFps = number(tags["com.blackmagic-design.sensorFPS"]) ?? (sony?.captureFps ? number(sony.captureFps.replace(/[pi]$/, "")) : null);
     const metadata: VideoMetadata = {
-        device: { manufacturer, model, software: text(tags["com.apple.quicktime.software"]), evidence: sony ? "Embedded Sony XML" : rawModel || manufacturer ? "Embedded file tags" : null },
+        device: comica
+            ? { manufacturer: "Comica", model: "VM40", software: null, evidence: `Comica VM40 filename and 48 kHz 32-bit float audio (transmitter ${comica.transmitter})` }
+            : { manufacturer, model, software: text(tags["com.apple.quicktime.software"]), evidence: sony ? "Embedded Sony XML" : rawModel || manufacturer ? "Embedded file tags" : null },
         codec: { name: text(video.codec_name), profile: text(video.profile), bitDepth, chroma },
         color: {
             label: colorLabel, primaries, transfer, matrix, range: text(video.color_range),

@@ -4,6 +4,7 @@ import type { VideoShot } from '../../shared/shots';
 import type { SyncReview } from '../../shared/sync';
 import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
+import { PreparingBackdrop } from './PreparingBackdrop';
 import { primaryButton, secondaryButton } from './buttonStyles';
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
@@ -46,6 +47,7 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
         <button aria-label="Export" title="Export" className={secondaryButton} disabled={!shots.length || busy || !!selection} onClick={() => { setReview(null); setExcluded([]); void choose([...shots]); }}>
             Export
         </button>
+        {busy && !selection && <PreparingBackdrop label="Preparing Export" />}
         {selection && <ModalDialog titleId="sync-title" title="Ready to Export?" busy={busy} onCancel={() => setSelection(null)}>
             <div className="mt-4 flex items-center gap-3">
                 <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review ? 'Change Destination' : 'Choose Destination'}</button>

@@ -52,7 +52,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             }
             await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
         }
-        const metadataFile=join(destination,'Context','resolve-import.csv'), digestFile=join(destination,'Context','digest.json');
+        const metadataFile=join(destination,'Media','Metadata','resolve-import.csv'), digestFile=join(destination,'Context','digest.json');
         const readDigest = async (folder = destination) => JSON.parse(await fs.readFile(join(folder,'Context','digest.json'),'utf8'));
         const original = new Map(await Promise.all((await fs.readdir(library)).map(async name => [name, await fs.readFile(join(library, name))])));
         const inspect = () => inspectLibrary(library);
@@ -85,15 +85,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal((await fs.readdir(destination)).length, 0, 'Rejected selection queues nothing');
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.deepEqual((await queue.status()).tasks.sync, { completed: 1, total: 1, percent: 100 }, 'Completed Export progress is retained until the next work session');
-        assert.deepEqual((await fs.readdir(destination)).sort(), ['Context', 'Frames', 'Media', 'Transcripts'], 'Agent and Resolve files have their own folders');
-        assert.deepEqual(await fs.readdir(join(destination,'Frames',ids[0])), ['000000000.jpg', 'thumb.jpg'], 'One frame per visual description and the thumbnail');
-        assert.deepEqual(await fs.readFile(join(destination,'Frames',ids[0],'thumb.jpg')), original.get(`${ids[0]}.thumb.jpg`));
-        assert.deepEqual((await fs.readFile(join(destination,'Frames',ids[0],'000000000.jpg'))).subarray(0, 2), Buffer.from([255, 216]), 'Frames are JPEG images');
-        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['digest.json', 'resolve-import.csv']);
-        assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Proxy', 'Subtitles'].sort());
+        assert.deepEqual((await fs.readdir(destination)).sort(), ['Context', 'Media'], 'Agent files and usable media have their own folders');
+        assert.deepEqual(await fs.readdir(join(destination,'Context','Frames',ids[0])), ['000000000.jpg', 'thumb.jpg'], 'One frame per visual description and the thumbnail');
+        assert.deepEqual(await fs.readFile(join(destination,'Context','Frames',ids[0],'thumb.jpg')), original.get(`${ids[0]}.thumb.jpg`));
+        assert.deepEqual((await fs.readFile(join(destination,'Context','Frames',ids[0],'000000000.jpg'))).subarray(0, 2), Buffer.from([255, 216]), 'Frames are JPEG images');
+        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['Frames', 'Transcripts', 'digest.json']);
+        assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Metadata', 'Proxy', 'Subtitles'].sort());
         assert.deepEqual(await fs.readFile(join(destination,'Media',`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
-        assert.deepEqual(await fs.readFile(join(destination,'Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
+        assert.deepEqual(await fs.readFile(join(destination,'Context','Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
         let digest = await readDigest();
         assert.equal(digest.schemaVersion, 1);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
@@ -102,11 +102,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
         assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
         assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello' }] }, 'Dialogue is listed once per take, in sentences');
-        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
+        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
-        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Transcripts/${ids[0]}.json`, thumbnail: `Frames/${ids[0]}/thumb.jpg` });
+        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
         assert.equal(JSON.stringify(digest).includes('findings'), false, 'Tag-selection internals stay in the Library');
         const subtitleFile = join(destination, 'Media', 'Subtitles', ids[0] + '.srt');
@@ -114,7 +114,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let rows=await parseCSV(metadataFile);
         assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],join(destination,'Media'));
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
-        for(const field of ['Description','Scene','Camera #','Good Take','Comments','Keywords','Identity','Rank']) assert.equal(rows[0][field],'','Optional metadata stays blank');
+        for(const field of ['Identity','Project','Scene','Rank','Notes','Tags']) assert.equal(rows[0][field],'','Optional metadata stays blank');
         assert.equal(rows[0]['Start TC'], '00:00:59;29');
         assert.equal(rows[0]['End TC'], '00:01:00;04');
         const firstManifest=await fs.readFile(metadataFile);
@@ -124,7 +124,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const before = await fs.stat(destinationFile);
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'rsync quick check avoids recopying');
-        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(),['digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
+        assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Transcripts','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
         assert.deepEqual(await fs.readFile(metadataFile),firstManifest,'Re-export updates the same row without duplicates');
         assert.deepEqual(Object.keys((await readDigest()).clips), [ids[0]], 'Re-export never duplicates a digest clip');
         r = await review([ids[0]]);
@@ -274,8 +274,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(-7),['Identity','Project','Sequence','Shot','Take','Camera','Rank'],'Custom headers match the user-facing Resolve fields');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Description,full.scene);assert.equal(csvRow.Scene,full.shot);assert.equal(csvRow['Camera #'],'A');assert.equal(csvRow['Good Take'],'1');assert.equal(csvRow.Comments,full.notes);assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Notes','Tags'],'Headers use the Shot Manager field labels');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'b-roll, synth');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
@@ -300,8 +300,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
         assert.equal(changedRows[0].Comments,updated.fields.Comments);assert.equal(changedRows[0].Rank,'','Blank fields clear previous values');
         assert.deepEqual(changedRows[1],cumulative[1],'Updating a filename keeps other rows');
-        full.rank='approved';assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
-        full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
+        full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');
         const renamed = resolveFormatter.clip({ ...full, originalFilename: 'Renamed clip.MOV' }, 'mov');
         assert.equal(renamed.source, formatted.source);
         assert.equal(renamed.proxy, `Media/Proxy/${ids[0]}.mov`);
@@ -343,7 +342,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(retry.clips[0].mode, 'replace');
         await smb.submit(retry.token,[ids[0]]);
         await idle();
-        assert.equal((await parseCSV(join(smbDestination,'Context','resolve-import.csv'))).length,1);
+        assert.equal((await parseCSV(join(smbDestination,'Media','Metadata','resolve-import.csv'))).length,1);
         assert.match(await fs.readFile(join(smbDestination,'Media','Subtitles',ids[0]+'.srt'),'utf8'), /Hello/);
         // A name lookup can carry attributes from the previous proxy generation.
         // Make just that lookup stale during review, then export the unchanged current file.
@@ -388,7 +387,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await queue.controlQueue('sync', true);
             gate = undefined; holdProxy = false;
             const source = join(pausedDestination, 'Media', `${ids[0]}.mp4`);
-            const csv = join(pausedDestination, 'Context', 'resolve-import.csv');
+            const csv = join(pausedDestination, 'Media', 'Metadata', 'resolve-import.csv');
             assert.deepEqual(await fs.readFile(source), original.get(`${ids[0]}.source.mp4`));
             await assert.rejects(fs.stat(csv), { code: 'ENOENT' });
             if (changed) await fs.writeFile(source, 'External destination edit');

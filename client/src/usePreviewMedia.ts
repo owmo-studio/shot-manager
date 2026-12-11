@@ -73,6 +73,15 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
         if (target.play) void player.play().catch(() => {});
     }
 
+    // A brief failure, such as a request made while the Library refreshes, gets one more attempt.
+    const retried = useRef(false);
+    function originalFailed() {
+        if (proxy || retried.current) return false;
+        retried.current = true;
+        window.setTimeout(() => setSegment({ start: 0 }), 1000);
+        return true;
+    }
+
     function proxyFailed() {
         if (!proxy) return false;
         console.error('Proxy playback failed:', video.current?.error?.message);
@@ -80,6 +89,6 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
         return true;
     }
 
-    return { available, proxy, toggle: () => switchMedia(!proxy), seek, loaded, proxyFailed, updateDuration, duration, position, setPosition,
+    return { available, proxy, toggle: () => switchMedia(!proxy), seek, loaded, proxyFailed, originalFailed, updateDuration, duration, position, setPosition,
         updateTime() { if (!pending.current) setPosition((proxy ? offset : 0) + (video.current?.currentTime ?? 0)); } };
 }

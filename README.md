@@ -86,7 +86,7 @@ Commit copies the full-resolution video as-is and leaves the original in place. 
 
 Shot Manager writes the JSON after the source and thumbnail transfers succeed. After the receipt is saved, the shot leaves Import and appears in Library. You can then eject the source, even with every worker offline.
 
-**Embedded metadata** shows the same snapshot in Import and Library. Viewing a committed shot reads the snapshot, not the video. The separate **Library record** contains Shot Manager’s editable attributes and ingestion information.
+**Embedded** shows the same snapshot in Import and Library. Viewing a committed shot reads the snapshot, not the video. The separate **Record** contains Shot Manager’s editable attributes and ingestion information.
 
 For a Library created before snapshots were saved, run the one-time backfill from this checkout after `npm run build`. Without `--apply` it inventories JSON records only:
 
@@ -134,6 +134,7 @@ Audio files, and video files that contain only audio, are clips like any other: 
 - Sony FX30
 - Sony ZV-E10 II
 - Apple iPhone
+- Comica VM40 wireless microphones, recognised from WAV files named `VM40-TX<n>-<number>.wav` that are 48 kHz 32-bit float. The transmitter (TX1, TX2) is noted in the device evidence.
 
 The preview has two optional controls:
 
@@ -148,27 +149,28 @@ Select Library shots and click **Export** beside **Commit** to choose a destinat
 
 ```
 <export folder>/
-  Context/
-    digest.json            summary of every exported shot for an editing agent
-    resolve-import.csv     clip metadata for DaVinci Resolve
-  Transcripts/
-    <fingerprint>.json     full Whisper output, copied unchanged from the Library
-  Media/
+  Context/                 for an editing agent
+    digest.json            summary of every exported shot
+    Transcripts/
+      <fingerprint>.json   full Whisper output, copied unchanged from the Library
+    Frames/
+      <fingerprint>/
+        thumb.jpg          the clip’s chosen thumbnail
+        000012345.jpg      one per visual description, named by milliseconds
+  Media/                   usable files for editing
     <fingerprint>.<ext>    original source
     Proxy/<fingerprint>.mov
     Subtitles/<fingerprint>.srt
-  Frames/
-    <fingerprint>/
-      thumb.jpg            the clip’s chosen thumbnail
-      000012345.jpg        one per visual description, named by milliseconds
+    Metadata/              editor-specific data about the media
+      resolve-import.csv   clip metadata for DaVinci Resolve
 ```
 
-Give an agent `Context/digest.json` first. It states its schema version, export time, reading order and time conventions. `takes` groups exported clips by Project, Sequence, Shot and Take, and lists each take’s angles by Camera, its primary angle, Scene and Notes once (a note that not every angle shares names its angles), dialogue in sentences, and visual spans for each angle. Dialogue comes from the primary angle (camera A, then Rank, then the longest, never an audio-only clip while the take has picture); other angles add only lines whose wording differs, with a match share for each angle. When clips in a take have the audio checkbox set, the take’s dialogue comes from those clips in full instead. Clips are keyed by fingerprint and list committed attributes, their take, device, duration, frame rate, resolution, start timecode, audio streams with the analysed stream and channel, and Analysis status and warnings. Times are milliseconds from the clip’s first frame, and paths are relative to the export folder. Exporting more shots into the same folder merges them into the digest by fingerprint. Each export removes entries whose media is no longer in the folder, with their `Frames/` folder, and lists them under `warnings`. Sound events and tag selection details stay in the Library.
+Give an agent `Context/digest.json` first. It states its schema version, export time, reading order and time conventions. `takes` groups exported clips by Project, Sequence, Shot and Take, and lists each take’s angles by Camera, its primary angle, Scene and Notes once (a note that not every angle shares names its angles), dialogue in sentences, and visual spans for each angle. Dialogue comes from the primary angle (camera A, then Rank, then the longest, never an audio-only clip while the take has picture); other angles add only lines whose wording differs, with a match share for each angle. When clips in a take have the audio checkbox set, the take’s dialogue comes from those clips in full instead. Clips are keyed by fingerprint and list committed attributes, their take, device, duration, frame rate, resolution, start timecode, audio streams with the analysed stream and channel, and Analysis status and warnings. Times are milliseconds from the clip’s first frame, and paths are relative to the export folder. Exporting more shots into the same folder merges them into the digest by fingerprint. If you delete a clip’s source from `Media/`, the next export removes that clip from the digest and the Resolve CSV, along with its frames, transcript, proxy and subtitles, so the folder always matches what is present. Sound events and tag selection details stay in the Library.
 
-Each visual span links its frame image in `Frames/`: the picture the description was written from, extracted from the proxy at the analysis size (up to 960 px wide) without a viewing LUT. Each clip links its thumbnail. Re-exporting a clip replaces its frames and removes images for descriptions that no longer exist.
+Each visual span links its frame image in `Context/Frames/`: the picture the description was written from, extracted from the proxy at the analysis size (up to 960 px wide) without a viewing LUT. Each clip links its thumbnail. Re-exporting a clip replaces its frames and removes images for descriptions that no longer exist.
 
-Speech produces a source-aligned subtitle file in `Media/Subtitles/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. Sources use the full shot fingerprint and their source extension. For DaVinci Resolve, `Context/resolve-import.csv` matches shots by the exported source filename in `Media/` and includes a readable Clip Name based on the original camera filename. Exporting into a folder from an earlier version leaves its files and `_metadata.csv` in place and writes the new layout beside them. Choose a new folder for a clean export.
+Speech produces a source-aligned subtitle file in `Media/Subtitles/<fingerprint>.srt`. In Resolve, select the original Media Pool clip and choose **AI Tools → Audio Transcription → Import from Subtitles** to attach it. Sources use the full shot fingerprint and their source extension. For DaVinci Resolve, `Media/Metadata/resolve-import.csv` matches shots by the exported source filename in `Media/` and includes a readable Clip Name based on the original camera filename. Exporting into a folder from an earlier version leaves its files and `_metadata.csv` in place and writes the new layout beside them. Choose a new folder for a clean export.
 
-When importing `Context/resolve-import.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
+When importing `Media/Metadata/resolve-import.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 
 Use the first merge option to import populated cells and preserve existing values for blank cells. Choose the second option when blank cells should clear those fields in Resolve.
