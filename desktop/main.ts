@@ -490,8 +490,9 @@ if (!app.requestSingleInstanceLock()) {
         const cache = await managedCacheLocation()
         const storage = cacheFiles(cache.root)
         await assertCacheReady(cache.parent, storage.root, cache.mount)
-        const status = await backendRequest<{ active: boolean }>('/api/ingestion')
+        const status = await backendRequest<{ active: boolean; libraryDeleting?: number }>('/api/ingestion')
         if (status.active) throw new Error('Wait for the sync queue to finish before clearing Cache.')
+        if (status.libraryDeleting) throw new Error('Wait for Library Delete to finish before clearing Cache.')
         await backendRequest('/api/work/stop', { method: 'POST' })
         if ((value as CacheSelection).thumbnails) await backendRequest('/api/thumbnail-drafts', { method: 'DELETE' })
         const restore = await backendRequest<WorkspaceRestore>('/api/workspace/restore-plan')
@@ -656,8 +657,9 @@ if (!app.requestSingleInstanceLock()) {
         const workspace = await backendRequest<{ shots: { filePath: string }[] }>('/api/shots')
         const sourcePaths = [...new Set(workspace.shots.map(shot => dirname(shot.filePath)))]
         if (next.libraryPath) await inspectLibrary(next.libraryPath, sourcePaths)
-        const status = await backendRequest<{ active: boolean; stopping: boolean; work?: { paused: boolean } }>('/api/ingestion')
+        const status = await backendRequest<{ active: boolean; stopping: boolean; libraryDeleting?: number; work?: { paused: boolean } }>('/api/ingestion')
         if (status.active || status.stopping) throw new Error('Wait for the sync queue to finish or stop it before saving locations.')
+        if (status.libraryDeleting) throw new Error('Wait for Library Delete to finish before saving locations.')
         const wasPaused = status.work?.paused === true
         await backendRequest('/api/work/stop', { method: 'POST' })
         try { await saveConfiguration(configurationPath, next) }

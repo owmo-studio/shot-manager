@@ -21,20 +21,43 @@ const stagingSuffix = new RegExp(`^(?:(?:processing|transcribing|analyzing|proxy
     `analyzing\\.${token}\\.(?:insights|transcript)\\.partial|(?:processing|transcribing|analyzing)\\.${token}\\.\\d+\\.tmp)$`);
 const rsyncPartialName = new RegExp(`^\\.([a-f0-9]{64})\\.proxy\\.${token}\\.partial\\.(?:[a-zA-Z0-9]{6}|[a-zA-Z0-9]{10})$`);
 
-// Include other tools' derived assets and partials, but never descend into folders
-// (including NAS recycle folders) or follow an asset symlink.
-export async function listDeleteAssets(location: LibraryLocation, ids: string[]) {
-    const assets = new Map(ids.map(id => [id, [] as DeleteAsset[]]));
+// Over SMB each check waits on a round trip, so run a few at a time instead of one by one.
+const checkLimit = 8;
+export async function forEachLimited<T>(items: Iterable<T>, run: (item: T) => Promise<void>, limit = checkLimit) {
+    const pending = [...items];
+    let failure: { error: unknown } | undefined;
+    const worker = async () => {
+        while (pending.length && !failure) {
+            try { await run(pending.shift()!); }
+            catch (error) { failure ??= { error }; }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, pending.length) }, worker));
+    if (failure) throw failure.error;
+}
+
+// One pass over the flat folder, collecting names only. Never descend into folders (including NAS
+// recycle folders).
+export async function listClipNames(location: LibraryLocation, ids: string[]) {
+    const names = new Map(ids.map(id => [id, [] as string[]]));
     for await (const entry of await opendir(location.path)) {
         const match = fingerprintedName.exec(entry.name);
-        const selected = match && assets.get(match[1]);
-        if (!selected) continue;
-        const identity = await libraryFileIdentity(join(location.path, entry.name));
-        if (!identity) throw new Error('Library files changed. Review Delete again.');
-        selected.push({ name: entry.name, identity });
+        if (match) names.get(match[1])?.push(entry.name);
     }
-    for (const files of assets.values()) files.sort((a, b) => a.name.localeCompare(b.name));
-    return assets;
+    for (const list of names.values()) list.sort((a, b) => a.localeCompare(b));
+    return names;
+}
+
+// Include other tools' derived assets and partials, but never follow an asset symlink.
+export async function listDeleteAssets(location: LibraryLocation, ids: string[]) {
+    const names = await listClipNames(location, ids);
+    const identities = new Map<string, string>();
+    await forEachLimited([...names.values()].flat(), async name => {
+        const identity = await libraryFileIdentity(join(location.path, name));
+        if (!identity) throw new Error('Library files changed. Review Delete again.');
+        identities.set(name, identity);
+    });
+    return new Map([...names].map(([id, list]) => [id, list.map(name => ({ name, identity: identities.get(name)! }))]));
 }
 
 // A corrupt or non-regular publication marker still protects the clip's files.
@@ -111,21 +134,22 @@ export async function listOrphanAssets(location: LibraryLocation, unlocked: (id:
         const identity = await libraryFileIdentity(join(location.path, name));
         if (identity) assets.push({ fingerprint, name, identity, ...(staged ? { staging: true } : {}) });
     };
-    for (const [fingerprint, files] of names) {
+    // Each shot's checks stay in order. Several shots are checked at a time.
+    await forEachLimited(names, async ([fingerprint, files]) => {
         signal.throwIfAborted();
-        if (published.has(fingerprint) || !unlocked(fingerprint) || await hasLibraryMetadata(location, fingerprint)) continue;
+        if (published.has(fingerprint) || !unlocked(fingerprint) || await hasLibraryMetadata(location, fingerprint)) return;
         staging.delete(fingerprint);
         // A Commit publishes metadata last, so a clip without it can be mid-Commit on another Mac.
-        if (networkVolume(location) && await changedRecently(files)) continue;
+        if (networkVolume(location) && await changedRecently(files)) return;
         for (const name of files) await list(fingerprint, name);
-    }
+    });
     // A published clip keeps its finished files and records. Its staging files are unfinished by definition.
     // List them once the clip has no local work or processing lease and none of them changed recently.
-    for (const [fingerprint, files] of staging) {
+    await forEachLimited(staging, async ([fingerprint, files]) => {
         signal.throwIfAborted();
         if (!unlocked(fingerprint) || !(published.has(fingerprint) || await hasLibraryMetadata(location, fingerprint)) ||
-            !await processingIdle(location, fingerprint) || await changedRecently(files)) continue;
+            !await processingIdle(location, fingerprint) || await changedRecently(files)) return;
         for (const name of files) await list(fingerprint, name, true);
-    }
+    });
     return assets.sort((a, b) => a.name.localeCompare(b.name));
 }

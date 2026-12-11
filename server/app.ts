@@ -134,7 +134,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { shotIds: string[] } }>('/api/library/delete/review', { schema: clipIdsBody }, request => catalogue.previewDelete(request.body.shotIds))
   server.post<{ Body: { token: string; shotIds: string[] } }>('/api/library/delete', {
     schema: { body: { type: 'object', required: ['token', 'shotIds'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', minLength: 1, maxLength: 64 } } } }
-  }, request => catalogue.deleteClips(request.body.token, request.body.shotIds))
+  }, async request => {
+    // The job continues after this reply. Its outcome is reported in Diagnostics.
+    const job = await catalogue.startDelete(request.body.token, request.body.shotIds)
+    void job.done
+    return { shots: job.shots }
+  })
   server.post<{ Body: { shotIds: string[] } }>('/api/library/reprocess/review', { schema: clipIdsBody }, request => catalogue.previewReprocess(request.body.shotIds))
   server.post<{ Body: { token: string; shotIds: string[]; kinds?: ProcessingKind[] } }>('/api/library/reprocess', {
     schema: { body: { type: 'object', required: ['token', 'shotIds'], additionalProperties: false, properties: {
@@ -228,7 +233,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     try { return await ingestion.revert(request.body.shotIds) }
     catch (error) { throw Object.assign(error as Error, { statusCode: 409 }) }
   })
-  server.get('/api/ingestion', () => ingestion.status())
+  server.get('/api/ingestion', async () => ({ ...await ingestion.status(), libraryDeleting: catalogue.deleting }))
   server.post('/api/ingestion/library/refresh', () => { application.invalidate(); return ingestion.refreshLibrary() })
   server.post<{ Body: { shotIds: string[]; includeSynced?: boolean } }>('/api/ingestion/review', {
     schema: { body: { type: 'object', required: ['shotIds'], additionalProperties: false, properties: { shotIds: ids, includeSynced: { type: 'boolean' } } } }

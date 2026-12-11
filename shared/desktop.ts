@@ -3,7 +3,7 @@ import type { DiscoveryRequest, ShotChange, ShotCollection, ShotDetails } from '
 import type { ViewingLut, ViewingProfile } from './viewing'
 import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
 import type { IPCResult } from './errors'
-import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteResult, OrphanDataReview, OrphanDataResult } from './library'
+import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteStarted, OrphanDataReview, OrphanDataResult } from './library'
 import type { SyncReview } from './sync'
 import type { ProcessingKind, ReprocessProgress } from './library'
 
@@ -84,7 +84,7 @@ export interface DesktopAPI {
   reviewLibraryCommit: DesktopAPI['reviewIngest']
   startLibraryCommit: DesktopAPI['startIngest']
   reviewLibraryDelete: (shotIds: string[]) => Promise<LibraryDeleteReview>
-  deleteLibraryClips: (token: string, shotIds: string[]) => Promise<LibraryDeleteResult>
+  deleteLibraryClips: (token: string, shotIds: string[]) => Promise<LibraryDeleteStarted>
   setReprocessEnabled: (enabled: boolean) => Promise<void>
   onReprocessRequested: (listener: () => void) => () => void
   reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>

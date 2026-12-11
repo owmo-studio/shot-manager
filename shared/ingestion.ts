@@ -47,6 +47,8 @@ export interface IngestStatus {
     libraryScan?: { state: 'checking' | 'ready' | 'unavailable'; scannedAt?: string; error?: string };
     active: boolean;
     stopping: boolean;
+    // Shots in a background Library Delete. Only the status request reports it.
+    libraryDeleting?: number;
     pausedQueues?: Partial<Record<WorkQueue, boolean>>;
     metadataActive?: boolean;
     metadataPending?: number;
