@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { open, readdir, stat } from "node:fs/promises";
-import { extname, join, relative } from "node:path";
+import { basename, extname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import type { DiscoveryRequest } from "../shared/shots";
 import type { EmbeddedMetadata, VideoShot } from "../shared/shots";
@@ -111,7 +111,7 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
                 signal.throwIfAborted();
                 warnings.push("Media metadata unavailable. The file may be unsupported, damaged, or FFprobe unavailable.");
             }
-            const normalized = normalizeVideoMetadata(mediaInfo, embedded, sony);
+            const normalized = normalizeVideoMetadata(mediaInfo, embedded, sony, basename(original));
             warnings.push(...embedded.warnings);
             const audioOnly = !!mediaInfo && !normalized.hasVideo && normalized.hasAudio;
             if (mediaInfo && !normalized.hasVideo && !audioOnly) warnings.push("No video stream was confirmed; inspect this file before committing.");

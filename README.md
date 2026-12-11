@@ -134,6 +134,7 @@ Audio files, and video files that contain only audio, are clips like any other: 
 - Sony FX30
 - Sony ZV-E10 II
 - Apple iPhone
+- Comica VM40 wireless microphones, recognised from WAV files named `VM40-TX<n>-<number>.wav` that are 48 kHz 32-bit float. The transmitter (TX1, TX2) is noted in the device evidence.
 
 The preview has two optional controls:
 
