@@ -625,9 +625,10 @@ export class LibraryCatalogue {
             log(`Rebuild stopped: ${message}`);
             throw new AppError(message, 'REPROCESS_INCOMPLETE', 'unknown');
         } finally {
-            this.scanner.unlockIngest(ids);
-            if (attempted) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`));
-            else this.changed();
+            // Keep the shots locked until the refresh has observed the cleared outputs. The inspector
+            // shows the preview again as soon as a shot unlocks, as it did when the dialog closed.
+            try { if (attempted) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`)); }
+            finally { this.scanner.unlockIngest(ids); this.changed(); }
         }
     }
     private async captureReplacement(shot: VideoShot, location: LibraryLocation): Promise<ReplacementCapture | undefined> {
