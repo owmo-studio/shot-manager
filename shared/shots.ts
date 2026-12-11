@@ -121,6 +121,14 @@ export interface WorkspaceRestore {
 
 export interface ShotChange { revision: number; vocabularyRevision: number }
 
+// A transcript sentence for reading in the inspector. Word confidence is Whisper's, from 0 to 1.
+export interface TranscriptLine {
+    startMs: number;
+    text: string;
+    nonSpeech?: true;
+    words?: { text: string; confidence: number | null }[];
+}
+
 export interface ShotDetails {
     file: { filename: string; path: string; bytes: number };
     metadata: VideoMetadata;
@@ -129,4 +137,6 @@ export interface ShotDetails {
     embeddedMetadata: EmbeddedMetadata[];
     mediaInfo: Record<string, unknown> | null;
     errors: string[];
+    // Library shots with recognized speech only.
+    transcript?: TranscriptLine[];
 }
