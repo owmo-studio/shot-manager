@@ -7,6 +7,7 @@ import type { IngestReview, IngestStatus, WorkQueue } from "../../shared/ingesti
 import type { VideoShot } from "../../shared/shots";
 import { ErrorDialog } from "./ErrorDialog";
 import { CommitReviewDialog } from "./CommitReviewDialog";
+import { PreparingBackdrop } from "./PreparingBackdrop";
 import { hasPendingCommit } from "./clipState";
 import { WorkActivity } from "./WorkActivity";
 
@@ -163,6 +164,7 @@ export function CommitControls({
                     </button>
                 </div>
             </div>
+            {busy && !review && <PreparingBackdrop label="Preparing Commit" />}
             {review && (
                 <CommitReviewDialog
                     review={review}
