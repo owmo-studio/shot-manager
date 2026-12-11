@@ -51,8 +51,8 @@ function transientRead(error: unknown) {
     return error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && /^Library metadata is missing for shot /.test(error.message);
 }
 
-// Refreshes run every 10 s, so a transient read is reported after about 30 s of failures.
-const TRANSIENT_READ_LIMIT = 3;
+// Refreshes run every 10 s, so a transient read is reported after about 2 minutes of failures.
+const TRANSIENT_READ_LIMIT = 12;
 const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
 const MAX_REPROCESS_REVIEWS = 8;
 

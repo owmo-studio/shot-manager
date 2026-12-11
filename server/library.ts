@@ -57,7 +57,7 @@ export function within(parent: string, child: string) {
 }
 
 async function listMounts() {
-    for (const wait of [1000, 2000, 4000]) {
+    for (const wait of [1000, 3000, 6000, 10_000]) {
         try { return await execute('/sbin/mount', [], { timeout: 5000, maxBuffer: 1024 * 1024 }); }
         catch { await delay(wait); }
     }
@@ -68,7 +68,7 @@ async function listMounts() {
 // an empty /Volumes/Share directory must never stand in for a disconnected share.
 export async function inspectLibrary(configured: string, sources: string[] = []): Promise<LibraryLocation> {
     if (!isAbsolute(configured) || configured.includes('\0')) throw new Error('Choose a Library folder in Configuration.');
-    // Listing mounts can stall for a few seconds while an SMB share is busy, most often over Wi-Fi.
+    // Listing mounts can stall for half a minute or more while an SMB share is busy, most often over Wi-Fi.
     // Retry with backoff before reporting the Library unavailable. A share that is not mounted lists
     // quickly and still fails the check below.
     const { stdout } = await listMounts();
