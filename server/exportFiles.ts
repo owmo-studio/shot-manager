@@ -122,6 +122,11 @@ export async function removeExportFile(root: string, name: string, expected: str
     if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
     await unlink(path);
 }
+// Remove a managed export file at its exact path, if it is still there.
+export async function removeExportFileIfPresent(root: string, name: string, guard: () => Promise<void>, location?: LibraryLocation) {
+    const identity = await exportFileIdentity(exportPath(root, name), undefined, location);
+    if (identity) await removeExportFile(root, name, identity, guard, location);
+}
 // A clip dropped from the digest loses its frames. The folder is removed only once empty.
 export async function removeExportFrames(root: string, id: string, guard: () => Promise<void>, location?: LibraryLocation) {
     const frames = await inspectExportFrames(root, id, location);

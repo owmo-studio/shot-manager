@@ -66,8 +66,9 @@ export const resolveFormatter: ExportFormatter = {
                 Sequence: metadata.sequence, Shot: metadata.shot, Take: metadata.take?.toString() ?? '', Camera: metadata.camera,
                 Rank: metadata.rank ?? '', Notes: metadata.notes, Tags: metadata.tags.join(', ') } };
     },
-    manifest(clips, destination, existing) {
+    manifest(clips, destination, existing, dropped = []) {
         const rows = new Map((existing === undefined ? [] : readRows(existing)).map(row => [row[0], row]));
+        for (const name of dropped) rows.delete(name);
         // Resolve matches a row by the media's own filename and folder.
         for (const clip of clips) {
             const name = basename(clip.source), directory = join(destination, dirname(clip.source));

@@ -310,25 +310,29 @@ export interface DigestFolder {
     readLines: (id: string, entry: DigestClip) => Promise<DigestLine[] | null>;
     // Frame images present for a clip, or null when its Frames folder is missing.
     frameFiles: (id: string) => Promise<Set<string> | null>;
-    dropFrames: (id: string) => Promise<void>;
+    // Remove a dropped clip's Frames folder and the files this app wrote for it.
+    dropClip: (id: string) => Promise<void>;
 }
+export interface DigestMerge { content: string; dropped: { id: string; media: string | null }[] }
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
-    sessionNotices: string[], folder: DigestFolder) {
+    sessionNotices: string[], folder: DigestFolder): Promise<DigestMerge> {
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
     notices.push(...sessionNotices);
+    const dropped: DigestMerge['dropped'] = [];
     const clips = new Map<string, DigestClip>(), changed = new Set([id]);
     for (const [key, entry] of Object.entries(existing?.clips ?? {})) {
         if (key === id) continue;
         const media = entry?.paths?.media;
         if (typeof media !== 'string' || !entry.attributes || !entry.technical || !await present(media)) {
-            notices.push(`Dropped ${name(key, entry)}: ${typeof media === 'string' ? media : 'its media'} is no longer in the export folder.`);
+            // The folder is the record: a clip whose media is gone is cleaned up without a warning.
+            dropped.push({ id: key, media: typeof media === 'string' ? media : null });
             if (/^[a-f0-9]{64}$/.test(key)) {
-                try { await folder.dropFrames(key); }
-                catch (error) { notices.push(`${name(key, entry)}: its Frames folder could not be removed. ${error instanceof Error ? error.message : String(error)}`); }
+                try { await folder.dropClip(key); }
+                catch (error) { notices.push(`${name(key, entry)}: its exported files could not all be removed. ${error instanceof Error ? error.message : String(error)}`); }
             }
             continue;
         }
@@ -401,5 +405,5 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         readingOrder, conventions, scope: { identities: values('identity'), projects: values('project') },
         takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), warnings: [...new Set(notices)],
     };
-    return JSON.stringify(digest, null, 2) + '\n';
+    return { content: JSON.stringify(digest, null, 2) + '\n', dropped };
 }

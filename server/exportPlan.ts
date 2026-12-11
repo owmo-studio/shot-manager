@@ -16,5 +16,6 @@ export interface ExportFormatter {
     id: 'resolve';
     clip(metadata: LibraryMetadata, extension: string): ExportClipPlan;
     mediaFields?(source: string, signal: AbortSignal, timing?: SourceTiming): Promise<Record<string, string>>;
-    manifest(clips: ExportClipPlan[], destination: string, existing?: string): string;
+    // dropped lists media filenames whose rows are removed.
+    manifest(clips: ExportClipPlan[], destination: string, existing?: string, dropped?: string[]): string;
 }

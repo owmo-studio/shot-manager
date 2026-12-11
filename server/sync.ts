@@ -9,7 +9,7 @@ import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
 import type { ExportClipPlan, ExportFormatter, SourceTiming } from './exportPlan';
-import { checkExportDirectories, checkExportFrames, checkReviewedMedia, exportDigestFilename, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, exportTranscriptsDirectory, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportOwner, removeExportFile, removeExportFrames } from './exportFiles';
+import { checkExportDirectories, checkExportFrames, checkReviewedMedia, exportDigestFilename, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, exportTranscriptsDirectory, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportOwner, removeExportFile, removeExportFileIfPresent, removeExportFrames } from './exportFiles';
 import type { ExportDirectories, ExportFrames } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
@@ -354,7 +354,6 @@ export class LibrarySync {
                         catch (error) { signal.throwIfAborted(); if (cues.length) throw error; }
                         // Resolve reads an audio file's own timecode, so the CSV leaves Start TC and End TC to it.
                         const mediaFields = metadata.mediaKind === 'audio' ? {} : await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
-                        const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content);
                         if (timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
                         let embedded: Awaited<ReturnType<typeof readEmbeddedSnapshot>> | null = null;
                         try { embedded = await readEmbeddedSnapshot(review.library, capture.id); }
@@ -440,13 +439,21 @@ export class LibrarySync {
                                 return copy.content === undefined ? null : dialogueLines(JSON.parse(copy.content), id);
                             } catch { signal.throwIfAborted(); return null; }
                         };
-                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped, {
+                        const merged = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped, {
                             present: name => exportFilePresent(review.destination.path, name), readLines: exportedLines,
                             frameFiles: async id => { try { return await exportFrameNames(review.destination.path, id); } catch { signal.throwIfAborted(); return null; } },
-                            dropFrames: id => removeExportFrames(review.destination.path, id, frameGuard, review.destination),
+                            dropClip: async id => {
+                                // Only the files this app writes for a clip, at their exact paths.
+                                for (const name of [`${exportTranscriptsDirectory}/${id}.json`, `Media/Proxy/${id}.mov`, `Media/Subtitles/${id}.srt`])
+                                    await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
+                                await removeExportFrames(review.destination.path, id, frameGuard, review.destination);
+                            },
                         });
+                        // The CSV keeps other rows, except those of clips the digest dropped.
+                        const droppedNames = merged.dropped.flatMap(clip => clip.media ? [basename(clip.media)] : []);
+                        const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);
                         // Publish the digest and the row only after this clip's media has succeeded.
-                        await publishExportFile(review.destination.path, exportDigestFilename, digestContent, digest.identity, signal, publicationGuard, review.destination);
+                        await publishExportFile(review.destination.path, exportDigestFilename, merged.content, digest.identity, signal, publicationGuard, review.destination);
                         await publishExportFile(review.destination.path, exportMetadataFilename,
                             content, document.identity, signal, publicationGuard, review.destination);
                     });
