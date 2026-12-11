@@ -386,21 +386,9 @@ if (!process.versions.electron) {
             await js(`(${button('−')}).click()`);
             assert.equal(await js(`document.querySelector('dialog p').textContent`), '1 shot');
             assert.equal(await js(`(${button('Rebuild Shot Outputs')}).disabled`), false);
-            // Hold the completion reply so even a one-shot local reset has visible progress.
-            const fetchBackend = global.fetch;
-            let releaseCompletion;
-            const completion = new Promise(resolve => { releaseCompletion = resolve; });
-            global.fetch = async (url, options) => {
-                const response = await fetchBackend(url, options);
-                if (String(url).endsWith('/api/library/reprocess')) await completion;
-                return response;
-            };
-            try {
-                await js(`(${button('Rebuild Shot Outputs')}).click()`);
-                await until(() => js(`document.querySelector('dialog[open] progress[aria-label="Shots cleared"]')?.value === 1 &&
-                    document.querySelector('dialog[open]').textContent.includes('1 of 1 shot cleared')`), 'Missing completed shot count');
-            } finally { global.fetch = fetchBackend; releaseCompletion(); }
-            await until(() => js(`!document.querySelector('dialog[open]')`), 'Completed reprocess dialog did not close');
+            // Rebuild runs in the background, so the dialog closes as soon as the shots are locked.
+            await js(`(${button('Rebuild Shot Outputs')}).click()`);
+            await until(() => js(`!document.querySelector('dialog[open]')`), 'Rebuild dialog did not close');
             await until(() => js('window.desktop.getLibrary().then(s => s.shots[0]?.proxyState === "missing" && s.shots[0]?.transcriptState === "missing")'), 'Reprocess clears both jobs');
             assert.ok(!fs.existsSync(join(root,'library',id+'.insights.json')));
             if (testSpeech) await setWorker(true);

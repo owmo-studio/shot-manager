@@ -147,8 +147,13 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
       kinds: { type: 'array', minItems: 1, maxItems: processingKinds.length, uniqueItems: true, items: { enum: processingKinds } }
     } } },
   }, async request => {
-    try { return await catalogue.submitReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress) }
-    // Only a partly cleared batch has an unknown outcome. Every earlier rejection changed nothing.
+    // The job continues after this reply, like Library Delete. Its outcome is reported in Diagnostics.
+    try {
+      const job = await catalogue.startReprocess(request.body.token, request.body.shotIds, request.body.kinds, onReprocessProgress)
+      void job.done.catch(() => undefined)
+      return { shots: job.shots }
+    }
+    // Every rejection before the job starts changed nothing.
     catch (error) {
       const { status, outcome } = error as { status?: number; outcome?: string }
       throw Object.assign(error as Error, { statusCode: status ?? (outcome === 'unknown' ? 500 : 409) })

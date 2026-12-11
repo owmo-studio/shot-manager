@@ -88,7 +88,7 @@ export interface DesktopAPI {
   setReprocessEnabled: (enabled: boolean) => Promise<void>
   onReprocessRequested: (listener: () => void) => () => void
   reviewReprocess: (ids: string[]) => Promise<{ token: string; clips: { id: string; filename: string }[] }>
-  startReprocess: (token: string, ids: string[], kinds: ProcessingKind[]) => Promise<{ cleared: number }>
+  startReprocess: (token: string, ids: string[], kinds: ProcessingKind[]) => Promise<{ shots: number }>
   onReprocessProgress: (listener: (progress: ReprocessProgress) => void) => () => void
   onOrphanCleanupRequested: (listener: () => void) => () => void
   reviewOrphanedData: () => Promise<OrphanDataReview>
