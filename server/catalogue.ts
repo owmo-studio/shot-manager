@@ -796,7 +796,9 @@ export class LibraryCatalogue {
         });
     }
 
-    deleteOrphanedData(token: string, ids: number[]): Promise<OrphanDataResult> {
+    // Like Library Delete, cleanup locks the affected shots and continues in the background,
+    // reported in Diagnostics. Every check from the review still runs before each removal.
+    startOrphanCleanup(token: string, ids: number[]): Promise<{ files: number; done: Promise<OrphanDataResult> }> {
         return this.serialize(async () => {
             const review = this.orphanReview;
             if (!review || review.token !== token || Date.now() - review.created > 30 * 60_000) {
@@ -809,44 +811,69 @@ export class LibraryCatalogue {
             this.orphanReview = undefined;
             const assets = ids.map(id => review.assets[id]);
             const fingerprints = [...new Set(assets.map(asset => asset.fingerprint))];
-            const result: OrphanDataResult = { deleted: 0, errors: [] };
-            const { location } = review;
-            const checkedPath = async (asset: OrphanAsset) => {
-                const path = join(location.path, asset.name);
-                if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
-                // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
-                if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
-                return path;
-            };
-            if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
+            if (!this.scanner.canEditLibrary(fingerprints))
+                throw Object.assign(new Error('Wait for work on the selected shots to finish, then review orphaned files again.'), { statusCode: 409, orphanStopped: true });
+            if (this.deleteShutdown.signal.aborted) throw Object.assign(new Error('The app is closing.'), { statusCode: 409 });
             this.scanner.lockLibraryCommit(fingerprints, 'cleanup');
-            try {
-                // Verify the entire selection before deleting any files.
-                try {
-                    await this.validateOrphanLocation(location);
-                    for (const asset of assets) await checkedPath(asset);
-                } catch (error) {
-                    return { ...result, stopped: error instanceof Error ? error.message : String(error) };
-                }
-                for (const asset of assets) {
-                    try { await this.validateOrphanLocation(location); }
-                    catch (error) {
-                        result.stopped = error instanceof Error ? error.message : String(error);
-                        break;
-                    }
-                    try {
-                        await this.removeAsset(await checkedPath(asset));
-                        result.deleted++;
-                    } catch (error) {
-                        result.errors.push({ filename: asset.name, message: error instanceof Error ? error.message : String(error) });
-                    }
-                }
-                return result;
-            } finally {
-                this.scanner.unlockIngest(fingerprints);
-                if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined);
-            }
+            this.changed();
+            const done = this.deleteJobs.then(() => this.serialize(() => this.runOrphanCleanup(review.location, assets, fingerprints)));
+            this.deleteJobs = done.then(() => undefined, () => undefined);
+            return { files: assets.length, done };
         });
+    }
+
+    // Waits for the background job, for callers that need its outcome.
+    async deleteOrphanedData(token: string, ids: number[]): Promise<OrphanDataResult> {
+        try { return await (await this.startOrphanCleanup(token, ids)).done; }
+        catch (error) {
+            if ((error as { orphanStopped?: boolean }).orphanStopped) return { deleted: 0, errors: [], stopped: (error as Error).message };
+            throw error;
+        }
+    }
+
+    private async runOrphanCleanup(location: LibraryLocation, assets: OrphanAsset[], fingerprints: string[]) {
+        const log = (message: string) => this.onDiagnostic?.('Clean Orphaned Data', message);
+        const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+        const total = assets.length, label = `${total} ${total === 1 ? 'file' : 'files'}`;
+        const result: OrphanDataResult = { deleted: 0, errors: [] };
+        const checkedPath = async (asset: OrphanAsset) => {
+            const path = join(location.path, asset.name);
+            if (await libraryFileIdentity(path) !== asset.identity) throw new Error('The reviewed file changed. Review orphaned files again.');
+            // Staging files were reviewed beside published metadata. Other files only belong to a shot without it.
+            if (!asset.staging && await hasLibraryMetadata(location, asset.fingerprint)) throw new Error('The shot now has Library metadata. Review orphaned files again.');
+            return path;
+        };
+        log(`Cleanup started: ${label}`);
+        try {
+            // Verify the entire selection before deleting any files.
+            try {
+                await this.validateOrphanLocation(location);
+                for (const asset of assets) await checkedPath(asset);
+            } catch (error) {
+                result.stopped = text(error);
+                log(`Cleanup did not start. Nothing was deleted: ${result.stopped}`);
+                return result;
+            }
+            for (const asset of assets) {
+                if (this.deleteShutdown.signal.aborted) { result.stopped = 'The app is closing.'; break; }
+                try { await this.validateOrphanLocation(location); }
+                catch (error) { result.stopped = text(error); break; }
+                try {
+                    await this.removeAsset(await checkedPath(asset));
+                    result.deleted++;
+                    log(`Deleted ${asset.name} (${result.deleted + result.errors.length} of ${total})`);
+                } catch (error) {
+                    result.errors.push({ filename: asset.name, message: text(error) });
+                    log(`Delete failed for ${asset.name}: ${text(error)}`);
+                }
+            }
+            log(`Cleanup ${result.stopped ? 'stopped' : 'finished'}: ${result.deleted} of ${label} deleted${result.errors.length ? `, ${result.errors.length} failed` : ''}${result.stopped ? `. ${result.stopped}` : ''}`);
+            return result;
+        } finally {
+            this.scanner.unlockIngest(fingerprints);
+            this.changed();
+            if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined);
+        }
     }
 
     async published(metadata: LibraryMetadata, location: LibraryLocation, names: string[]) {

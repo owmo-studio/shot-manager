@@ -92,7 +92,7 @@ export interface DesktopAPI {
   onReprocessProgress: (listener: (progress: ReprocessProgress) => void) => () => void
   onOrphanCleanupRequested: (listener: () => void) => () => void
   reviewOrphanedData: () => Promise<OrphanDataReview>
-  deleteOrphanedData: (token: string, fileIds: number[]) => Promise<OrphanDataResult>
+  deleteOrphanedData: (token: string, fileIds: number[]) => Promise<{ files: number }>
   getLibraryThumbnail: DesktopAPI['getShotThumbnail']
   setLibraryThumbnail: DesktopAPI['setShotThumbnail']
   getLibraryDetails: DesktopAPI['getShotDetails']

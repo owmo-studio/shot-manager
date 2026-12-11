@@ -73,10 +73,10 @@ if (!process.versions.electron) {
         await click(`Keep ${thumbnailName}`);
         assert.equal(await rowCount(), 1);
         await click('Confirm');
-        await until(() => js(`document.querySelector('dialog[open] [role="status"]')?.textContent === '1 file deleted.'`), 'Cleanup did not finish');
-        assert.equal(fs.existsSync(join(library, sourceName)), false);
+        // Cleanup continues in the background, so the dialog closes once it starts.
+        await until(() => js(`!document.querySelector('dialog[open]')`), 'Cleanup dialog did not close');
+        await until(() => !fs.existsSync(join(library, sourceName)), 'Background cleanup did not delete the file');
         assert.equal(fs.readFileSync(join(library, thumbnailName), 'utf8'), 'abandoned fixture');
-        await click('Close');
         fs.writeFileSync(join(root, 'validated'), '');
         console.log('PASS: native orphan cleanup review, cancel, row exclusion, and confirmed deletion.');
         app.quit();
