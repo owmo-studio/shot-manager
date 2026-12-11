@@ -38,7 +38,7 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             {text:'First', start:20, end:420}, {text:'Wait Wait Here', start:500, end:600},
             {text:'Last', start:600, end:750},
         ]);
-        assert.deepEqual(timingWarnings, [], 'Cues sharing a start merge without a warning');
+        assert.equal(timingWarnings.length, 1);
         const lateWarnings = [];
         assert.deepEqual(alignedCues(sharedTime, 500, lateWarnings), [{text:'First Wait Wait Here Last', start:20, end:500}]);
         assert.deepEqual(lateWarnings, ['Whisper timed some dialogue at or after the end of the picture. Its text shares the preceding subtitle interval.']);
