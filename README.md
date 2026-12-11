@@ -129,7 +129,7 @@ Select shots in **Library**, choose **Advanced → Rebuild Shot Outputs**, then 
 
 Shot Manager reads device information embedded in each original. Import scans MP4, MOV, MXF, M4V, MTS, M2TS, AVI, MKV, and WebM files, plus WAV, AIFF, and M4A audio.
 
-Audio files, and video files that contain only audio, are clips like any other: set their Camera to W – Audio and their Sequence, Shot and Take to tie them to a take. Their thumbnail is an audio icon, their proxy is black video carrying the audio, and Analysis transcribes and labels sounds without describing frames. Resolve syncs them to picture by waveform, so the Resolve CSV leaves their timecode to Resolve. Use Notes for handling directions such as "music bed", and the audio checkbox to take a take's dialogue from the recording.
+Audio files, and video files that contain only audio, are clips like any other: set their Camera to W – Audio and their Sequence, Shot and Take to tie them to a take. Their thumbnail is an audio icon, their proxy is black video carrying the audio, and Analysis transcribes and labels sounds without describing frames. Resolve syncs them to picture by waveform, so the Resolve CSV leaves their timecode to Resolve. When a recorder writes a Broadcast Wave time reference, the recording's subtitles start at that time so they line up in Resolve. Use Notes for handling directions such as "music bed", and the audio checkbox to take a take's dialogue from the recording.
 
 - Sony FX30
 - Sony ZV-E10 II

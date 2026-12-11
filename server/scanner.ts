@@ -63,7 +63,7 @@ export class ShotScanner {
     private libraryPresence: LibraryPresence | null = null;
     workPaused = false;
     private transferProgress = new Map<string, number>();
-    private workKinds = new Map<string, 'commit' | 'metadata' | 'sync'>();
+    private workKinds = new Map<string, NonNullable<VideoShot['workKind']>>();
     // Commits publish their reviewed attributes back into the shot's draft when they finish,
     // so an option removal on the same draft would be lost. Keyed by shot ID, valued by draft key.
     private attributeCommits = new Map<string, string>();
@@ -139,7 +139,7 @@ export class ShotScanner {
     transferPercent(id: string) { return this.transferProgress.get(id); }
 
     // Rebuild, Delete and orphan cleanup lock shots too, but only Commit publishes attributes.
-    lockLibraryCommit(ids: string[], kind: 'commit' | 'metadata' | 'sync' = 'commit', publishesAttributes = false) {
+    lockLibraryCommit(ids: string[], kind: NonNullable<VideoShot['workKind']> = 'commit', publishesAttributes = false) {
         if (this.clearingCache || ids.some(id => this.ingestLocks.has(id) || this.ejecting.has(id) || this.updatingThumbnails.has(id))) throw new Error('Selected shots are locked.');
         ids.forEach(id => {
             this.ingestLocks.set(id, 'queued'); this.workKinds.set(id, kind);

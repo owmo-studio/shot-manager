@@ -16,9 +16,9 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, dialogueLines, digestClip, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, dialogueLines, digestClip, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
-import { formatTranscript, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
+import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
 import { rsyncFile } from './rsync';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
@@ -356,6 +356,12 @@ export class LibrarySync {
                         const mediaFields = metadata.mediaKind === 'audio' ? {} : await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
                         const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content);
                         if (timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
+                        let embedded: Awaited<ReturnType<typeof readEmbeddedSnapshot>> | null = null;
+                        try { embedded = await readEmbeddedSnapshot(review.library, capture.id); }
+                        catch { signal.throwIfAborted(); }
+                        // An audio file's subtitles follow the recorder's time reference, which Resolve shows as its timecode.
+                        const reference = metadata.mediaKind === 'audio' && embedded ? audioTimeReferenceMs(embedded) : null;
+                        if (reference !== null) srt = formatTranscriptFrom(cues, reference);
                         if (cues.length && !srt && subtitle.target)
                             throw new Error('Destination contains a transcript for this shot. Choose another destination.');
                         if (srt) await checkExportDirectories(review.destination.path, directories, true, () => guard(signal), true);
@@ -418,9 +424,7 @@ export class LibrarySync {
                             await removeExportFile(review.destination.path, name, identity, frameGuard, review.destination);
                             delete frames.files[name];
                         }
-                        let streams = null;
-                        try { streams = audioStreams(await readEmbeddedSnapshot(review.library, capture.id), !!insights.report.audio); }
-                        catch { signal.throwIfAborted(); }
+                        const streams = embedded ? audioStreams(embedded, !!insights.report.audio) : null;
                         if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
                         if (cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');

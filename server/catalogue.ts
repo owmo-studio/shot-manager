@@ -569,7 +569,7 @@ export class LibraryCatalogue {
                 if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
                     review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
                     throw new Error('Shots changed or are in use. Review Rebuild Shot Outputs again.');
-                this.scanner.lockLibraryCommit(ids);
+                this.scanner.lockLibraryCommit(ids, 'rebuild');
                 let checked = 0;
                 let cleared = 0;
                 const report = () => onProgress?.({ token, total: entries.length, checked, cleared });
@@ -650,7 +650,7 @@ export class LibraryCatalogue {
             const entries = review.entries.filter(entry => ids.includes(entry.metadata.id));
             if (!this.scanner.canEditLibrary(ids)) throw new Error('Stop work on these shots before deleting them.');
             if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
-            this.scanner.lockLibraryCommit(ids);
+            this.scanner.lockLibraryCommit(ids, 'delete');
             try {
                 await this.validateLocation(review.location);
                 if (this.state.path !== review.location.path) throw new Error('Library changed. Review Delete again.');
@@ -789,7 +789,7 @@ export class LibraryCatalogue {
                 return path;
             };
             if (!this.scanner.canEditLibrary(fingerprints)) return { ...result, stopped: 'Wait for work on the selected shots to finish, then review orphaned files again.' };
-            this.scanner.lockLibraryCommit(fingerprints);
+            this.scanner.lockLibraryCommit(fingerprints, 'cleanup');
             try {
                 // Verify the entire selection before deleting any files.
                 try {

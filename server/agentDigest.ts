@@ -90,8 +90,8 @@ const conventions = {
     visual: 'visual lists spans by angle. Each description runs from its sampled view to the next description or the clip end. A long span means the picture did not change noticeably, not that it went unsampled. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
-    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. They never refer to other clips. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
-    audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, it has no visual spans or frame images, and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
+    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
+    audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
 };
 
@@ -102,6 +102,17 @@ function attributes(metadata: ClipAttributes): DigestAttributes {
 }
 
 // Read the original's audio streams from FFprobe output recorded at Commit.
+// A recorder's Broadcast Wave time reference counts samples since midnight at the recording's start.
+// Resolve shows it as the audio file's timecode.
+export function audioTimeReferenceMs(sections: EmbeddedMetadata[]): number | null {
+    const section = sections.find(item => item.label === containerSection && item.format === 'json');
+    let info: { streams?: { codec_type?: string; sample_rate?: string }[]; format?: { tags?: Record<string, string> } } | undefined;
+    try { info = section ? JSON.parse(section.text) : undefined; } catch { return null; }
+    const reference = Number(info?.format?.tags?.time_reference);
+    const rate = Number(info?.streams?.find(stream => stream?.codec_type === 'audio')?.sample_rate);
+    return Number.isSafeInteger(reference) && reference >= 0 && Number.isSafeInteger(rate) && rate > 0 ? reference * 1000 / rate : null;
+}
+
 export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): DigestAudioStream[] | null {
     const section = sections.find(item => item.label === containerSection && item.format === 'json');
     if (!section) return null;
