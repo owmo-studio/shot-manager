@@ -693,6 +693,12 @@ export class IngestQueue {
                 await validate();
                 await withMetadataPublication(location, shot.id, signal, async active => {
                     if (await libraryFileIdentity(metadataPath) !== entry.existing[entry.names[2]]) throw new Error('Library metadata changed after review.');
+                    // Orphan cleanup on another Mac can remove media before metadata marks the shot as published.
+                    for (const file of transfers) {
+                        const transferred = entry.transferred?.[file.name];
+                        if (!transferred || await libraryFileIdentity(join(location.path, file.name)) !== transferred)
+                            throw new Error('Library media changed before publication. Review the Commit again.');
+                    }
                     active.throwIfAborted();
                     if (snapshot) {
                         await snapshot.publish();

@@ -62,6 +62,10 @@ async function changedWithin(path: string, period: number) {
     } finally { await handle.close(); }
 }
 
+// Another Mac reaches the Library only through a network volume. On a local Library, every Commit is
+// this Mac's own and holds the lock that orphan cleanup checks.
+const networkVolume = (location: LibraryLocation) => !/:(?:apfs|hfs)$/.test(location.mount);
+
 // Rebuild Shot Outputs waits for the same claims and requests. An unreadable record keeps the files.
 async function processingIdle(location: LibraryLocation, fingerprint: string) {
     try {
@@ -97,6 +101,11 @@ export async function listOrphanAssets(location: LibraryLocation, unlocked: (id:
         }
     }
     const assets: OrphanAsset[] = [];
+    // A write within the processing lease could be another Mac's Commit or staging write in progress.
+    const changedRecently = async (files: string[]) => {
+        for (const name of files) if (await changedWithin(join(location.path, name), leaseMs)) return true;
+        return false;
+    };
     const list = async (fingerprint: string, name: string, staged = false) => {
         signal.throwIfAborted();
         const identity = await libraryFileIdentity(join(location.path, name));
@@ -106,18 +115,17 @@ export async function listOrphanAssets(location: LibraryLocation, unlocked: (id:
         signal.throwIfAborted();
         if (published.has(fingerprint) || !unlocked(fingerprint) || await hasLibraryMetadata(location, fingerprint)) continue;
         staging.delete(fingerprint);
+        // A Commit publishes metadata last, so a clip without it can be mid-Commit on another Mac.
+        if (networkVolume(location) && await changedRecently(files)) continue;
         for (const name of files) await list(fingerprint, name);
     }
     // A published clip keeps its finished files and records. Its staging files are unfinished by definition.
-    // List them once the clip has no local work or processing lease, and none of them changed within the
-    // lease, which could be another Mac's write in progress.
+    // List them once the clip has no local work or processing lease and none of them changed recently.
     for (const [fingerprint, files] of staging) {
         signal.throwIfAborted();
         if (!unlocked(fingerprint) || !(published.has(fingerprint) || await hasLibraryMetadata(location, fingerprint)) ||
-            !await processingIdle(location, fingerprint)) continue;
-        let recent = false;
-        for (const name of files) if (!recent) recent = await changedWithin(join(location.path, name), leaseMs);
-        if (!recent) for (const name of files) await list(fingerprint, name, true);
+            !await processingIdle(location, fingerprint) || await changedRecently(files)) continue;
+        for (const name of files) await list(fingerprint, name, true);
     }
     return assets.sort((a, b) => a.name.localeCompare(b.name));
 }
