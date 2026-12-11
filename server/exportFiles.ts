@@ -7,8 +7,10 @@ import { within } from './library';
 import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 
-const exportDirectories = ['Proxy', 'Transcripts', 'Insights'] as const;
-export const exportMetadataFilename = '_metadata.csv';
+// Parents come first: each directory is created without recursion, after its parent's identity is checked.
+const exportDirectories = ['Context', 'Transcripts', 'Media', 'Media/Proxy', 'Media/Subtitles'] as const;
+export const exportMetadataFilename = 'Context/resolve-import.csv';
+export const exportDigestFilename = 'Context/digest.json';
 export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
 export function exportPath(root: string, name: string) {
     if (name.includes('\0') || isAbsolute(name) || name.split(/[\\/]/).some(part => !part || part === '.' || part === '..') || !within(root, resolve(root, name))) throw new Error('Invalid export filename.');
@@ -29,7 +31,7 @@ export async function checkExportDirectories(root: string, expected: ExportDirec
         const path = join(root, name);
         let identity = await directoryIdentity(path);
         if (expected[name] && identity !== expected[name]) throw new Error('Export folder changed. Review Export again.');
-        const createDirectory = create && (name !== 'Transcripts' || subtitles);
+        const createDirectory = create && (name !== 'Media/Subtitles' || subtitles);
         if (!identity && createDirectory) {
             await beforeCreate?.();
             try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -92,6 +94,14 @@ export async function readExportDocument(root: string, name: string, location?: 
     } catch (cause) { throw new Error('Existing export metadata could not be read. The file has been preserved.', { cause }); }
     finally { await file.close(); }
 }
+// Digest validation only asks whether a referenced export file is still present.
+// A path outside the export folder never counts as present.
+export async function exportFilePresent(root: string, name: string) {
+    let path;
+    try { path = exportPath(root, name); } catch { return false; }
+    try { return (await lstat(path)).isFile(); }
+    catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false; throw error; }
+}
 export async function readExportOwner(path: string, location?: LibraryLocation) {
     // Match the app's sampled clip ID; this is filename ownership, not transfer verification.
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -117,14 +127,14 @@ export async function readExportOwner(path: string, location?: LibraryLocation) 
     } catch (cause) { throw new Error('Existing exported source is unreadable. It has been preserved.', { cause }); }
     finally { await file.close(); }
 }
-export async function publishExportFile(root: string, name: string, content: string, expected: string | null, signal: AbortSignal,
+export async function publishExportFile(root: string, name: string, content: string | Uint8Array, expected: string | null, signal: AbortSignal,
     guard: () => Promise<void>, location?: LibraryLocation) {
     const path = exportPath(root, name), staging = join(dirname(path), `.${randomUUID()}.partial`);
     let created = false;
     try {
         signal.throwIfAborted(); await guard();
         const file = await open(staging, 'wx', 0o600); created = true;
-        try { await file.writeFile(content, 'utf8'); } finally { await file.close(); }
+        try { await file.writeFile(content); } finally { await file.close(); }
         await guard(); signal.throwIfAborted();
         if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
         await rename(staging, path); created = false;

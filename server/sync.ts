@@ -8,21 +8,24 @@ import type { IngestQueue } from './ingestion';
 import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from './library';
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
-import type { ExportClipPlan, ExportFormatter } from './exportPlan';
-import { checkExportDirectories, checkReviewedMedia, exportMetadataFilename, exportFileIdentity, exportPath, inspectExportDirectories, publishExportFile, readExportDocument, readExportOwner } from './exportFiles';
+import type { ExportClipPlan, ExportFormatter, SourceTiming } from './exportPlan';
+import { checkExportDirectories, checkReviewedMedia, exportDigestFilename, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, inspectExportDirectories, publishExportFile, readExportDocument, readExportOwner } from './exportFiles';
 import type { ExportDirectories } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
+import { audioStreams, digestClip, mergeDigest, parseDigest } from './agentDigest';
+import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, transcriptSizeLimit, validateTranscript } from './transcript';
 import { rsyncFile } from './rsync';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
 
 interface FileCopy { from: string; to: string; sourceIdentity: string; targetIdentity: string | null; bytes: number; transferred?: boolean }
-interface Capture { insights?: { name: string; from: string; identity?: string; target: string | null }; subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
+interface Capture { insights?: { from: string; identity?: string }; subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null };
+    transcript?: { name: string; to: string; target: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
 interface Review { view: SyncReview; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
@@ -94,6 +97,7 @@ export class LibrarySync {
             const directories = await inspectExportDirectories(destination.path);
             const document = await readExportDocument(destination.path, exportMetadataFilename, destination);
             this.formatter.manifest([], destination.path, document.content);
+            parseDigest((await readExportDocument(destination.path, exportDigestFilename, destination)).content);
             const collection = await this.catalogue.refresh();
             if (collection.error) throw new Error(collection.error);
             const captures: Capture[] = [];
@@ -122,8 +126,8 @@ export class LibrarySync {
                         capture.files.push({ from, to, sourceIdentity: sourceIdentity ?? '', targetIdentity, bytes: sourceIdentity ? Number(sourceIdentity.split(':')[2]) : 0 });
                     }
                     const [sourceFile, proxyFile] = capture.files;
-                    const stem = plan.source.slice(0, -extname(plan.source).length);
-                    const name = 'Transcripts/' + stem + '.srt';
+                    const stem = basename(plan.source, extname(plan.source));
+                    const name = 'Media/Subtitles/' + stem + '.srt';
                     const to = exportPath(destination.path, name);
                     const from = join(library.path, libraryAssetName(id, 'transcript', 'json'));
                     const result = await libraryFileIdentity(from);
@@ -132,12 +136,15 @@ export class LibrarySync {
                     if (shot.mediaReadiness?.state === 'unavailable') throw new Error(shot.mediaReadiness.detail ?? 'Library result unavailable.');
                     if (target) this.protectOriginal(to, target, await exportFileIdentity(from, library) ?? '');
                     capture.subtitle = { name, to, from, source: result, target };
-                    const insightsName = 'Insights/' + stem + '.json';
-                    const insightsTarget = await exportFileIdentity(exportPath(destination.path, insightsName), undefined, destination);
-                    if (insightsTarget && !sourceFile.targetIdentity) throw new Error('Export Insights already exist without their source.');
+                    // The full Library transcript is copied unchanged beside the curated digest.
+                    const transcriptName = 'Transcripts/' + stem + '.json';
+                    const transcriptTo = exportPath(destination.path, transcriptName);
+                    const transcriptTarget = await exportFileIdentity(transcriptTo, undefined, destination);
+                    if (transcriptTarget && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
+                    if (transcriptTarget) this.protectOriginal(transcriptTo, transcriptTarget, await exportFileIdentity(from, library) ?? '');
+                    capture.transcript = { name: transcriptName, to: transcriptTo, target: transcriptTarget };
                     const insights = proxyFile.sourceIdentity ? await completedInsights(library, id) : undefined;
-                    capture.insights = {name: insightsName, from: join(library.path, id + '.insights.json'),
-                        identity: insights?.identity, target: insightsTarget};
+                    capture.insights = { from: join(library.path, id + '.insights.json'), identity: insights?.identity };
                     if (!result || !insights) {
                         capture.waiting = true;
                         // An old or partial transcript can be replaced by the accepted Analysis job.
@@ -163,12 +170,12 @@ export class LibrarySync {
     private async validate(capture: Capture, library: LibraryLocation, destination: LibraryLocation) {
         if (!capture.plan) throw new Error('Review Export again.');
         const insights = capture.insights;
-        if (!insights || insights.identity && await libraryFileIdentity(insights.from) !== insights.identity ||
-            await exportFileIdentity(exportPath(destination.path, insights.name), undefined, destination) !== insights.target)
+        if (!insights || insights.identity && await libraryFileIdentity(insights.from) !== insights.identity)
             throw new Error('Insights changed after review. Review Export again.');
-        const subtitle = capture.subtitle;
-        if (!subtitle || subtitle.source && await libraryFileIdentity(subtitle.from) !== subtitle.source ||
-            await exportFileIdentity(subtitle.to, undefined, destination) !== subtitle.target) throw new Error('Transcript changed after review. Review Export again.');
+        const { subtitle, transcript } = capture;
+        if (!subtitle || !transcript || subtitle.source && await libraryFileIdentity(subtitle.from) !== subtitle.source ||
+            await exportFileIdentity(subtitle.to, undefined, destination) !== subtitle.target ||
+            await exportFileIdentity(transcript.to, undefined, destination) !== transcript.target) throw new Error('Transcript changed after review. Review Export again.');
         for (const file of capture.files) {
             if (file.sourceIdentity) checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, library));
             const target = await exportFileIdentity(file.to, undefined, destination);
@@ -293,6 +300,10 @@ export class LibrarySync {
             if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Commit or Revert, then review Export again.');
             if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
             const storageWait = await this.configuredStorageWait();
+            // One export session shares its time and its notices about reviewed clips left out.
+            const exportedAt = new Date().toISOString();
+            const skipped = review.captures.filter(capture => !ids.includes(capture.id))
+                .map(capture => `Skipped ${capture.filename} (${capture.id.slice(0, 8)}): ${capture.issue ?? 'Excluded from this export.'}`);
             const guard = async (signal?: AbortSignal) => {
                 await this.locations(review.library, review.destination, signal, storageWait);
                 await checkExportDirectories(review.destination.path, directories);
@@ -314,19 +325,23 @@ export class LibrarySync {
                         // Read the latest document when this serial Export job starts,
                         // including rows written by earlier submissions to this folder.
                         const document = await readExportDocument(review.destination.path, exportMetadataFilename, review.destination);
+                        const digest = await readExportDocument(review.destination.path, exportDigestFilename, review.destination);
+                        const existingDigest = parseDigest(digest.content);
                         const insights = await completedInsights(review.library, capture.id);
                         if (!insights || insights.identity !== capture.insights!.identity) throw new Error('Analysis changed. Review Export again.');
                         const { metadata } = await readLibraryMetadata(review.library, capture.id);
                         const plan = this.formatter.clip(metadata, capture.extension!);
                         if (plan.source !== capture.plan!.source || plan.proxy !== capture.plan!.proxy)
                             throw new Error('Export filenames changed. Review Export again.');
-                        const subtitle = capture.subtitle!;
+                        const subtitle = capture.subtitle!, transcriptCopy = capture.transcript!;
                         const asset = await readLibraryAsset(review.library, capture.id, 'transcript', 'json', transcriptSizeLimit);
                         if (asset.identity !== subtitle.source) throw new Error('Transcript changed after review.');
                         const transcript = JSON.parse(asset.bytes.toString('utf8'));
                         const cues = validateTranscript(transcript, capture.id);
-                        let srt: string | undefined;
-                        const timing = cues.length ? await inspectProxySource(capture.files[0].from, signal) : undefined;
+                        let srt: string | undefined, timing: SourceTiming | undefined;
+                        // Subtitles need the source timing. Without speech, unknown timing only leaves the digest's timecode empty.
+                        try { timing = await inspectProxySource(capture.files[0].from, signal); }
+                        catch (error) { signal.throwIfAborted(); if (cues.length) throw error; }
                         const mediaFields = await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
                         const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content);
                         if (timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
@@ -352,14 +367,22 @@ export class LibrarySync {
                             await guard(signal);
                             await this.validate(capture, review.library, review.destination);
                         };
+                        transcriptCopy.target = await publishExportFile(review.destination.path, transcriptCopy.name, asset.bytes, transcriptCopy.target, signal, publicationGuard, review.destination);
                         if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, publicationGuard, review.destination);
-                        const insightsFile = capture.insights!;
-                        const snapshot = { ...insights.report, originalFilename: metadata.originalFilename,
-                            attributes: ingestAttributes(metadata), paths: { source: plan.source, proxy: plan.proxy,
-                                insights: insightsFile.name, ...(srt ? { transcript: subtitle.name } : {}) } };
-                        insightsFile.target = await publishExportFile(review.destination.path, insightsFile.name,
-                            JSON.stringify(snapshot, null, 2) + '\n', insightsFile.target, signal, publicationGuard, review.destination);
-                        // Publish the row only after this clip's media has succeeded.
+                        let streams = null;
+                        try { streams = audioStreams(await readEmbeddedSnapshot(review.library, capture.id), !!insights.report.audio); }
+                        catch { signal.throwIfAborted(); }
+                        const warnings: string[] = [];
+                        if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
+                        else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
+                        if (cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
+                        if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
+                        const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
+                            paths: { media: plan.source, proxy: plan.proxy, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, frames: null } });
+                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, exportedAt, skipped,
+                            name => exportFilePresent(review.destination.path, name));
+                        // Publish the digest and the row only after this clip's media has succeeded.
+                        await publishExportFile(review.destination.path, exportDigestFilename, digestContent, digest.identity, signal, publicationGuard, review.destination);
                         await publishExportFile(review.destination.path, exportMetadataFilename,
                             content, document.identity, signal, publicationGuard, review.destination);
                     });

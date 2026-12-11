@@ -145,9 +145,9 @@ async function until(read, label) {
         await laptop.request('workspace/cancel',{shotIds:[ordinary],kind:'sync'});
         await until(async()=>!Object.keys((await readProcessing(location,ordinary)).requests).length,'request withdrawal');
         await startExport([waiting,proxyReady,ready]);
-        await until(async()=> (await fs.readdir(destination)).includes('_metadata.csv'),'ready clip passes waiting clip');
-        assert.ok(!(await fs.readdir(destination)).includes(proxyReady+'.mp4'));
-        assert.ok(!(await fs.readdir(destination)).includes(waiting+'.mp4'));
+        await until(async()=> (await fs.readdir(join(destination,'Context')).catch(()=>[])).includes('resolve-import.csv'),'ready clip passes waiting clip');
+        assert.ok(!(await fs.readdir(join(destination,'Media'))).includes(proxyReady+'.mp4'));
+        assert.ok(!(await fs.readdir(join(destination,'Media'))).includes(waiting+'.mp4'));
         const local = (await laptop.request('library')).shots.find(s=>s.id===waiting);
         assert.equal(local.editable,false);
         assert.equal((await mini.request('library')).shots.find(s=>s.id===waiting).editable,true);
@@ -182,7 +182,7 @@ async function until(read, label) {
         assert.deepEqual(mini.processingErrors, [],
             'Only the failed attempt is logged, once, across polling and a successful retry');
         const csv = await exec('python3',['-c',
-            'import csv,json,sys;print(json.dumps(list(csv.DictReader(open(sys.argv[1])))))',join(destination,'_metadata.csv')]);
+            'import csv,json,sys;print(json.dumps(list(csv.DictReader(open(sys.argv[1])))))',join(destination,'Context','resolve-import.csv')]);
         const rows = JSON.parse(csv.stdout);
         assert.equal(rows.length,3);
         assert.equal((await fs.stat(join(library, proxyReady+'.proxy.mov'))).ino, before.ino);
@@ -191,15 +191,14 @@ async function until(read, label) {
         assert.equal(reopened.transcriptState, speech ? 'speech' : 'empty');
         assert.equal(reopened.mediaReadiness.state, 'filled');
         if (speech) {
-            const srt = await fs.readFile(join(destination, 'Transcripts', proxyReady+'.srt'), 'utf8');
+            const srt = await fs.readFile(join(destination, 'Media', 'Subtitles', proxyReady+'.srt'), 'utf8');
             assert.match(srt, /01:00:0/);
             assert.match(srt, /camera/i);
-        } else assert.ok(!(await fs.readdir(destination)).includes('Transcripts'));
+        } else assert.ok(!(await fs.readdir(join(destination, 'Media'))).includes('Subtitles'));
         assert.equal(rows.find(row=>row['File Name']===waiting+'.mp4').Description,'14', 'Shot Manager Scene uses the existing Resolve Description mapping');
-        assert.ok(!(await fs.readdir(destination)).includes(ordinary+'.mp4'));
+        assert.ok(!(await fs.readdir(join(destination, 'Media'))).includes(ordinary+'.mp4'));
         await until(async()=> (await fs.readdir(library)).includes(ordinary+'.proxy.mov'),'ordinary job completes');
-        assert.ok(await fs.stat(join(destination,'Insights',waiting+'.json')));
-        assert.equal(JSON.parse(await fs.readFile(join(destination,'Insights',waiting+'.json'))).attributes.scene,'14');
+        assert.equal(JSON.parse(await fs.readFile(join(destination,'Context','digest.json'))).clips[waiting].attributes.scene,'14');
         await mini.setWorker(false);
         const [reviewed] = await Promise.all([1, 2].map(() => laptop.request('library/reprocess/review', {shotIds:[proxyReady,ready]})));
         assert.deepEqual(await laptop.request('library/reprocess', {token:reviewed.token,shotIds:[proxyReady]}), {cleared:1});
@@ -224,7 +223,7 @@ async function until(read, label) {
         await until(async () => (await mini.request('library')).shots.find(s => s.id === proxyReady)?.mediaReadiness.state === 'filled','remote reprocessing');
         await until(async () => !(await laptop.request('ingestion')).active,'Export after peer reprocessing');
         assert.deepEqual((await laptop.request('ingestion')).errors,[]);
-        assert.ok(await fs.stat(join(fresh,'_metadata.csv')));
+        assert.ok(await fs.stat(join(fresh,'Context','resolve-import.csv')));
         const regenerated = (await laptop.request('library')).shots.find(s => s.id === proxyReady);
         assert.equal(regenerated.transcriptState,reopened.transcriptState);
         assert.equal(regenerated.ingestState, undefined);
