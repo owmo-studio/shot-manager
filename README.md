@@ -174,3 +174,13 @@ Speech produces a source-aligned subtitle file in `Media/Subtitles/<fingerprint>
 When importing `Media/Metadata/resolve-import.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 
 Use the first merge option to import populated cells and preserve existing values for blank cells. Choose the second option when blank cells should clear those fields in Resolve.
+
+### Export Context and Shot List
+
+To draft a script before copying any media, open **Export**, expand **Advanced** and check **Export Context only**. Choose a folder of its own. Shot Manager writes only `Context/`: the digest, transcripts and frame images. It doesn't copy sources or proxies, and it doesn't write subtitles or the Resolve CSV. The digest's `contents` is `context`, and each clip's `paths.media`, `paths.proxy` and `paths.subtitles` are null. Shots still wait for their proxy and completed Analysis, because frames come from the Library proxy. Exporting more shots into the same Context folder merges them by fingerprint and keeps every earlier clip. If you delete a clip's transcript, the next export drops that clip instead. A Context folder and a folder with media are kept apart: neither kind of export writes into the other.
+
+When the draft is ready, have the agent write `Context/shot-list.json` with the clips the script uses, in script order:
+
+    { "shots": ["<fingerprint>", "<fingerprint>"] }
+
+An 8-character fingerprint prefix is enough. A plain JSON array or a text file of fingerprints also works. In **Library**, click **Import Shot List** and choose the file. Shot Manager selects the matching shots and lists any it couldn't find, any that matched more than one shot, and any hidden by the current filters. Then click **Export** to copy media for just those shots into your edit folder.

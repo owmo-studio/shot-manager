@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
-import type { SyncReview } from '../shared/sync';
+import type { ExportContents, SyncReview } from '../shared/sync';
 import { libraryAssetName, parseLibraryAssetName } from '../shared/library';
 import type { LibraryCatalogue } from './catalogue';
 import type { ShotScanner } from './scanner';
@@ -16,7 +16,7 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, dialogueLines, digestClip, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
@@ -27,7 +27,7 @@ import type { StorageRetryInfo } from './storageRecovery';
 interface FileCopy { from: string; to: string; sourceIdentity: string; targetIdentity: string | null; bytes: number; transferred?: boolean }
 interface Capture { insights?: { from: string; identity?: string }; subtitle?: { name: string; to: string; from: string; source: string | null; target: string | null };
     transcript?: { name: string; to: string; target: string | null }; frames?: ExportFrames; thumbnail?: { from: string; identity: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
-interface Review { view: SyncReview; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
+interface Review { view: SyncReview; contents: ExportContents; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
 
@@ -85,7 +85,9 @@ export class LibrarySync {
         }
         if (owner !== id) throw new Error('The export source filename is already used by another file. Choose another destination.');
     }
-    async preview(ids: string[], destinationToken: string): Promise<SyncReview> {
+    // A Context export reads the same reviewed Library files, but writes only Context/. Media is never copied,
+    // so its destination checks, subtitles and Resolve CSV are skipped.
+    async preview(ids: string[], destinationToken: string, contents: ExportContents = 'full'): Promise<SyncReview> {
         if (this.busy) throw new Error('Wait for the current Export review.');
         this.busy = true;
         try {
@@ -98,7 +100,10 @@ export class LibrarySync {
             const directories = await inspectExportDirectories(destination.path);
             const document = await readExportDocument(destination.path, exportMetadataFilename, destination);
             this.formatter.manifest([], destination.path, document.content);
-            parseDigest((await readExportDocument(destination.path, exportDigestFilename, destination)).content);
+            const folderContents = digestContents(parseDigest((await readExportDocument(destination.path, exportDigestFilename, destination)).content));
+            if ((folderContents && folderContents !== contents) || (contents === 'context' && (directories.Media || document.content !== undefined)))
+                throw new Error(contentsMismatch(contents));
+            const full = contents === 'full';
             const collection = await this.catalogue.refresh();
             if (collection.error) throw new Error(collection.error);
             const captures: Capture[] = [];
@@ -122,8 +127,8 @@ export class LibrarySync {
                         if (!sourceIdentity && name === shot.relativePath) throw new Error('Source unavailable.');
                         if (!sourceIdentity) capture.waiting = true;
                         else if (name !== shot.relativePath && !Number(sourceIdentity.split(':')[2])) throw new Error('Library proxy is empty.');
-                        const targetIdentity = await exportFileIdentity(to, undefined, destination);
-                        this.protectOriginal(to, targetIdentity, sourceIdentity ?? '');
+                        const targetIdentity = full ? await exportFileIdentity(to, undefined, destination) : null;
+                        if (full) this.protectOriginal(to, targetIdentity, sourceIdentity ?? '');
                         capture.files.push({ from, to, sourceIdentity: sourceIdentity ?? '', targetIdentity, bytes: sourceIdentity ? Number(sourceIdentity.split(':')[2]) : 0 });
                     }
                     const [sourceFile, proxyFile] = capture.files;
@@ -132,7 +137,7 @@ export class LibrarySync {
                     const to = exportPath(destination.path, name);
                     const from = join(library.path, libraryAssetName(id, 'transcript', 'json'));
                     const result = await libraryFileIdentity(from);
-                    const target = await exportFileIdentity(to, undefined, destination);
+                    const target = full ? await exportFileIdentity(to, undefined, destination) : null;
                     if (target && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
                     if (shot.mediaReadiness?.state === 'unavailable') throw new Error(shot.mediaReadiness.detail ?? 'Library result unavailable.');
                     if (target) this.protectOriginal(to, target, await exportFileIdentity(from, library) ?? '');
@@ -141,12 +146,12 @@ export class LibrarySync {
                     const transcriptName = exportTranscriptsDirectory + '/' + stem + '.json';
                     const transcriptTo = exportPath(destination.path, transcriptName);
                     const transcriptTarget = await exportFileIdentity(transcriptTo, undefined, destination);
-                    if (transcriptTarget && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
+                    if (full && transcriptTarget && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
                     if (transcriptTarget) this.protectOriginal(transcriptTo, transcriptTarget, await exportFileIdentity(from, library) ?? '');
                     capture.transcript = { name: transcriptName, to: transcriptTo, target: transcriptTarget };
                     // Frame images are extracted from the proxy during Export. The thumbnail is copied as chosen.
                     capture.frames = await inspectExportFrames(destination.path, id, destination);
-                    if (Object.keys(capture.frames.files).length && !sourceFile.targetIdentity) throw new Error('Exported frames already exist without their source. Choose another destination.');
+                    if (full && Object.keys(capture.frames.files).length && !sourceFile.targetIdentity) throw new Error('Exported frames already exist without their source. Choose another destination.');
                     const thumbnail = join(library.path, libraryAssetName(id, 'thumb', 'jpg'));
                     capture.thumbnail = { from: thumbnail, identity: await libraryFileIdentity(thumbnail) };
                     const insights = proxyFile.sourceIdentity ? await completedInsights(library, id) : undefined;
@@ -159,17 +164,18 @@ export class LibrarySync {
                     if ((proxyFile.sourceIdentity && !shot.libraryProxyReady) ||
                         (result && shot.transcriptState !== 'speech' && shot.transcriptState !== 'empty'))
                         await this.catalogue.observeExportResults(library, id, proxyFile.sourceIdentity || null, result);
-                    await this.checkExportOwner(id, sourceFile, proxyFile, destination);
+                    if (full) await this.checkExportOwner(id, sourceFile, proxyFile, destination);
                 } catch (error) { capture.issue = error instanceof Error ? error.message : String(error); }
                 captures.push(capture);
             }
             await this.locations(library, destination);
             if (generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
-            const view: SyncReview = { token: randomUUID(), destinationPath: destination.path, format: this.formatter.id, clips: captures.map(c => ({
-                id: c.id, filename: c.filename, bytes: c.files.reduce((sum, file) => sum + file.bytes, 0),
-                mode: c.files.some(file => file.targetIdentity) ? 'replace' : 'new', issue: c.issue, waiting: c.waiting, outputFilename: c.plan?.source,
+            const view: SyncReview = { token: randomUUID(), destinationPath: destination.path, format: this.formatter.id, contents, clips: captures.map(c => ({
+                id: c.id, filename: c.filename, bytes: full ? c.files.reduce((sum, file) => sum + file.bytes, 0) : 0,
+                mode: (full ? c.files.some(file => file.targetIdentity) : !!c.transcript?.target || Object.keys(c.frames?.files ?? {}).length > 0) ? 'replace' : 'new',
+                issue: c.issue, waiting: c.waiting, outputFilename: full ? c.plan?.source : undefined,
             })) };
-            this.reviews.set(view.token, { view, library, destination, captures, directories, generation, created: Date.now() });
+            this.reviews.set(view.token, { view, contents, library, destination, captures, directories, generation, created: Date.now() });
             return structuredClone(view);
         } finally { this.busy = false; }
     }
@@ -296,7 +302,8 @@ export class LibrarySync {
             if (!ids.length || new Set(ids).size !== ids.length || captures.some(c => !c || c.issue)) throw new Error('Exclude unavailable shots before Export.');
             await this.locations(review.library, review.destination);
             const directories = { ...review.directories };
-            await checkExportDirectories(review.destination.path, directories);
+            const full = review.contents === 'full';
+            await checkExportDirectories(review.destination.path, directories, false, undefined, false, full);
             const collection = await this.catalogue.snapshot();
             for (const capture of captures as Capture[]) {
                 const shot = collection.shots.find(s => s.id === capture.id);
@@ -315,7 +322,7 @@ export class LibrarySync {
                 .map(capture => `Skipped ${capture.filename} (${capture.id.slice(0, 8)}): ${capture.issue ?? 'Excluded from this export.'}`);
             const guard = async (signal?: AbortSignal) => {
                 await this.locations(review.library, review.destination, signal, storageWait);
-                await checkExportDirectories(review.destination.path, directories);
+                await checkExportDirectories(review.destination.path, directories, false, undefined, false, full);
             };
             for (const capture of captures as Capture[]) {
                 if (capture.waiting) waits.set(capture.id, await this.waitForMedia(capture, review.library));
@@ -328,7 +335,7 @@ export class LibrarySync {
                 execute: async (transferSignal, progress) => {
                     await this.locations(review.library, review.destination, transferSignal, storageWait);
                     return withSourceInUse(review.library, capture.id, basename(capture.files[0].from), transferSignal, async signal => {
-                        await checkExportDirectories(review.destination.path, directories, true, () => this.locations(review.library, review.destination, signal, storageWait));
+                        await checkExportDirectories(review.destination.path, directories, true, () => this.locations(review.library, review.destination, signal, storageWait), false, full);
                         waits.get(capture.id)?.validate();
                         await this.validate(capture, review.library, review.destination);
                         // Read the latest document when this serial Export job starts,
@@ -336,6 +343,7 @@ export class LibrarySync {
                         const document = await readExportDocument(review.destination.path, exportMetadataFilename, review.destination);
                         const digest = await readExportDocument(review.destination.path, exportDigestFilename, review.destination);
                         const existingDigest = parseDigest(digest.content);
+                        if (!full && document.content !== undefined) throw new Error(contentsMismatch('context'));
                         const insights = await completedInsights(review.library, capture.id);
                         if (!insights || insights.identity !== capture.insights!.identity) throw new Error('Analysis changed. Review Export again.');
                         const { metadata } = await readLibraryMetadata(review.library, capture.id);
@@ -353,20 +361,21 @@ export class LibrarySync {
                         try { timing = await inspectProxySource(capture.files[metadata.mediaKind === 'audio' ? 1 : 0].from, signal); }
                         catch (error) { signal.throwIfAborted(); if (cues.length) throw error; }
                         // Resolve reads an audio file's own timecode, so the CSV leaves Start TC and End TC to it.
-                        const mediaFields = metadata.mediaKind === 'audio' ? {} : await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
-                        if (timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
+                        // A Context export has no CSV and no subtitles, so it needs neither.
+                        const mediaFields = !full || metadata.mediaKind === 'audio' ? {} : await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
+                        if (full && timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
                         let embedded: Awaited<ReturnType<typeof readEmbeddedSnapshot>> | null = null;
                         try { embedded = await readEmbeddedSnapshot(review.library, capture.id); }
                         catch { signal.throwIfAborted(); }
                         // An audio file's subtitles follow the recorder's time reference, which Resolve shows as its timecode.
                         const reference = metadata.mediaKind === 'audio' && embedded ? audioTimeReferenceMs(embedded) : null;
-                        if (reference !== null) srt = formatTranscriptFrom(cues, reference);
+                        if (full && reference !== null) srt = formatTranscriptFrom(cues, reference);
                         if (cues.length && !srt && subtitle.target)
                             throw new Error('Destination contains a transcript for this shot. Choose another destination.');
                         if (srt) await checkExportDirectories(review.destination.path, directories, true, () => guard(signal), true);
                         const total = capture.files.reduce((sum, file) => sum + file.bytes, 0) || 1;
                         let completed = 0;
-                        for (const file of capture.files) {
+                        for (const file of full ? capture.files : []) {
                             signal.throwIfAborted(); await guard(signal);
                             checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, review.library));
                             if (await exportFileIdentity(file.to, undefined, review.destination) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
@@ -426,10 +435,10 @@ export class LibrarySync {
                         const streams = embedded ? audioStreams(embedded, !!insights.report.audio) : null;
                         if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
-                        if (cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
+                        if (full && cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
                         if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
                         const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
-                            paths: { media: plan.source, proxy: plan.proxy, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail } });
+                            paths: { media: full ? plan.source : null, proxy: full ? plan.proxy : null, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail } });
                         const lines = dialogueLines(transcript, capture.id);
                         // Other angles of a take are read from the transcripts already in this export folder.
                         const exportedLines = async (id: string, entry: DigestClip) => {
@@ -448,13 +457,13 @@ export class LibrarySync {
                                     await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
                                 await removeExportFrames(review.destination.path, id, frameGuard, review.destination);
                             },
-                        });
+                        }, review.contents);
                         // The CSV keeps other rows, except those of clips the digest dropped.
                         const droppedNames = merged.dropped.flatMap(clip => clip.media ? [basename(clip.media)] : []);
-                        const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);
+                        const content = !full ? '' : this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);
                         // Publish the digest and the row only after this clip's media has succeeded.
                         await publishExportFile(review.destination.path, exportDigestFilename, merged.content, digest.identity, signal, publicationGuard, review.destination);
-                        await publishExportFile(review.destination.path, exportMetadataFilename,
+                        if (full) await publishExportFile(review.destination.path, exportMetadataFilename,
                             content, document.identity, signal, publicationGuard, review.destination);
                     });
                 }

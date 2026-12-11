@@ -4,7 +4,7 @@ import type { ViewingLut, ViewingProfile } from './viewing'
 import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
 import type { IPCResult } from './errors'
 import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteStarted, OrphanDataReview, OrphanDataResult } from './library'
-import type { SyncReview } from './sync'
+import type { ExportContents, SyncReview } from './sync'
 import type { ProcessingKind, ReprocessProgress } from './library'
 
 export interface BackendHealth {
@@ -71,7 +71,9 @@ export interface DesktopAPI {
   getDiagnostics: () => Promise<DiagnosticEntry[]>
   onDiagnosticsChanged: (listener: () => void) => () => void
   chooseSyncDestination: () => Promise<LocationChoice | null>
-  reviewLibrarySync: (shotIds: string[], destinationToken: string) => Promise<SyncReview>
+  reviewLibrarySync: (shotIds: string[], destinationToken: string, contents?: ExportContents) => Promise<SyncReview>
+  // A file the user picked, as text, or null when the picker was cancelled.
+  openShotList: () => Promise<{ name: string; text: string } | null>
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>

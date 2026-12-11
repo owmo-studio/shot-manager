@@ -4,6 +4,8 @@ import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
 import type { ClipAttributes } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
+import type { ExportContents } from '../shared/sync';
+import { shotListFilename } from '../shared/shotList';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
 import { isBracketOnly, transcriptWords, validateTranscript, type TranscriptResult } from './transcript';
@@ -23,7 +25,7 @@ const cameraOrder = ['A', 'B', 'C', 'S', 'W'];
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
 export interface DigestLine { startMs: number; endMs: number; text: string; nonSpeech?: true }
 export interface DigestSpan { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
-export interface DigestPaths { media: string; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null }
+export interface DigestPaths { media: string | null; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null }
 export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
@@ -64,6 +66,8 @@ export interface Digest {
     schemaVersion: typeof digestSchemaVersion;
     generator: string;
     exportedAt: string;
+    // Absent in digests written before Context exports, which were all full exports.
+    contents?: ExportContents;
     readingOrder: string[];
     conventions: Record<string, string>;
     scope: { identities: string[]; projects: string[] };
@@ -74,11 +78,18 @@ export interface Digest {
 // What the export job knows about the clip it just exported, beyond its digest entry.
 export interface ExportedContent { lines: DigestLine[] | null; visual: DigestSpan[] }
 
-const readingOrder = [
-    "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
-    "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
-    'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
-];
+const readingOrders: Record<ExportContents, string[]> = {
+    full: [
+        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
+        "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
+        'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
+    ],
+    context: [
+        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each clip.",
+        "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
+        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so only those are exported with media.`,
+    ],
+};
 const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Context/Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
@@ -93,6 +104,8 @@ const conventions = {
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
+    contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
+    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). Shot Manager's Import Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
 };
 
 function attributes(metadata: ClipAttributes): DigestAttributes {
@@ -209,6 +222,17 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
     };
 }
 
+// What an existing digest says its folder holds. No digest yet means either kind may start there.
+export function digestContents(digest: Digest | undefined): ExportContents | undefined {
+    return digest ? digest.contents ?? 'full' : undefined;
+}
+// Media copied beside a Context export's digest would make its clips look incomplete, and a Context
+// export into a full export folder would drop that folder's clips, so the two never share a folder.
+export function contentsMismatch(contents: ExportContents) {
+    return contents === 'context'
+        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Context.'
+        : 'This folder holds a Context export. Choose another folder for an Export with media.';
+}
 export function parseDigest(content: string | undefined): Digest | undefined {
     if (content === undefined) return;
     const invalid = 'The export digest is invalid or from a newer version. The file has been preserved.';
@@ -216,7 +240,8 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
     if (digest?.schema !== digestSchema || digest.schemaVersion !== digestSchemaVersion || !record(digest.clips) ||
-        (digest.takes !== undefined && !record(digest.takes))) throw new Error(invalid);
+        (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
+        throw new Error(invalid);
     return digest;
 }
 
@@ -317,7 +342,8 @@ export interface DigestMerge { content: string; dropped: { id: string; media: st
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
-    sessionNotices: string[], folder: DigestFolder): Promise<DigestMerge> {
+    sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full'): Promise<DigestMerge> {
+    if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents));
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
@@ -326,7 +352,8 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     const clips = new Map<string, DigestClip>(), changed = new Set([id]);
     for (const [key, entry] of Object.entries(existing?.clips ?? {})) {
         if (key === id) continue;
-        const media = entry?.paths?.media;
+        // A full export's clips are anchored by their media, a Context export's by their transcript.
+        const media = contents === 'context' ? entry?.paths?.transcript : entry?.paths?.media;
         if (typeof media !== 'string' || !entry.attributes || !entry.technical || !await present(media)) {
             // The folder is the record: a clip whose media is gone is cleaned up without a warning.
             dropped.push({ id: key, media: typeof media === 'string' ? media : null });
@@ -401,8 +428,8 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const digest: Digest = {
-        schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt,
-        readingOrder, conventions, scope: { identities: values('identity'), projects: values('project') },
+        schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
+        readingOrder: readingOrders[contents], conventions, scope: { identities: values('identity'), projects: values('project') },
         takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), warnings: [...new Set(notices)],
     };
     return { content: JSON.stringify(digest, null, 2) + '\n', dropped };
