@@ -114,7 +114,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let rows=await parseCSV(metadataFile);
         assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],join(destination,'Media'));
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
-        for(const field of ['Description','Scene','Camera #','Good Take','Comments','Keywords','Identity','Rank']) assert.equal(rows[0][field],'','Optional metadata stays blank');
+        for(const field of ['Identity','Project','Scene','Rank','Notes','Tags']) assert.equal(rows[0][field],'','Optional metadata stays blank');
         assert.equal(rows[0]['Start TC'], '00:00:59;29');
         assert.equal(rows[0]['End TC'], '00:01:00;04');
         const firstManifest=await fs.readFile(metadataFile);
@@ -274,8 +274,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(-7),['Identity','Project','Sequence','Shot','Take','Camera','Rank'],'Custom headers match the user-facing Resolve fields');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Description,full.scene);assert.equal(csvRow.Scene,full.shot);assert.equal(csvRow['Camera #'],'A');assert.equal(csvRow['Good Take'],'1');assert.equal(csvRow.Comments,full.notes);assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Notes','Tags'],'Headers use the Shot Manager field labels');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'b-roll, synth');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
@@ -300,8 +300,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
         assert.equal(changedRows[0].Comments,updated.fields.Comments);assert.equal(changedRows[0].Rank,'','Blank fields clear previous values');
         assert.deepEqual(changedRows[1],cumulative[1],'Updating a filename keeps other rows');
-        full.rank='approved';assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
-        full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');assert.equal(resolveFormatter.clip(full,'mov').fields['Good Take'],'0');
+        full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');
         const renamed = resolveFormatter.clip({ ...full, originalFilename: 'Renamed clip.MOV' }, 'mov');
         assert.equal(renamed.source, formatted.source);
         assert.equal(renamed.proxy, `Media/Proxy/${ids[0]}.mov`);
