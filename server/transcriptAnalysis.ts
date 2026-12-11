@@ -113,7 +113,15 @@ export class TranscriptAnalyzer {
                 body: JSON.stringify({ model: selectedModel, format: schema, stream: false, think: false, truncate: false, keep_alive: '10m',
                     options: { temperature: 0, seed: 42, num_ctx: 16384, num_predict: budget },
                     messages: [{ role: 'system', content: instructions }, { role: 'user', content: input, images }] }) });
-            if (!res.ok) throw new Error(selectedModel + ' returned HTTP ' + res.status);
+            if (!res.ok) {
+                // Ollama explains a failure, such as a runner crash, in the body's error field.
+                const body = await res.text().catch(() => '');
+                let detail = body;
+                try { const parsed = JSON.parse(body); if (typeof parsed?.error === 'string') detail = parsed.error; }
+                catch { /* Report the raw body. */ }
+                detail = detail.replace(/\s+/g, ' ').trim().slice(0, 500);
+                throw new Error(selectedModel + ' returned HTTP ' + res.status + (detail ? ': ' + detail : ''));
+            }
             const data = await res.json() as { done: boolean; done_reason: string; message?: { content: string } };
             if (data.done && data.done_reason === 'length') continue;
             if (!data.done || data.done_reason !== 'stop' || typeof data.message?.content !== 'string')
