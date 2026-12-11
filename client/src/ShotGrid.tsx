@@ -56,7 +56,7 @@ function InsightsIndicator({ state }: { state: Exclude<AnalysisState, 'error'> }
     </span>;
 }
 
-function ShotCard({
+export function ShotCard({
     shot, failure,
     selected,
     onSelect,
