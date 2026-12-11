@@ -68,7 +68,14 @@ export interface IngestStatus {
     acceptedReviews?: string[];
 }
 
+// Committed attributes replace the record's, so an optional attribute that was unset does not survive.
+export function withAttributes<T extends object>(record: T, attributes: ClipAttributes): Omit<T, 'primaryAudio'> & ClipAttributes {
+    const { primaryAudio: _, ...rest } = record as T & { primaryAudio?: unknown };
+    return { ...rest, ...ingestAttributes(attributes) };
+}
+
 export function ingestAttributes(attributes: ClipAttributes): ClipAttributes {
     return { identity: attributes.identity, project: attributes.project, scene: attributes.scene,
-        notes: attributes.notes, tags: [...attributes.tags], sequence: attributes.sequence, shot: attributes.shot, take: attributes.take, camera: attributes.camera, rank: attributes.rank };
+        notes: attributes.notes, tags: [...attributes.tags], sequence: attributes.sequence, shot: attributes.shot, take: attributes.take, camera: attributes.camera, rank: attributes.rank,
+        ...(attributes.primaryAudio ? { primaryAudio: true as const } : {}) };
 }

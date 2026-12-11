@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
-import { ingestAttributes } from '../shared/ingestion';
+import { withAttributes } from '../shared/ingestion';
 import type { IngestReview, IngestStatus } from '../shared/ingestion';
 import type { StopScope, WorkQueue } from '../shared/ingestion';
 import { ShotScanner } from './scanner';
@@ -672,7 +672,7 @@ export class IngestQueue {
                 durationSeconds: shot.durationSeconds, metadata: shot.metadata, warnings: shot.warnings,
             };
             const metadata: LibraryMetadata = {
-                ...original, ...ingestAttributes(shot.organization!),
+                ...withAttributes(original, shot.organization!),
                 ingestion: { ...previous?.metadata.ingestion, completedAt: ingestedAt, transfer: 'rsync' },
             };
             await writeFile(temporaryJSON, JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', flush: true });

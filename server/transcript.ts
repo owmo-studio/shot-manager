@@ -71,7 +71,7 @@ export interface TranscriptResult {
 export function emptyTranscript(fingerprint: string, durationMs: number): TranscriptResult {
     return { version: 1, fingerprint, recipe, stream: '0:a:0', model: modelDigest, durationMs, outcome: 'empty' };
 }
-function isBracketOnly(text: string): boolean {
+export function isBracketOnly(text: string): boolean {
     return /^(?:(?:\[[^\[\]]+\]|\([^()]+\))\s*)+$/u.test(text.trim());
 }
 export function alignedCues(json: Whisper, durationMs: number, warnings?: string[]): Cue[] {

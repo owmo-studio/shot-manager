@@ -159,7 +159,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/library/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: { shotIds: ids,
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
+        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'primaryAudio', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } } } } }
   }, request => catalogue.update(request.body.shotIds, validateOrganizationAction(request.body.action)))
   server.get<{ Params: { id: string } }>('/api/library/:id/thumbnail', { schema: assetParams }, async request => ({ dataUrl: await catalogue.thumbnail(request.params.id) }))
@@ -318,7 +318,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: {
       shotIds: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'tags', 'notes', 'all'] },
+        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'primaryAudio', 'tags', 'notes', 'all'] },
         operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } }
     } } }

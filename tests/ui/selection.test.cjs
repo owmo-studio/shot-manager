@@ -192,8 +192,9 @@ if (!process.versions.electron) {
                         if (!shot.editable) throw new Error("Locked");
                         const data = structuredClone(shot.organization);
                         if (action.field === "all")
-                            Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" });
+                        { Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" }); delete data.primaryAudio; }
                         else if (action.field === 'rank') data.rank = action.value || null;
+                        else if (action.field === 'primaryAudio') { if (action.value) data.primaryAudio = true; else delete data.primaryAudio; }
                         else if (action.field === "notes" || action.field === "scene" || action.field === 'shot' || action.field === 'camera')
                             data[action.field] = action.value;
                         else if (action.field === "identity" || action.field === "project") {
@@ -932,7 +933,7 @@ if (!process.versions.electron) {
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["identity", "project", "sequence", "shot", "take", "camera", "rank", "scene", "notes", "tags"],
+                ["identity", "project", "sequence", "shot", "take", "camera", "primaryAudio", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
@@ -1234,8 +1235,12 @@ if (!process.versions.electron) {
             assert.ok(vocabulary.tags.includes("music/rock"));
             await fill("Scene", "Friends arriving at the studio.");
             await js(`document.activeElement?.blur()`);
-            await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,sequence: '', take: null, shot:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rank:shot.filename==='Clip 4.mp4'?'preferred':'approved'}}:shot));
+            await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,sequence: '', take: null, shot:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rank:shot.filename==='Clip 4.mp4'?'preferred':'approved',...(shot.filename==='Clip 4.mp4'?{primaryAudio:true}:{})}}:shot));
             await wait(`document.querySelector('[aria-label="Shot"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]').value==='mixed'&&document.querySelector('[aria-label="Rank"]').value==='mixed'`);
+            assert.equal(await js(`document.querySelector('[aria-label="Primary audio"]').indeterminate`), true, 'A mixed primary audio selection shows as indeterminate');
+            await click('Primary audio');
+            await wait(`document.querySelector('[aria-label="Primary audio"]').checked`);
+            assert.ok(collection.shots.filter(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)).every(shot=>shot.organization.primaryAudio===true),'Primary audio applies to the full selection');
             for (const label of ['Camera', 'Rank']) {
                 assert.equal(await js(`document.querySelector('[aria-label="${label}"] option:checked').textContent`), 'Mixed');
                 assert.equal(await js(`Array.from(document.querySelectorAll('[aria-label="${label}"] option')).filter(option => option.textContent.endsWith('(1)')).length`), 2);
