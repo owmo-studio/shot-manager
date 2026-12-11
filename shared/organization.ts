@@ -5,7 +5,8 @@ export const TAG_FIELDS = ['identity', 'project', 'tags'] as const;
 export const OPTION_FIELDS = ['identity', 'project'] as const;
 export const SCENE_MAX_LENGTH = 80;
 export const GROUPING_MAX_LENGTH = 128;
-export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording' } as const;
+// W is a separately recorded audio track for the take, such as a safety recording or a music mix.
+export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording', W: 'Audio' } as const;
 export const rankLabels = { preferred: 'Preferred', approved: 'Approved', fallback: 'Fallback' } as const;
 export type ClipRank = keyof typeof rankLabels | null;
 export type ClipCamera = keyof typeof cameraLabels | '';

@@ -670,6 +670,7 @@ export class IngestQueue {
                 id: shot.id, fingerprint: shot.fingerprint!, originalFilename: shot.filename, bytes: shot.bytes,
                 recordedAt: shot.timestamp, dateSource: shot.dateSource, dateEvidence: shot.dateEvidence, dateConfidence: shot.dateConfidence,
                 durationSeconds: shot.durationSeconds, metadata: shot.metadata, warnings: shot.warnings,
+                ...(shot.mediaKind ? { mediaKind: shot.mediaKind } : {}),
             };
             const metadata: LibraryMetadata = {
                 ...withAttributes(original, shot.organization!),

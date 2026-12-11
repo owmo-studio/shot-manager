@@ -31,6 +31,8 @@ export function parseLibraryAssetName(name: string) {
 // Persisted JSON, independent of workspace membership, source paths, and local receipts.
 export interface LibraryMetadata extends ClipAttributes {
     id: string;
+    // Present only for audio-only media.
+    mediaKind?: 'audio';
     fingerprint: VideoFingerprint;
     originalFilename: string;
     bytes: number;

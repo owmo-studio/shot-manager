@@ -254,7 +254,7 @@ export class ProcessingStore {
                         }
                     }
                 };
-                const report = await analyzeShot({id: shot.id, input: proxy, identity, previous, transcript, scratch,
+                const report = await analyzeShot({id: shot.id, input: proxy, identity, previous, transcript, scratch, audioOnly: shot.mediaKind === 'audio',
                     analyzer, whisper, python, signal: combined, publish, progress: (n, label) => { percent = n; stage = label; progress(n, label); }});
                 await readLibraryMetadata(location, shot.id);
                 combined.throwIfAborted();

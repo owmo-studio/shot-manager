@@ -11,6 +11,9 @@ import { viewingProfile } from "../shared/viewing";
 import { loadViewingLuts } from "./viewing";
 
 const execute = promisify(execFile);
+// A light speaker with two sound waves on a dark ground, as FFmpeg geq luma for a 480x270 frame.
+const audioIcon = '31+169*gt(between(X,190,215)*between(Y,115,155)+between(X,215,245)*gte(Y,115-(X-215)*0.8333)*lte(Y,155+(X-215)*0.8333)' +
+    '+gt(X,252)*lt(abs(Y-135),0.9*(X-245))*(between(hypot(X-245,Y-135),20,27)+between(hypot(X-245,Y-135),38,45)),0)';
 const maximumImageBytes = 2 * 1024 * 1024;
 export const DEFAULT_THUMBNAIL_CACHE_EXPIRY_DAYS = 90;
 const cacheFilename = /^[a-f0-9]{64}(?:\.jpg|\.[a-f0-9-]{36}\.tmp)$/;
@@ -269,7 +272,7 @@ export class ThumbnailQueue {
         finally { await file?.close(); }
     }
 
-    enqueue(inputs: string[], sourceIdentity: string, signal: AbortSignal, validate: () => Promise<boolean>, completed: (image: string | null) => void, metadata?: VideoMetadata) {
+    enqueue(inputs: string[], sourceIdentity: string, signal: AbortSignal, validate: () => Promise<boolean>, completed: (image: string | null) => void, metadata?: VideoMetadata, audio = false) {
         const combinedSignal = AbortSignal.any([signal, this.shutdown.signal]);
         const run = this.pending.then(async () => {
             this.active = { signal, run };
@@ -279,7 +282,7 @@ export class ThumbnailQueue {
                     combinedSignal.throwIfAborted();
                     if (!await validate()) break;
                     try {
-                        image = await this.extract(input, sourceIdentity, combinedSignal, validate, metadata);
+                        image = await this.extract(input, sourceIdentity, combinedSignal, validate, metadata, audio);
                         if (image) break;
                     } catch {
                         combinedSignal.throwIfAborted();
@@ -298,10 +301,11 @@ export class ThumbnailQueue {
         if (this.active && signals.includes(this.active.signal)) await this.active.run;
     }
 
-    private async extract(input: string, sourceIdentity: string, signal: AbortSignal, validate: () => Promise<boolean>, metadata?: VideoMetadata): Promise<string | null> {
+    private async extract(input: string, sourceIdentity: string, signal: AbortSignal, validate: () => Promise<boolean>, metadata?: VideoMetadata, audio = false): Promise<string | null> {
         if (await realpath(input) !== input) return null;
         const paths = await this.cachePaths(input, sourceIdentity, metadata, signal);
         const identity = paths.identity;
+        // An audio clip's icon takes the generated slot, so lookup, Commit and Clear Cache treat it as any thumbnail.
         const cachedPath = paths.generated;
         const cached = await this.cachedImage(paths.custom, paths.legacyCustom) ?? await this.cachedImage(cachedPath, paths.legacyGenerated);
         signal.throwIfAborted();
@@ -319,7 +323,11 @@ export class ThumbnailQueue {
             "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full",
         ] : [];
         filters.push("scale=480:270:force_original_aspect_ratio=decrease:force_divisible_by=2");
-        const { stdout } = await execute("ffmpeg", [
+        // Audio has no picture, so its thumbnail is a drawn speaker icon. Large recordings are never read for it.
+        const { stdout } = await execute("ffmpeg", audio ? [
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=black:s=480x270:d=1,format=yuvj444p,geq=lum='${audioIcon}':cb=128:cr=128`,
+            "-frames:v", "1", "-threads", "1", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+        ] : [
             "-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-i", input,
             "-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-filter_threads", "1",
             "-vf", filters.join(","),

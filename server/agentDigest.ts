@@ -18,7 +18,7 @@ const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
 // An angle's line matches the primary when this share of its words appears in the primary's wording.
 const matchThreshold = 0.6;
 const silenceMarker = /^(?:blank[_ ]?audio|silen(?:ce|t)|no (?:speech|audio)|pause|quiet)$/i;
-const cameraOrder = ['A', 'B', 'C', 'S'];
+const cameraOrder = ['A', 'B', 'C', 'S', 'W'];
 
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
 export interface DigestLine { startMs: number; endMs: number; text: string; nonSpeech?: true }
@@ -36,7 +36,7 @@ export interface DigestClip {
     attributes: DigestAttributes;
     recorded: { at: string; source: LibraryMetadata['dateSource']; confidence: LibraryMetadata['dateConfidence'] };
     technical: {
-        device: string | null; durationMs: number;
+        device: string | null; durationMs: number; media: 'video' | 'audio';
         frameRate: { fps: number | null; rational: string | null; mode: VideoMetadata['frameRate']['mode'] };
         resolution: { width: number | null; height: number | null };
     };
@@ -83,7 +83,7 @@ const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
     clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
-    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
+    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more, and each end includes up to 400 ms after the last word. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
@@ -91,6 +91,7 @@ const conventions = {
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. They never refer to other clips. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
+    audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, it has no visual spans or frame images, and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
 };
 
@@ -185,7 +186,7 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
         attributes: attributes(metadata),
         recorded: { at: metadata.recordedAt, source: metadata.dateSource, confidence: metadata.dateConfidence },
         technical: {
-            device: device || null, durationMs: insights.durationMs,
+            device: device || null, durationMs: insights.durationMs, media: metadata.mediaKind === 'audio' ? 'audio' : 'video',
             frameRate: { fps: video.frameRate.nominal, rational: video.frameRate.rational, mode: video.frameRate.mode },
             resolution: { width: video.resolution.displayWidth ?? video.resolution.width, height: video.resolution.displayHeight ?? video.resolution.height },
         },
@@ -242,7 +243,9 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
         used.set(base, count); labels.set(key, count === 1 ? base : `${base}-${count}`);
     }
     const label = (key: string) => labels.get(key)!;
-    const candidates = ordered.some(([, entry]) => entry.attributes.camera === 'A') ? ordered.filter(([, entry]) => entry.attributes.camera === 'A') : ordered;
+    // The primary angle is picture. Separately recorded audio leads only a take that has nothing else.
+    const picture = ordered.filter(([, entry]) => entry.technical.media !== 'audio' && entry.attributes.camera !== 'W');
+    const candidates = picture.some(([, entry]) => entry.attributes.camera === 'A') ? picture.filter(([, entry]) => entry.attributes.camera === 'A') : picture.length ? picture : ordered;
     const [primary, primaryEntry] = [...candidates].sort(([a, left], [b, right]) => rankOrder(left.attributes.rank) - rankOrder(right.attributes.rank) ||
         right.technical.durationMs - left.technical.durationMs || time(left) - time(right) || byText(a, b))[0];
     const warnings: string[] = [];
@@ -281,8 +284,12 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
         spans[label(key)] = own ?? [];
         if (!own) warnings.push(`${label(key)}: visual spans are unavailable. Export this clip again to restore them.`);
     }
+    // A note every angle shares reads as written. Otherwise it names its angles, so a W clip's "music bed" stays with that clip.
+    const noteAngles = new Map<string, string[]>();
+    for (const [key, entry] of [[primary, primaryEntry] as const, ...ordered.filter(([key]) => key !== primary)]) if (entry.attributes.notes)
+        noteAngles.set(entry.attributes.notes, [...noteAngles.get(entry.attributes.notes) ?? [], label(key)]);
     return { ...group, angles, primary, primaryAudio, scene: scenes[0] ?? null,
-        notes: [...new Set(byPrimary.map(entry => entry.attributes.notes).filter(Boolean))],
+        notes: [...noteAngles].map(([note, labels]) => labels.length === ordered.length ? note : labels.join(', ') + ': ' + note),
         dialogue, angleDifferences, visual: spans, warnings };
 }
 

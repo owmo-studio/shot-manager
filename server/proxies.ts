@@ -13,7 +13,7 @@ import type { ProcessingStore } from './libraryProcessing';
 import { analyzeSound, checkWorkerPython } from './soundAnalysis';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
 import type { WorkerTask } from '../shared/library';
-import { inspectProxySource, verifyProxy } from './proxyMedia';
+import { audioDuration, inspectProxySource, verifyAudioProxy, verifyProxy } from './proxyMedia';
 import { listReplacements } from './proxyReplacements';
 import type { StagedReplacement } from './proxyReplacements';
 import { proxyColorFilters } from './proxyColor';
@@ -42,6 +42,7 @@ export async function inspectScratch(configuration: AppConfiguration, sources: s
 
 // No viewing LUT or frame-rate conversion: preserve source timing and color interpretation.
 export async function encodeProxy(input: string, output: string, shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void): Promise<void> {
+    if (shot.mediaKind === 'audio') return encodeAudioProxy(input, output, shot, signal, progress);
     signal.throwIfAborted();
     const source = await inspectProxySource(input, signal);
     signal.throwIfAborted();
@@ -63,7 +64,12 @@ export async function encodeProxy(input: string, output: string, shot: VideoShot
         args.push('-metadata', 'timecode=', '-metadata:s:v:0', 'timecode=', '-write_tmcd', '0');
     }
     args.push('-movflags', Object.keys(color.captureTags).length ? '+write_colr+use_metadata_tags' : '+write_colr', '-progress', 'pipe:1', '-nostats', '-f', 'mov', output);
-    await new Promise<void>((resolve, reject) => {
+    await runEncoder(args, shot, signal, progress);
+    await verifyProxy(output, source, signal);
+}
+
+function runEncoder(args: string[], shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void) {
+    return new Promise<void>((resolve, reject) => {
         const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
         if (child.pid) { try { setPriority(child.pid, 10); } catch {} }
         let errors = '', tail = '';
@@ -89,7 +95,22 @@ export async function encodeProxy(input: string, output: string, shot: VideoShot
             else resolve();
         });
     });
-    await verifyProxy(output, source, signal);
+}
+
+// Audio-only media gets black video carrying all of its audio, so playback in the app and in Resolve
+// works as for any clip. It has no timecode, as Resolve syncs it by waveform.
+export async function encodeAudioProxy(input: string, output: string, shot: VideoShot, signal: AbortSignal, progress: (percent: number) => void): Promise<void> {
+    signal.throwIfAborted();
+    const duration = await audioDuration(input, signal);
+    const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-threads', '2',
+        '-f', 'lavfi', '-i', `color=c=black:s=640x360:r=30:d=${duration.toFixed(3)}`,
+        '-protocol_whitelist', 'file', '-i', input,
+        '-map', '0:v:0', '-map', '1:a', '-map_metadata', '1', '-shortest',
+        '-c:v', 'prores_ks', '-profile:v', '0', '-pix_fmt', 'yuv422p10le', '-threads', '2', '-c:a', 'pcm_s24le',
+        '-color_range', 'tv', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
+        '-metadata', 'timecode=', '-write_tmcd', '0', '-movflags', '+write_colr', '-progress', 'pipe:1', '-nostats', '-f', 'mov', output];
+    await runEncoder(args, { ...shot, durationSeconds: shot.durationSeconds ?? duration }, signal, progress);
+    await verifyAudioProxy(output, duration, signal);
 }
 
 interface ProcessingJob { shot: VideoShot; location: LibraryLocation; store: ProcessingStore; queuedAt: number }

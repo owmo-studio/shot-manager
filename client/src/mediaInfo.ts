@@ -12,7 +12,7 @@ export function deviceLabel(device: VideoMetadata["device"], includeManufacturer
     return includeManufacturer && manufacturer ? `${manufacturer} ${model}` : model;
 }
 
-export function quickMediaSummary(metadata: VideoMetadata): string {
+export function quickMediaSummary(metadata: VideoMetadata, audio = false): string {
     const codecs: Record<string, string> = {
         h264: "H264", hevc: "H265", prores: "ProRes", av1: "AV1", vp9: "VP9",
         vp8: "VP8", mpeg4: "MPEG4", mpeg2video: "MPEG2", mjpeg: "MJPEG", dnxhd: "DNx",
@@ -30,7 +30,7 @@ export function quickMediaSummary(metadata: VideoMetadata): string {
     const fps = metadata.frameRate.nominal ?? metadata.frameRate.average;
     const frameRate = fps !== null && Number.isFinite(fps) && fps > 0
         ? `${fps.toLocaleString(undefined, { maximumFractionDigits: 3 })} fps` : null;
-    return [deviceLabel(metadata.device) ?? "Video", codec, colorSpace, frameRate].filter(Boolean).join(" · ");
+    return [deviceLabel(metadata.device) ?? (audio ? "Audio" : "Video"), codec, colorSpace, frameRate].filter(Boolean).join(" · ");
 }
 
 export function primaryMetadataRows(metadata: VideoMetadata) {

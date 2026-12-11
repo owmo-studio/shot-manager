@@ -27,7 +27,10 @@ interface VisualResult { sampling?: string; frames: Frame[] }
 function isAdaptiveSampling(method?: string) {
     return method === visualSamplingMethod || method === 'adaptive-2hz-1-per-second-v1' || method === 'adaptive-2hz-v1';
 }
+// Audio-only clips have black-video proxies, so vision is skipped and records no frames.
+export const audioOnlySampling = 'audio-only-v1';
 function validVisualFrames(result: VisualResult | undefined, durationMs: number, allowLegacy: boolean) {
+    if (result?.sampling === audioOnlySampling) return Array.isArray(result.frames) && result.frames.length === 0;
     if (!Array.isArray(result?.frames) || result.frames.length === 0) return false;
     const frameTime = (value: number) => Number.isSafeInteger(value) && value >= 0 && value < durationMs;
     const descriptor = (value: unknown) => value === null || (typeof value === 'string' && value.trim().length > 0);
@@ -89,7 +92,7 @@ export function isComplete(insights: Insights, id: string, identity: string) {
 }
 
 export async function analyzeShot(options: {
-    input: string; id: string; identity: string; scratch: string; previous?: Insights; transcript?: TranscriptResult;
+    input: string; id: string; identity: string; scratch: string; previous?: Insights; transcript?: TranscriptResult; audioOnly?: boolean;
     analyzer: TranscriptAnalyzer; python: string; whisper: {cli: string; model: string}; signal: AbortSignal;
     publish: (role: 'transcript' | 'insights', value: TranscriptResult | Insights) => Promise<void>;
     progress: (value: number, stage: string) => void;
@@ -107,11 +110,14 @@ export async function analyzeShot(options: {
     const textRecipe = analyzer.modelIdentity('qwen3:4b-instruct');
     // An already finished legacy shot remains exportable. When actually resuming
     // analysis, don't reuse a pre-framing visual checkpoint as a new observation.
-    if (report.visual && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling) ||
+    if (report.visual && report.visual.result?.sampling !== audioOnlySampling && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling) ||
         report.visual.status !== 'complete' || !validVisualFrames(report.visual.result, durationMs, false))) {
         delete report.visual;
         delete report.synthesis;
     }
+    const skippedVisual = report.visual?.result?.sampling === audioOnlySampling;
+    if (!!options.audioOnly !== skippedVisual) { delete report.visual; delete report.synthesis; }
+    if (options.audioOnly) report.visual = { status: 'complete', model: 'none', result: { sampling: audioOnlySampling, frames: [] } };
     if (report.synthesis?.model !== textRecipe || !report.synthesis.result?.tagJudge || !options.transcript) delete report.synthesis;
     report.status = 'partial';
     const checkpoint = () => publish('insights', report);
