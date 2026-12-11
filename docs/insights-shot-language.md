@@ -9,7 +9,7 @@ For the editing workflow in [#12](https://github.com/owmo-studio/shot-manager/is
 | `description` | The subjects, setting and visible action. |
 | `framing` | A short free-text description of how tight or wide the view is **and what it frames**. |
 | `angle` | A short free-text description of the viewpoint. |
-| `frame` | The exported image of the representative frame in `Frames/`, or `null` when it was not exported. |
+| `frame` | The exported image of the representative frame in `Context/Frames/`, or `null` when it was not exported. |
 
 Example from the isolated trial, without correcting the model’s wording:
 
@@ -21,7 +21,7 @@ Example from the isolated trial, without correcting the model’s wording:
   "description": "A person's hands are unwrapping a plastic bag to reveal a spool of 3D printing filament on a wooden table.",
   "framing": "Close-up shot focusing on the hands and the spool.",
   "angle": "Overhead view looking down at the hands and table.",
-  "frame": "Frames/<fingerprint>/000014982.jpg"
+  "frame": "Context/Frames/<fingerprint>/000014982.jpg"
 }
 ```
 

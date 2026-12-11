@@ -9,7 +9,7 @@ import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
 import type { ExportClipPlan, ExportFormatter, SourceTiming } from './exportPlan';
-import { checkExportDirectories, checkExportFrames, checkReviewedMedia, exportDigestFilename, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportOwner, removeExportFile, removeExportFrames } from './exportFiles';
+import { checkExportDirectories, checkExportFrames, checkReviewedMedia, exportDigestFilename, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, exportTranscriptsDirectory, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportOwner, removeExportFile, removeExportFrames } from './exportFiles';
 import type { ExportDirectories, ExportFrames } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
@@ -138,7 +138,7 @@ export class LibrarySync {
                     if (target) this.protectOriginal(to, target, await exportFileIdentity(from, library) ?? '');
                     capture.subtitle = { name, to, from, source: result, target };
                     // The full Library transcript is copied unchanged beside the curated digest.
-                    const transcriptName = 'Transcripts/' + stem + '.json';
+                    const transcriptName = exportTranscriptsDirectory + '/' + stem + '.json';
                     const transcriptTo = exportPath(destination.path, transcriptName);
                     const transcriptTarget = await exportFileIdentity(transcriptTo, undefined, destination);
                     if (transcriptTarget && !sourceFile.targetIdentity) throw new Error('An export transcript already exists without its source. Choose another destination.');
