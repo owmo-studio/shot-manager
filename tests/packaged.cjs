@@ -290,6 +290,7 @@ if (!process.versions.electron) {
                 assert.deepEqual(take.visual[angle].map(span => span.frameMs), [3958],
                     'The static run uses its middle sample and the actual VFR presentation time');
                 const observed = take.visual[angle][0];
+                assert.ok(observed.frame && fs.existsSync(join(root,'export',observed.frame)), 'The span links its exported frame image');
                 assert.ok(typeof observed.description === 'string' && observed.description.trim());
                 for (const field of ['framing','angle']) {
                     assert.ok(observed[field] === null || (typeof observed[field] === 'string' && observed[field].trim()),
