@@ -72,7 +72,8 @@ export interface VideoShot {
     editable: boolean;
     ingestion?: IngestionReceipt;
     ingestState?: IngestState;
-    workKind?: 'commit' | 'metadata' | 'sync';
+    // Delete, Rebuild Shot Outputs and Clean Orphaned Data lock shots too. Only Commit, metadata and Export can be stopped.
+    workKind?: 'commit' | 'metadata' | 'sync' | 'delete' | 'rebuild' | 'cleanup';
     thumbnailDigest?: string;
     pendingProxy?: boolean;
     proxyState?: ProxyState;

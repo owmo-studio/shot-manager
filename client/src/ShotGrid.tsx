@@ -6,6 +6,7 @@ import type { ShotCollection, VideoShot } from "../../shared/shots";
 import { cardDuration, deviceLabel } from "./mediaInfo";
 import { analysisReadiness, type AnalysisState } from '../../shared/analysis';
 import { orderedShots } from "./shotSelection";
+import { lockingWork } from "./clipState";
 
 const readinessLabels = {
     none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
@@ -127,7 +128,9 @@ function ShotCard({
             : shot.ingestState === "processing"
               ? `${shot.workKind === 'sync' ? 'Exporting' : 'Committing'}: ${shot.transferPercent ?? 0}%`
               : shot.ingestState === "queued"
-                ? shot.workKind === 'metadata'
+                ? shot.workKind === 'delete' || shot.workKind === 'rebuild' || shot.workKind === 'cleanup'
+                    ? `Locked during ${lockingWork(shot)}`
+                    : shot.workKind === 'metadata'
                     ? "Queued to save metadata"
                     : shot.workKind !== 'sync' || readiness.state === 'filled'
                       ? "Queued for transfer"

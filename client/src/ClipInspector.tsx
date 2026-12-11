@@ -1,6 +1,6 @@
 import { RetryProcessingButton } from './RetryProcessingButton';
 import { useClipView } from "./ClipViewContext";
-import { canStopClip, hasPendingCommit } from "./clipState";
+import { canStopClip, hasPendingCommit, lockingWork } from "./clipState";
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useRef, useState } from "react";
 import type { ShotCollection, ShotDetails, TranscriptLine, VideoShot } from "../../shared/shots";
@@ -185,7 +185,7 @@ export function ClipInspector({
                             {unavailable
                                 ? "source unavailable"
                                 : hasPendingCommit(shot)
-                                  ? `Locked during ${shot.workKind === 'sync' ? 'Export' : 'Commit'}.`
+                                  ? `Locked during ${lockingWork(shot)}.`
                                   : "Preparing shot…"}
                         </div>
                     ) : suspendPreview ? <div className="aspect-video" aria-label="Preview paused for Rebuild Shot Outputs" /> : (
@@ -245,7 +245,7 @@ export function ClipInspector({
                         <summary className={sectionTitleStyle}>Summary</summary>
                         <dl className="mt-3 space-y-4 text-zinc-400">
                             {[
-                                ...primaryMetadataRows(shot.metadata),
+                                ...primaryMetadataRows(shot.metadata, shot.mediaKind === 'audio'),
                                 durationRow(shot.durationSeconds, shot.metadata),
                                 { label: "Filename", value: shot.filename, detail: "" },
                                 {

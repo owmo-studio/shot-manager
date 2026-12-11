@@ -268,6 +268,11 @@ export function formatTranscript(cues: Cue[], start?: string, rate?: string) {
         const [numerator, denominator] = rate.split('/').map(Number);
         originMs = tc.startFrame * denominator * 1000 / numerator;
     }
+    return formatTranscriptFrom(cues, originMs);
+}
+
+// Subtitles offset by a known start, in milliseconds since midnight.
+export function formatTranscriptFrom(cues: Cue[], originMs: number) {
     const stamp = (ms: number) => {
         const time = Math.round(originMs + ms);
         const pad = (n: number, width = 2) => String(n).padStart(width, '0');

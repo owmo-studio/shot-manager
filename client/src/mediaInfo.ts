@@ -33,7 +33,8 @@ export function quickMediaSummary(metadata: VideoMetadata, audio = false): strin
     return [deviceLabel(metadata.device) ?? (audio ? "Audio" : "Video"), codec, colorSpace, frameRate].filter(Boolean).join(" · ");
 }
 
-export function primaryMetadataRows(metadata: VideoMetadata) {
+// Audio-only clips have no picture, so they list only the device.
+export function primaryMetadataRows(metadata: VideoMetadata, audio = false) {
     const { device, codec, color, resolution, frameRate } = metadata;
     const codecs: Record<string, string> = { h264: "H.264 / AVC", hevc: "H.265 / HEVC", prores: "Apple ProRes", av1: "AV1", vp9: "VP9" };
     const codecName = codec.name ? codecs[codec.name] ?? codec.name : null;
@@ -42,8 +43,10 @@ export function primaryMetadataRows(metadata: VideoMetadata) {
     const resolutionDetail = resolution.rotation
         ? "Encoded " + resolution.width + " × " + resolution.height + " · " + resolution.rotation + "° rotation" : "";
     const fps = frameRate.nominal ?? frameRate.average;
+    const deviceRow = { label: "Device", value: deviceLabel(device) ?? "Unknown", detail: "" };
+    if (audio) return [deviceRow];
     return [
-        { label: "Device", value: deviceLabel(device) ?? "Unknown", detail: "" },
+        deviceRow,
         { label: "Codec", value: codecName ?? "Unknown", detail: codecDetail },
         { label: "Color space", value: color.label ?? "Unknown", detail: "" },
         { label: "Resolution", value: dimensions ?? "Unknown", detail: resolutionDetail },
