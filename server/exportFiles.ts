@@ -80,13 +80,13 @@ export function checkReviewedMedia(path: string, expected: string, actual: strin
     throw new Error(`The reviewed Library ${role} changed (${changed.join(', ')}). Review Export again.`);
 }
 
-export async function readExportDocument(root: string, name: string, location?: LibraryLocation) {
+export async function readExportDocument(root: string, name: string, location?: LibraryLocation, sizeLimit = 16 * 1024 * 1024) {
     const path = exportPath(root, name), identity = await exportFileIdentity(path, undefined, location);
     if (!identity) return { identity, content: undefined };
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat({ bigint: true });
-        if (!info.isFile() || info.nlink !== 1n || info.size > 16 * 1024 * 1024 ||
+        if (!info.isFile() || info.nlink !== 1n || info.size > BigInt(sizeLimit) ||
             fileIdentity(info, location?.mount.endsWith(':smbfs')) !== identity) throw new Error('Invalid export metadata file.');
         const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile());
         if (await exportFileIdentity(path, undefined, location) !== identity) throw new Error('Export metadata changed while reading.');

@@ -6,28 +6,34 @@ import type { ClipAttributes } from '../shared/organization';
 import type { EmbeddedMetadata, VideoMetadata } from '../shared/shots';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
+import { isBracketOnly, validateTranscript, type TranscriptResult } from './transcript';
 
 export const digestSchema = 'shot-manager/agent-digest';
 export const digestSchemaVersion = 1;
 // Discovery stores the original's FFprobe output under this snapshot label.
 const containerSection = 'Container and stream metadata';
-// Visual sampling checks a half-second grid. A sampled run lasts until the next check.
-const visualSampleMs = 500;
 // A pause this long ends a sentence even without closing punctuation.
 const sentencePauseMs = 2000;
 const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
+// An angle's line matches the primary when this share of its words appears in the primary's wording.
+const matchThreshold = 0.6;
+const silenceMarker = /^(?:blank[_ ]?audio|silen(?:ce|t)|no (?:speech|audio)|pause|quiet)$/i;
+const cameraOrder = ['A', 'B', 'C', 'S'];
 
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
-type Cue = NonNullable<NonNullable<Insights['dialogue']>['result']>['cues'][number];
+export interface DigestLine { startMs: number; endMs: number; text: string; nonSpeech?: true }
+export interface DigestSpan { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
 export interface DigestPaths { media: string; proxy: string | null; subtitles: string | null; transcript: string | null; frames: string | null }
 export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
 }
+export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio'> & { primaryAudio: boolean };
 export interface DigestClip {
     originalFilename: string;
     exportedAt: string;
-    attributes: ClipAttributes;
+    take: string;
+    attributes: DigestAttributes;
     recorded: { at: string; source: LibraryMetadata['dateSource']; confidence: LibraryMetadata['dateConfidence'] };
     technical: {
         device: string | null; durationMs: number;
@@ -36,10 +42,21 @@ export interface DigestClip {
     };
     time: { startTimecode: string | null; timecodeRate: string | null; dropFrame: boolean | null };
     audio: { analysed: { stream: string; channel: string } | null; streams: DigestAudioStream[] | null };
-    analysis: { status: Insights['status']; warnings: string[] };
-    dialogue: { outcome: string | null; sentences: { startMs: number; endMs: number; text: string }[] };
-    visual: { spans: { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }[] };
+    analysis: { status: Insights['status']; dialogue: string | null; warnings: string[] };
     paths: DigestPaths;
+    warnings: string[];
+}
+export interface DigestAngle { clip: string; camera: string; durationMs: number; rank: string | null; dialogueMatch: number | null }
+type TakeGroup = { project: string | null; sequence: string; shot: string; take: number | null };
+export interface DigestTake extends TakeGroup {
+    angles: Record<string, DigestAngle>;
+    primary: string;
+    primaryAudio: string[];
+    scene: string | null;
+    notes: string[];
+    dialogue: Record<string, DigestLine[]>;
+    angleDifferences: (DigestLine & { angle: string })[];
+    visual: Record<string, DigestSpan[]>;
     warnings: string[];
 }
 export interface Digest {
@@ -50,31 +67,36 @@ export interface Digest {
     readingOrder: string[];
     conventions: Record<string, string>;
     scope: { identities: string[]; projects: string[] };
+    takes: Record<string, DigestTake>;
     clips: Record<string, DigestClip>;
     warnings: string[];
 }
+// What the export job knows about the clip it just exported, beyond its digest entry.
+export interface ExportedContent { lines: DigestLine[] | null; visual: DigestSpan[] }
 
 const readingOrder = [
-    'Read Context/digest.json first. It lists every exported clip with its attributes, technical facts, dialogue sentences and visual spans.',
+    "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
     "Open a clip's Transcripts/ file, and its frames when paths.frames is set, only when the script needs that clip.",
     'Use Media/ for review and assembly. Context/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
 ];
 const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
-    clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order.',
-    time: 'Digest times are milliseconds from the clip\'s first frame. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
+    clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
+    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
+    time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
-    dialogue: 'Sentences join the analysed subtitle cues at closing punctuation or a pause of 2 s or more. Each end includes a short tail of up to 400 ms after the last word, as in the subtitles.',
-    visual: 'Each span is a visually stable run described from its frame at frameMs. Gaps between spans were not described.',
+    dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more, and each end includes up to 400 ms after the last word. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
+    visual: 'visual lists spans by angle. Each description runs from its sampled view to the next description or the clip end. A long span means the picture did not change noticeably, not that it went unsampled. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. They never refer to other clips. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
-    warnings: 'Top-level warnings come from the most recent export session. Each clip keeps its own warnings.',
+    warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
 };
 
-function attributes(metadata: ClipAttributes): ClipAttributes {
+function attributes(metadata: ClipAttributes): DigestAttributes {
     return { identity: metadata.identity, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
-        take: metadata.take, camera: metadata.camera, rank: metadata.rank, scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
+        take: metadata.take, camera: metadata.camera, rank: metadata.rank, primaryAudio: metadata.primaryAudio === true,
+        scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
 }
 
 // Read the original's audio streams from FFprobe output recorded at Commit.
@@ -93,8 +115,8 @@ export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): D
     }));
 }
 
-function sentences(cues: Cue[]) {
-    const result: { startMs: number; endMs: number; text: string }[] = [];
+function sentences(cues: { startMs: number; endMs: number; text: string }[]) {
+    const result: DigestLine[] = [];
     let open = false;
     for (const cue of cues) {
         const text = cue.text.trim(), last = result.at(-1);
@@ -105,14 +127,28 @@ function sentences(cues: Cue[]) {
     return result;
 }
 
-function visualSpans(frames: Frame[], durationMs: number) {
+// Sentences from the aligned subtitle cues, plus the recognizer's bracketed annotations
+// such as [laughs]. Silence markers are dropped. Subtitle files are filtered separately.
+export function dialogueLines(transcript: TranscriptResult, id: string): DigestLine[] {
+    const lines = sentences(validateTranscript(transcript, id).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text })));
+    const segments = (transcript.recognition?.transcription ?? []) as { text: string; offsets?: { from?: unknown; to?: unknown } }[];
+    for (const segment of segments) {
+        if (typeof segment?.text !== 'string' || !isBracketOnly(segment.text)) continue;
+        const text = (segment.text.match(/\[[^\[\]]+\]|\([^()]+\)/gu) ?? []).filter(marker => !silenceMarker.test(marker.slice(1, -1).trim())).join(' ');
+        const from = Number(segment.offsets?.from), to = Number(segment.offsets?.to);
+        if (!text || !Number.isFinite(from) || !Number.isFinite(to)) continue;
+        const startMs = Math.min(Math.max(0, Math.round(from)), transcript.durationMs);
+        lines.push({ startMs, endMs: Math.min(Math.max(startMs, Math.round(to)), transcript.durationMs), text, nonSpeech: true });
+    }
+    return lines.sort((a, b) => a.startMs - b.startMs);
+}
+
+// Each description runs from its sampled view to the next description or the clip end.
+export function visualSpans(frames: Frame[], durationMs: number): DigestSpan[] {
     const ordered = [...frames].sort((a, b) => a.timeMs - b.timeMs);
     const starts = ordered.map(frame => frame.sampleSpanMs?.[0] ?? frame.timeMs);
-    return ordered.map((frame, index) => {
-        const end = Math.min(starts[index + 1] ?? durationMs, durationMs, frame.sampleSpanMs ? frame.sampleSpanMs[1] + visualSampleMs : Infinity);
-        return { startMs: starts[index], endMs: Math.max(starts[index], end), frameMs: frame.timeMs, description: frame.description,
-            framing: frame.framing ?? null, angle: frame.angle ?? null, frame: null };
-    });
+    return ordered.map((frame, index) => ({ startMs: starts[index], endMs: Math.max(starts[index], Math.min(starts[index + 1] ?? durationMs, durationMs)),
+        frameMs: frame.timeMs, description: frame.description, framing: frame.framing ?? null, angle: frame.angle ?? null, frame: null }));
 }
 
 export function digestClip(input: { metadata: LibraryMetadata; insights: Insights; timing?: SourceTiming; streams: DigestAudioStream[] | null;
@@ -123,6 +159,7 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
     return {
         originalFilename: metadata.originalFilename,
         exportedAt: input.exportedAt,
+        take: '',
         attributes: attributes(metadata),
         recorded: { at: metadata.recordedAt, source: metadata.dateSource, confidence: metadata.dateConfidence },
         technical: {
@@ -132,9 +169,7 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
         },
         time: { startTimecode, timecodeRate: timing?.timecodeRate ?? null, dropFrame: startTimecode ? startTimecode.includes(';') : null },
         audio: { analysed: insights.audio ? { stream: insights.audio.stream, channel: insights.audio.channel } : null, streams: input.streams },
-        analysis: { status: insights.status, warnings: [...insights.warnings] },
-        dialogue: { outcome: insights.dialogue?.result?.outcome ?? null, sentences: sentences(insights.dialogue?.result?.cues ?? []) },
-        visual: { spans: visualSpans(insights.visual?.result?.frames ?? [], insights.durationMs) },
+        analysis: { status: insights.status, dialogue: insights.dialogue?.result?.outcome ?? null, warnings: [...insights.warnings] },
         paths: input.paths,
         warnings: input.warnings,
     };
@@ -145,48 +180,164 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     const invalid = 'The export digest is invalid or from a newer version. The file has been preserved.';
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
-    if (digest?.schema !== digestSchema || digest.schemaVersion !== digestSchemaVersion || !digest.clips ||
-        typeof digest.clips !== 'object' || Array.isArray(digest.clips)) throw new Error(invalid);
+    const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+    if (digest?.schema !== digestSchema || digest.schemaVersion !== digestSchemaVersion || !record(digest.clips) ||
+        (digest.takes !== undefined && !record(digest.takes))) throw new Error(invalid);
     return digest;
 }
 
-// Merge one exported clip into the digest by fingerprint, then check every entry
-// against the export folder. An entry whose media is gone is dropped with a notice.
-export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, exportedAt: string,
-    sessionNotices: string[], present: (path: string) => Promise<boolean>) {
-    const label = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
+const words = (text: string) => text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[’']/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').split(' ').filter(Boolean);
+const time = (entry: DigestClip) => Date.parse(entry?.recorded?.at) || 0;
+const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+// Unranked records no preference, so it never counts as worse than Preferred.
+const rankOrder = (rank: string | null) => rank === 'approved' ? 1 : rank === 'fallback' ? 2 : 0;
+
+// Match other angles to the primary by wording, not time: a word counts as matched
+// when an n-gram containing it (up to three words) also occurs in the primary.
+function matcher(primary: DigestLine[]) {
+    const grams = [new Set<string>(), new Set<string>(), new Set<string>()];
+    const all = primary.filter(line => !line.nonSpeech).flatMap(line => words(line.text));
+    for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= all.length; i++) grams[n - 1].add(all.slice(i, i + n).join(' '));
+    const markers = new Set(primary.filter(line => line.nonSpeech).map(line => words(line.text).join(' ')));
+    return (line: DigestLine) => {
+        const list = words(line.text);
+        if (line.nonSpeech) return { words: 0, matched: 0, same: markers.has(list.join(' ')) };
+        const n = Math.min(3, list.length), covered = new Array<boolean>(list.length).fill(false);
+        for (let i = 0; n && i + n <= list.length; i++) if (grams[n - 1].has(list.slice(i, i + n).join(' '))) covered.fill(true, i, i + n);
+        const matched = covered.filter(Boolean).length;
+        return { words: list.length, matched, same: !list.length || matched / list.length >= matchThreshold };
+    };
+}
+
+function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map<string, DigestLine[] | null>, visual: Map<string, DigestSpan[] | null>): DigestTake {
+    const position = (camera: string) => { const index = cameraOrder.indexOf(camera); return index >= 0 ? index : camera ? cameraOrder.length : cameraOrder.length + 1; };
+    const ordered = [...members].sort(([a, left], [b, right]) => position(left.attributes.camera) - position(right.attributes.camera) ||
+        byText(left.attributes.camera, right.attributes.camera) || time(left) - time(right) || byText(a, b));
+    const labels = new Map<string, string>(), used = new Map<string, number>();
+    for (const [key, entry] of ordered) {
+        const base = entry.attributes.camera || 'unassigned', count = (used.get(base) ?? 0) + 1;
+        used.set(base, count); labels.set(key, count === 1 ? base : `${base}-${count}`);
+    }
+    const label = (key: string) => labels.get(key)!;
+    const candidates = ordered.some(([, entry]) => entry.attributes.camera === 'A') ? ordered.filter(([, entry]) => entry.attributes.camera === 'A') : ordered;
+    const [primary, primaryEntry] = [...candidates].sort(([a, left], [b, right]) => rankOrder(left.attributes.rank) - rankOrder(right.attributes.rank) ||
+        right.technical.durationMs - left.technical.durationMs || time(left) - time(right) || byText(a, b))[0];
+    const warnings: string[] = [];
+    const angles: Record<string, DigestAngle> = {};
+    for (const [key, entry] of ordered) angles[label(key)] = { clip: key, camera: entry.attributes.camera, durationMs: entry.technical.durationMs, rank: entry.attributes.rank, dialogueMatch: null };
+    for (const [key] of ordered) if (lines.get(key) === null) warnings.push(`${label(key)}: dialogue is unavailable because its transcript is not in the export folder.`);
+    const primaryAudio = ordered.filter(([, entry]) => entry.attributes.primaryAudio).map(([key]) => key);
+    const dialogue: Record<string, DigestLine[]> = {};
+    const angleDifferences: DigestTake['angleDifferences'] = [];
+    if (primaryAudio.length) {
+        for (const key of primaryAudio) dialogue[label(key)] = lines.get(key) ?? [];
+    } else {
+        const main = lines.get(primary) ?? [];
+        dialogue[label(primary)] = main;
+        const match = matcher(main);
+        for (const [key] of ordered) {
+            const own = lines.get(key);
+            if (key === primary || !own) continue;
+            let total = 0, matched = 0;
+            for (const line of own) {
+                const result = match(line);
+                total += result.words; matched += result.matched;
+                if (!result.same) angleDifferences.push({ angle: label(key), ...line });
+            }
+            angles[label(key)].dialogueMatch = total ? Math.round(matched / total * 100) / 100 : null;
+        }
+        angleDifferences.sort((a, b) => byText(a.angle, b.angle) || a.startMs - b.startMs);
+    }
+    const byPrimary = [primaryEntry, ...ordered.map(([, entry]) => entry)];
+    const scenes = [...new Set(byPrimary.map(entry => entry.attributes.scene).filter(Boolean))];
+    if (!scenes.length) warnings.push('No clip in this take has a Scene.');
+    else if (scenes.length > 1) warnings.push(`Angles have different Scenes; scene uses the first: ${scenes.map(scene => JSON.stringify(scene)).join(', ')}.`);
+    const spans: Record<string, DigestSpan[]> = {};
+    for (const [key] of ordered) {
+        const own = visual.get(key);
+        spans[label(key)] = own ?? [];
+        if (!own) warnings.push(`${label(key)}: visual spans are unavailable. Export this clip again to restore them.`);
+    }
+    return { ...group, angles, primary, primaryAudio, scene: scenes[0] ?? null,
+        notes: [...new Set(byPrimary.map(entry => entry.attributes.notes).filter(Boolean))],
+        dialogue, angleDifferences, visual: spans, warnings };
+}
+
+// Merge one exported clip into the digest by fingerprint, check every entry against the
+// export folder, then rebuild the takes whose members changed.
+export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
+    sessionNotices: string[], present: (path: string) => Promise<boolean>, readLines: (id: string, entry: DigestClip) => Promise<DigestLine[] | null>) {
+    const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
     notices.push(...sessionNotices);
-    const clips: [string, DigestClip][] = [];
+    const clips = new Map<string, DigestClip>(), changed = new Set([id]);
     for (const [key, entry] of Object.entries(existing?.clips ?? {})) {
         if (key === id) continue;
         const media = entry?.paths?.media;
-        if (typeof media !== 'string' || !await present(media)) {
-            notices.push(`Dropped ${label(key, entry)}: ${typeof media === 'string' ? media : 'its media'} is no longer in the export folder.`);
+        if (typeof media !== 'string' || !entry.attributes || !entry.technical || !await present(media)) {
+            notices.push(`Dropped ${name(key, entry)}: ${typeof media === 'string' ? media : 'its media'} is no longer in the export folder.`);
             continue;
         }
         for (const role of ['proxy', 'subtitles', 'transcript', 'frames'] as const) {
             const path: unknown = entry.paths[role];
             if (path === null || path === undefined) { entry.paths[role] = null; continue; }
             if (typeof path !== 'string' || !await present(path)) {
-                entry.paths[role] = null;
-                notices.push(`${label(key, entry)}: ${typeof path === 'string' ? path : 'paths.' + role} is no longer in the export folder.`);
+                entry.paths[role] = null; changed.add(key);
+                notices.push(`${name(key, entry)}: ${typeof path === 'string' ? path : 'paths.' + role} is no longer in the export folder.`);
             }
         }
-        clips.push([key, entry]);
+        clips.set(key, entry);
     }
-    clips.push([id, clip]);
-    if (clip.analysis.status === 'complete-with-warnings') notices.push(`${label(id, clip)}: Analysis completed with warnings.`);
-    notices.push(...clip.warnings.map(warning => `${label(id, clip)}: ${warning}`));
-    const time = (entry: DigestClip) => Date.parse(entry?.recorded?.at) || 0;
-    clips.sort(([a, left], [b, right]) => time(left) - time(right) || (a < b ? -1 : a > b ? 1 : 0));
-    // Every write rebuilds the document from the merged clips, so views derived across clips belong here.
-    const values = (field: 'identity' | 'project') => [...new Set(clips.map(([, entry]) => entry?.attributes?.[field])
+    clips.set(id, clip);
+    if (clip.analysis.status === 'complete-with-warnings') notices.push(`${name(id, clip)}: Analysis completed with warnings.`);
+    notices.push(...clip.warnings.map(warning => `${name(id, clip)}: ${warning}`));
+
+    // Group by Project, Sequence, Shot and Take. A clip without a Shot is related to no other clip.
+    const ordered = [...clips].sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
+    const groups = new Map<string, { label: string; values: TakeGroup; members: [string, DigestClip][] }>();
+    for (const [key, entry] of ordered) {
+        const { project, sequence, shot, take } = entry.attributes;
+        const identity = shot ? JSON.stringify([project ?? '', sequence, shot, take ?? '']) : 'clip:' + key;
+        if (!groups.has(identity)) groups.set(identity, { label: `${project ?? ''}/${sequence}/${shot || '#' + key.slice(0, 8)}/${take ?? ''}`,
+            values: { project, sequence, shot, take }, members: [] });
+        groups.get(identity)!.members.push([key, entry]);
+    }
+    const labels = new Set<string>();
+    for (const group of groups.values()) {
+        let label = group.label;
+        for (let count = 2; labels.has(label); count++) label = `${group.label} (${count})`;
+        labels.add(label); group.label = label;
+    }
+    // Takes are rebuilt from their members. Only takes whose members changed are rebuilt now;
+    // other angles' dialogue comes from their exported transcripts and their spans from the previous take.
+    const previous = new Map<string, DigestTake>(Object.entries(existing?.takes ?? {}));
+    const previousVisual = new Map<string, DigestSpan[]>();
+    for (const take of previous.values()) for (const [label, angle] of Object.entries(take?.angles ?? {}))
+        if (typeof angle?.clip === 'string' && Array.isArray(take.visual?.[label])) previousVisual.set(angle.clip, take.visual[label]);
+    const takes: [string, DigestTake][] = [];
+    for (const group of groups.values()) {
+        const members = group.members.map(([key]) => key).sort();
+        const before = previous.get(group.label);
+        let take = before && !members.some(key => changed.has(key)) &&
+            JSON.stringify(Object.values(before.angles ?? {}).map(angle => angle?.clip).sort()) === JSON.stringify(members) ? before : undefined;
+        if (!take) {
+            const lines = new Map<string, DigestLine[] | null>(), visual = new Map<string, DigestSpan[] | null>();
+            for (const [key, entry] of group.members) {
+                lines.set(key, key === id ? content.lines : await readLines(key, entry));
+                visual.set(key, key === id ? content.visual : previousVisual.get(key) ?? null);
+            }
+            take = buildTake(group.values, group.members, lines, visual);
+        }
+        for (const [, entry] of group.members) entry.take = group.label;
+        takes.push([group.label, take]);
+    }
+    const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const digest: Digest = {
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt,
         readingOrder, conventions, scope: { identities: values('identity'), projects: values('project') },
-        clips: Object.fromEntries(clips), warnings: [...new Set(notices)],
+        takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), warnings: [...new Set(notices)],
     };
     return JSON.stringify(digest, null, 2) + '\n';
 }

@@ -277,7 +277,9 @@ if (!process.versions.electron) {
             await until(() => fs.existsSync(join(root, 'export', 'Context', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
-            const exported = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json'))).clips[id];
+            const digest = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json')));
+            const exported = digest.clips[id], take = digest.takes[exported.take];
+            const angle = Object.keys(take.angles).find(label => take.angles[label].clip === id);
             for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok(fs.existsSync(join(root,'export',path)));
             const result = JSON.parse(fs.readFileSync(join(root, 'library', id + '.transcript.json')));
             assert.equal(result.outcome, testSpeech ? 'speech' : 'empty');
@@ -285,17 +287,17 @@ if (!process.versions.electron) {
                 assert.match(result.recognizerVersion, /^\d+\.\d+\.\d+/);
                 assert.equal(result.durationMs,8000);
                 const insights = JSON.parse(fs.readFileSync(join(root,'library',id+'.insights.json')));
-                assert.deepEqual(exported.visual.spans.map(span => span.frameMs), [3958],
+                assert.deepEqual(take.visual[angle].map(span => span.frameMs), [3958],
                     'The static run uses its middle sample and the actual VFR presentation time');
-                const observed = exported.visual.spans[0];
+                const observed = take.visual[angle][0];
                 assert.ok(typeof observed.description === 'string' && observed.description.trim());
                 for (const field of ['framing','angle']) {
                     assert.ok(observed[field] === null || (typeof observed[field] === 'string' && observed[field].trim()),
                         'Exported frame includes ' + field + ' as prose or null');
                 }
                 assert.ok(!Object.hasOwn(observed, 'movement') && !Object.hasOwn(observed, 'motion'));
-                assert.equal(exported.dialogue.outcome, 'speech');
-                assert.ok(exported.dialogue.sentences.some(sentence => /camera/i.test(sentence.text)));
+                assert.equal(exported.analysis.dialogue, 'speech');
+                assert.ok(take.dialogue[angle].some(sentence => /camera/i.test(sentence.text)));
                 assert.deepEqual(exported.audio.analysed, {stream: '0:a:0', channel: 'left'});
                 const windows = insights.sounds.result.windows;
                 assert.ok(windows.some(w => w.startMs <= 1000 && w.endMs > 200 &&

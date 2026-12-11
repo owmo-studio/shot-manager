@@ -93,7 +93,12 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(digest.schemaVersion, 1);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
         const exported = digest.clips[ids[0]];
-        assert.deepEqual(exported.visual.spans.map(span => [span.startMs, span.frameMs, span.description, span.framing]), [[0, 0, detailFrame.description, detailFrame.framing]]);
+        const take = digest.takes[exported.take];
+        assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
+        assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
+        assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello' }] }, 'Dialogue is listed once per take, in sentences');
+        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing]), [[0, 1000, 0, detailFrame.description, detailFrame.framing]], 'A visual span runs to the clip end');
+        assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
         assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Transcripts/${ids[0]}.json`, frames: null });

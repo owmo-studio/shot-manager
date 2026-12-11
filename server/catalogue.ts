@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import type { LibraryCollection, LibraryMetadata, LibraryDeleteReview, LibraryDeleteResult, OrphanDataReview, OrphanDataResult } from '../shared/library';
 import { libraryAssetName, parseLibraryAssetName, processingKinds, type ProcessingKind, type ReprocessProgress, validateLibraryMetadata } from '../shared/library';
 import type { IngestReview } from '../shared/ingestion';
-import { ingestAttributes } from '../shared/ingestion';
+import { ingestAttributes, withAttributes } from '../shared/ingestion';
 import { organizationKey } from '../shared/organization';
 import type { OrganizationAction } from '../shared/organization';
 import type { ShotDetails, VideoShot } from '../shared/shots';
@@ -967,7 +967,7 @@ export class LibraryCatalogue {
         attempt.metadataIdentity = identity;
         const thumbnail = capture.thumbnail ?? (await readLibraryAsset(location, id, 'thumb', 'jpg', 2 * 1024 * 1024)).bytes;
         const digest = createHash('sha256').update(thumbnail).digest('hex');
-        const updated = { ...metadata, ...attributes };
+        const updated = withAttributes(metadata, attributes);
         const path = join(location.path, libraryAssetName(id, 'metadata', 'json'));
         const temporary = join(location.path, `${id}.metadata.${randomUUID()}.partial`);
         const staging = capture.thumbnail ? await mkdtemp(join(tmpdir(), 'shot-manager-library-thumb-')) : undefined;
@@ -993,7 +993,7 @@ export class LibraryCatalogue {
                 // Concurrent descriptive edits use the last Commit. Re-read the
                 // same clip to retain other tools' fields and verify its identity.
                 const latest = await readLibraryMetadata(location, id);
-                if (!isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
+                if (!isDeepStrictEqual(withAttributes(latest.metadata, attributes), updated))
                     throw new Error('Library source metadata changed during Commit. Review again.');
             }
             if (capture.proxy) {
@@ -1010,7 +1010,7 @@ export class LibraryCatalogue {
                 await this.validateLocation(location, publication, configuredWait);
                 const latest = await readLibraryMetadata(location, id);
                 if (latest.identity !== identity) {
-                    if (!metadataOnly || !isDeepStrictEqual({ ...latest.metadata, ...attributes }, updated))
+                    if (!metadataOnly || !isDeepStrictEqual(withAttributes(latest.metadata, attributes), updated))
                         throw new Error('Library metadata changed during Commit. Review again.');
                 }
                 const tags = mergeAddedTags(attributes.tags, capture.baselineTags, latest.metadata.tags);

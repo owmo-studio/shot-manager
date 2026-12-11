@@ -181,6 +181,9 @@ export class OrganizationStore {
                 else if (action.field === 'take') record.data.take = action.value ? Number(action.value) : null;
                 else if (action.field === 'camera') record.data.camera = action.value as ClipAttributes['camera'];
                 else if (action.field === 'rank') record.data.rank = action.value as ClipAttributes['rank'] || null;
+                else if (action.field === 'primaryAudio') {
+                    if (action.value) record.data.primaryAudio = true; else delete record.data.primaryAudio;
+                }
                 else if (action.field === 'identity' || action.field === 'project') {
                     if (action.operation === 'add') record.data[action.field] = action.value;
                     else if (record.data[action.field] === action.value) record.data[action.field] = null;

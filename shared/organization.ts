@@ -21,6 +21,8 @@ export interface ClipAttributes {
     take: number | null;
     camera: ClipCamera;
     rank: ClipRank;
+    // Stored only when set, so older Library records and receipts keep their signatures.
+    primaryAudio?: true;
 }
 export type ShotOrganization = ClipAttributes;
 export type TagVocabulary = Record<TagField, string[]>;
@@ -33,6 +35,7 @@ export type OrganizationAction =
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
     | { field: 'sequence' | 'shot' | 'take' | 'camera' | 'rank'; operation: 'set'; value: string }
+    | { field: 'primaryAudio'; operation: 'set'; value: 'true' | '' }
     | { field: 'all' | TagField; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null });
 export const emptyOrganization = emptyAttributes;
@@ -50,9 +53,11 @@ export function validateClipAttributes(value: unknown): ClipAttributes {
         !(data.take === null || (typeof data.take === 'number' && Number.isSafeInteger(data.take) && data.take >= 1)) ||
         !(data.camera === '' || (typeof data.camera === 'string' && Object.hasOwn(cameraLabels, data.camera))) ||
         !(data.rank === null || (typeof data.rank === 'string' && Object.hasOwn(rankLabels, data.rank))) ||
+        !(data.primaryAudio === undefined || typeof data.primaryAudio === 'boolean') ||
         'group' in data || 'rating' in data) throw new Error('Invalid Library attributes.');
     return { identity: data.identity, project: data.project, scene: data.scene, notes: data.notes, tags: [...data.tags],
-        sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank } as ClipAttributes;
+        sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank,
+        ...(data.primaryAudio ? { primaryAudio: true } : {}) } as ClipAttributes;
 }
 
 export function normalizeGroupingText(value: string): string {
@@ -108,6 +113,7 @@ export function validateOrganizationAction(action: OrganizationAction): Organiza
     if (action.operation === 'set' && typeof action.value === 'string') {
         if (action.field === 'camera' && (!action.value || Object.hasOwn(cameraLabels, action.value))) return action;
         if (action.field === 'rank' && (!action.value || Object.hasOwn(rankLabels, action.value))) return action;
+        if (action.field === 'primaryAudio' && (action.value === '' || action.value === 'true')) return action;
         if (action.field === 'take' && (!action.value || (/^[0-9]+$/.test(action.value) && Number.isSafeInteger(Number(action.value)) && Number(action.value) >= 1))) return action;
     }
     if (action.field === 'scene' && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeScene(action.value) };

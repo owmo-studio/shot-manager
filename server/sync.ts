@@ -16,7 +16,7 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, digestClip, mergeDigest, parseDigest } from './agentDigest';
+import { audioStreams, dialogueLines, digestClip, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, transcriptSizeLimit, validateTranscript } from './transcript';
 import { rsyncFile } from './rsync';
@@ -379,8 +379,18 @@ export class LibrarySync {
                         if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
                         const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
                             paths: { media: plan.source, proxy: plan.proxy, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, frames: null } });
-                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, exportedAt, skipped,
-                            name => exportFilePresent(review.destination.path, name));
+                        const lines = dialogueLines(transcript, capture.id);
+                        const visual = visualSpans(insights.report.visual?.result?.frames ?? [], insights.report.durationMs);
+                        // Other angles of a take are read from the transcripts already in this export folder.
+                        const exportedLines = async (id: string, entry: DigestClip) => {
+                            if (typeof entry.paths.transcript !== 'string') return null;
+                            try {
+                                const copy = await readExportDocument(review.destination.path, entry.paths.transcript, review.destination, transcriptSizeLimit);
+                                return copy.content === undefined ? null : dialogueLines(JSON.parse(copy.content), id);
+                            } catch { signal.throwIfAborted(); return null; }
+                        };
+                        const digestContent = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped,
+                            name => exportFilePresent(review.destination.path, name), exportedLines);
                         // Publish the digest and the row only after this clip's media has succeeded.
                         await publishExportFile(review.destination.path, exportDigestFilename, digestContent, digest.identity, signal, publicationGuard, review.destination);
                         await publishExportFile(review.destination.path, exportMetadataFilename,
