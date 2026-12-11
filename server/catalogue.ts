@@ -44,6 +44,15 @@ interface ReplacementCapture {
 interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
+// Read failures that a later refresh resolves on its own: a record read that timed out, or a
+// listed metadata file that was missing while another Mac replaced it.
+function transientRead(error: unknown) {
+    if (error instanceof AppError && error.code === 'PROCESSING_RECORD_TIMEOUT') return true;
+    return error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && /^Library metadata is missing for shot /.test(error.message);
+}
+
+// Refreshes run every 10 s, so a transient read is reported after about 2 minutes of failures.
+const TRANSIENT_READ_LIMIT = 12;
 const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
 const MAX_REPROCESS_REVIEWS = 8;
 
@@ -62,6 +71,8 @@ export class LibraryCatalogue {
     private review?: { token: string; location: LibraryLocation; generation: number; created: number; entries: { id: string; attributes: ReturnType<typeof ingestAttributes>; baselineTags: string[]; thumbnailDigest?: string; proxy?: ReplacementCapture }[] };
     private pulledIdentities = new Map<string, string>();
     private metadataIdentities = new Map<string, string>();
+    // Consecutive refreshes in which a shot's read failed transiently.
+    private transientReads = new Map<string, number>();
     private records = new Map<string, ProcessingRecord>();
     private deferredQueuePublications = new Set<string>();
     readonly processing: ProcessingStore;
@@ -441,6 +452,13 @@ export class LibraryCatalogue {
                                     }
                                     if (record) analysisRecords.set(id, record);
                                 } catch (error) {
+                                    // A slow SMB read says nothing about the shot: keep what the last refresh saw
+                                    // and read again next time, instead of reporting a failure that needs a rebuild.
+                                    if (transientRead(error)) {
+                                        const kept = this.analysisRecords.get(id);
+                                        if (kept) analysisRecords.set(id, kept);
+                                        throw error;
+                                    }
                                     // Missing completed outputs can be requeued. Preserve corrupt files for a reviewed rebuild.
                                     const message = error instanceof Error ? error.message : String(error);
                                     analysisRecords.set(id, { version: 1, requests: {}, error: message,
@@ -450,11 +468,24 @@ export class LibraryCatalogue {
                                 }
                             }
                             verified.set(id, { path: location.path });
+                            this.transientReads.delete(id);
                         } catch (error) {
                             if (old.has(id)) entries.set(id, old.get(id)!);
+                            const prior = this.verified.get(id);
+                            // Over SMB a record read can time out, and a metadata file can briefly vanish while
+                            // another Mac replaces it. For a shot this Library already showed, keep the last
+                            // refresh's state and read again next time. Report it only when it keeps failing.
+                            const strikes = transientRead(error) ? (this.transientReads.get(id) ?? 0) + 1 : 0;
+                            if (strikes) this.transientReads.set(id, strikes); else this.transientReads.delete(id);
+                            if (strikes && strikes < TRANSIENT_READ_LIMIT && old.has(id) && prior?.path === location.path) {
+                                verified.set(id, prior);
+                                if (this.records.has(id)) records.set(id, this.records.get(id)!);
+                                if (!analysisRecords.has(id) && this.analysisRecords.has(id)) analysisRecords.set(id, this.analysisRecords.get(id)!);
+                                if (this.metadataIdentities.has(id)) metadataIdentities.set(id, this.metadataIdentities.get(id)!);
+                                continue;
+                            }
                             const message = error instanceof Error ? error.message : String(error);
                             verified.set(id, { path: location.path, error: message });
-                            const prior = this.verified.get(id);
                             if (prior?.path !== location.path || prior.error !== message)
                                 this.onDiagnostic?.('Library refresh', message, entries.get(id)?.metadata.originalFilename ?? id);
                             if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
