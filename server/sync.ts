@@ -349,9 +349,11 @@ export class LibrarySync {
                         const cues = validateTranscript(transcript, capture.id);
                         let srt: string | undefined, timing: SourceTiming | undefined;
                         // Subtitles need the source timing. Without speech, unknown timing only leaves the digest's timecode empty.
-                        try { timing = await inspectProxySource(capture.files[0].from, signal); }
+                        // Audio-only media has no picture or timecode, so its black-video proxy gives the timing.
+                        try { timing = await inspectProxySource(capture.files[metadata.mediaKind === 'audio' ? 1 : 0].from, signal); }
                         catch (error) { signal.throwIfAborted(); if (cues.length) throw error; }
-                        const mediaFields = await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
+                        // Resolve reads an audio file's own timecode, so the CSV leaves Start TC and End TC to it.
+                        const mediaFields = metadata.mediaKind === 'audio' ? {} : await this.formatter.mediaFields?.(capture.files[0].from, signal, timing);
                         const content = this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content);
                         if (timing && !timing.unresolvedTimecode) srt = formatTranscript(cues, timing.timecode, timing.timecodeRate);
                         if (cues.length && !srt && subtitle.target)

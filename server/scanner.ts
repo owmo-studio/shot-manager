@@ -945,7 +945,7 @@ export class ShotScanner {
             result.shot.hasThumbnail = !!image;
             if (image) result.shot.thumbnailDigest = createHash("sha256").update(Buffer.from(image.slice(image.indexOf(",") + 1), "base64")).digest("hex");
             this.publishProgress();
-        }, result.shot.metadata);
+        }, result.shot.metadata, result.shot.mediaKind === 'audio');
     }
 
     async thumbnail(id: string): Promise<string | null> {

@@ -52,6 +52,8 @@ export interface VideoShot {
     dateConfidence: "declared" | "uncertain";
     cameraModel: string | null;
     durationSeconds: number | null;
+    // Audio-only media: its proxy carries black video, Analysis skips vision, and the thumbnail is an audio icon.
+    mediaKind?: 'audio';
     metadata: VideoMetadata;
     fingerprint?: VideoFingerprint;
     organization?: ShotOrganization;

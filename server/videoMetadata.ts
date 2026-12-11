@@ -113,5 +113,7 @@ export function normalizeVideoMetadata(info: Record<string, unknown> | undefined
     const dateConflict = timestamp?.capture && recordingDates.some((candidate) => Math.abs(Date.parse(candidate.value!) - Date.parse(timestamp.value!)) > 1000);
     if (dateConflict) embedded.warnings.push("Embedded recording dates disagree; the selected date's source is shown and raw values are retained.");
     if (timestampCandidates.some((candidate) => candidate.capture && candidate.value && !/(?:Z|[+-]\d{2}:?\d{2})$/.test(candidate.value))) embedded.warnings.push("A recording date has no timezone; it was not assumed to use the computer's timezone.");
-    return { metadata, sony, timestamp: timestamp ? { ...timestamp, conflict: !!dateConflict } : undefined, hasVideo: !!video.codec_type };
+    // Cover art is an attached picture, so an audio file with cover art still has no video.
+    const hasAudio = streams.some((stream) => stream.codec_type === "audio");
+    return { metadata, sony, timestamp: timestamp ? { ...timestamp, conflict: !!dateConflict } : undefined, hasVideo: !!video.codec_type, hasAudio };
 }

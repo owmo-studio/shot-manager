@@ -11,8 +11,11 @@ import { videoFileVersion } from "./fingerprints";
 
 const execute = promisify(execFile);
 const videoExtensions = new Set([".mp4", ".mov", ".mxf", ".m4v", ".mts", ".m2ts", ".avi", ".mkv", ".webm"]);
+// Separately recorded audio, such as a 32-bit safety recording or a music mix. Video containers that
+// hold only audio are recognized by their streams.
+const audioExtensions = new Set([".wav", ".aif", ".aiff", ".m4a"]);
 
-export function isVideoPath(path: string) { return videoExtensions.has(extname(path).toLowerCase()); }
+export function isVideoPath(path: string) { const extension = extname(path).toLowerCase(); return videoExtensions.has(extension) || audioExtensions.has(extension); }
 
 export interface DiscoveredShot {
     shot: VideoShot;
@@ -110,7 +113,8 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
             }
             const normalized = normalizeVideoMetadata(mediaInfo, embedded, sony);
             warnings.push(...embedded.warnings);
-            if (mediaInfo && !normalized.hasVideo) warnings.push("No video stream was confirmed; inspect this file before committing.");
+            const audioOnly = !!mediaInfo && !normalized.hasVideo && normalized.hasAudio;
+            if (mediaInfo && !normalized.hasVideo && !audioOnly) warnings.push("No video stream was confirmed; inspect this file before committing.");
             const durationValue = (mediaInfo?.format as { duration?: unknown } | undefined)?.duration;
             const duration = durationValue === undefined ? NaN : Number(durationValue);
             const durationSeconds = Number.isFinite(duration) && duration >= 0 ? duration : null;
@@ -133,6 +137,7 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
                     dateEvidence: normalized.timestamp?.source ?? "File modification time (capture time unknown)",
                     dateConfidence: normalized.timestamp?.capture && !normalized.timestamp.conflict ? "declared" : "uncertain",
                     cameraModel: normalized.metadata.device.model, metadata: normalized.metadata, durationSeconds,
+                    ...(audioOnly ? { mediaKind: 'audio' as const } : {}),
                     hasThumbnail: false, warnings, available: true, editable: true,
                 },
             });

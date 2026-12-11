@@ -35,6 +35,7 @@ export async function sendVideo(request: FastifyRequest, reply: FastifyReply, fi
             ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
             ".webm": "video/webm", ".mkv": "video/x-matroska", ".mxf": "application/mxf",
             ".avi": "video/x-msvideo", ".mts": "video/mp2t", ".m2ts": "video/mp2t",
+            ".wav": "audio/wav", ".aif": "audio/aiff", ".aiff": "audio/aiff", ".m4a": "audio/mp4",
         };
         reply.type(types[extname(path).toLowerCase()] ?? "application/octet-stream");
         reply.header("Accept-Ranges", "bytes").header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff");

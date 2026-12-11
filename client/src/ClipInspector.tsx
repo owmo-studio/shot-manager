@@ -82,7 +82,7 @@ export function ClipInspector({
     const preview = useRef<PreviewHandle>(null);
     const unavailable = !shot.available;
     const locked = !shot.editable;
-    const summary = empty ? "" : quickMediaSummary(shot.metadata);
+    const summary = empty ? "" : quickMediaSummary(shot.metadata, shot.mediaKind === 'audio');
     const rawMetadata =
         details?.embeddedMetadata
             .map((entry) => entry.label + " (" + entry.format.toUpperCase() + ")\n\n" + entry.text)

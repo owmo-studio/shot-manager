@@ -314,6 +314,7 @@ export class LibraryCatalogue {
                 relativePath: entry.source ?? '', bytes: m.bytes, timestamp: m.recordedAt, dateSource: m.dateSource,
                 dateEvidence: m.dateEvidence, dateConfidence: m.dateConfidence, cameraModel: m.metadata.device.model,
                 durationSeconds: m.durationSeconds, metadata: m.metadata, fingerprint: m.fingerprint,
+                ...(m.mediaKind === 'audio' ? { mediaKind: 'audio' as const } : {}),
                 organization,
                 libraryBaseline: baseline,
                 libraryCommitRevision: commitRevisions.get(m.id),

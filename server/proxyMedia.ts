@@ -71,6 +71,26 @@ function sonyStart(table: LtcTable, playbackRate: number | null) {
     return [hours, minutes, seconds].map(pad).join(':') + (drop ? ';' : ':') + pad(frames);
 }
 
+// The playable length of an audio-only source, from its first audio stream or the container.
+export async function audioDuration(path: string, signal: AbortSignal) {
+    const { stdout } = await execute('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'a:0',
+        '-show_entries', 'stream=duration:format=duration', '-of', 'json', '-i', path], { signal, timeout: 30000, maxBuffer: 1024 * 1024 });
+    const info: { streams?: { duration?: string }[]; format?: { duration?: string } } = JSON.parse(stdout);
+    if (!info.streams?.length) throw new Error('Audio proxy source has no audio stream.');
+    const duration = Number(info.streams[0].duration ?? info.format?.duration);
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error('Audio proxy source has no playable duration.');
+    return duration;
+}
+
+// A black-video proxy must hold ProRes picture for the whole recording and every audio stream.
+export async function verifyAudioProxy(path: string, duration: number, signal: AbortSignal) {
+    const { streams } = await probe(path, signal);
+    const video = streams.find(stream => stream.codec_type === 'video')!;
+    const length = Number(video.duration);
+    if (video.codec_tag_string !== 'apco' || !streams.some(stream => stream.codec_type === 'audio') ||
+        !Number.isFinite(length) || Math.abs(length - duration) > 0.1) throw new Error('Audio proxy verification failed.');
+}
+
 export async function inspectProxySource(path: string, signal: AbortSignal) {
     const { video, streams, tags } = await probe(path, signal);
     const embedded = await readEmbeddedContainer(path, signal);

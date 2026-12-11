@@ -275,7 +275,7 @@ function ShotCard({
                     </span>}
                 </span>
                 <span className="mt-0.5 flex items-baseline justify-between gap-2 text-xs text-zinc-500">
-                    <span className="min-w-0 truncate">{deviceLabel(shot.metadata.device) ?? "Video"}</span>
+                    <span className="min-w-0 truncate">{deviceLabel(shot.metadata.device) ?? (shot.mediaKind === 'audio' ? "Audio" : "Video")}</span>
                     <span className="shrink-0 text-right" title="Duration">
                         {cardDuration(shot.durationSeconds)}
                     </span>
