@@ -1,12 +1,13 @@
 import type { IngestStatus } from '../../shared/ingestion';
 import { useClipView } from "./ClipViewContext";
 import type { MouseEvent } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ShotCollection, VideoShot } from "../../shared/shots";
 import { cardDuration, deviceLabel } from "./mediaInfo";
-import { analysisReadiness, type AnalysisState } from '../../shared/analysis';
 import { orderedShots } from "./shotSelection";
 import { lockingWork } from "./clipState";
+import { cardPresentation, cardStatusLabels } from "./cardState";
+import type { CardFailure, CardProgress, TaskState, TransferFailure } from "./cardState";
 
 const readinessLabels = {
     none: 'Not queued', empty: 'Queued for processing', claimed: 'Processing media', filled: 'Media ready', exporting: 'Exporting', unavailable: 'Unavailable',
@@ -20,9 +21,15 @@ const qualityIndicators = {
 const progressLabels = {
     proxy: 'Generating proxy', analysis: 'Analyzing shot', export: 'Exporting to destination', commit: 'Committing to Library',
 };
-type ShotProgress = { kind: keyof typeof progressLabels; percent?: number; remote?: boolean };
 
-function ShotProgressBar({ job, label }: { job: ShotProgress; label?: string }) {
+// Actions a failure's ! menu can offer. Each is optional so isolated renders need none.
+export interface CardActions {
+    retryProcessing?: (shotId: string) => void;
+    showInLog?: (shotId: string) => void;
+    dismissFailure?: (eventId: string) => void;
+}
+
+function ShotProgressBar({ job, label }: { job: CardProgress; label?: string }) {
     const value = job.percent === undefined ? (job.remote ? undefined : 0) : Math.max(0, Math.min(100, job.percent));
     const title = progressLabels[job.kind] + (value === undefined ? '' : `: ${value}%`);
     return <progress data-shot-progress data-work-type={job.kind} data-remote={job.remote || undefined}
@@ -30,9 +37,40 @@ function ShotProgressBar({ job, label }: { job: ShotProgress; label?: string }) 
         className="shot-work-progress absolute bottom-0 left-0 z-20 block h-[6px] w-full" />;
 }
 
-function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
-    const label = 'Proxy: ' + ({processing: 'Processing', ready: 'Ready', missing: 'Not ready'})[state];
-    return <span role="img" aria-label={label} title={label} className={state === 'missing' ? 'text-white/40' : 'text-white'}>
+// A red ! that opens a small menu: Retry when the failure allows it, Show in log, and Dismiss for queue failures.
+function FailureButton({ shot, failures, actions }: { shot: VideoShot; failures: CardFailure[]; actions?: CardActions }) {
+    const [open, setOpen] = useState(false);
+    const id = useId();
+    const label = failures.map(item => item.label).join(', ');
+    const retry = failures.some(item => item.retry === 'processing') && actions?.retryProcessing;
+    const dismissable = failures.filter(item => item.eventId);
+    const items: { label: string; run: () => void }[] = [
+        ...(retry ? [{ label: failures.length === 1 ? `Retry ${failures[0].kind === 'proxy' ? 'proxy' : 'analysis'}` : 'Retry processing',
+            run: () => actions.retryProcessing!(shot.id) }] : []),
+        ...(actions?.showInLog ? [{ label: 'Show in log', run: () => actions.showInLog!(shot.id) }] : []),
+        ...(actions?.dismissFailure && dismissable.length ? [{ label: 'Dismiss', run: () => dismissable.forEach(item => actions.dismissFailure!(item.eventId!)) }] : []),
+    ];
+    return <span className="pointer-events-auto relative" onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+    }}>
+        <button type="button" data-card-failure={failures.map(item => item.kind).join(' ')}
+            aria-label={`${label}. Show options`} title={failures.map(item => `${item.label}${item.message ? `: ${item.message}` : ''}`).join('\n')}
+            aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} disabled={!items.length}
+            onClick={event => { event.stopPropagation(); setOpen(!open); }}
+            className="grid size-4 cursor-pointer place-items-center rounded-full bg-red-500 text-xs font-bold leading-none text-white ring-1 ring-black/40 hover:bg-red-400 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-300 disabled:cursor-default">!</button>
+        {open && <span id={id} role="menu" aria-label={`${label} options`}
+            onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); } }}
+            className="absolute top-6 right-0 z-40 flex min-w-36 flex-col rounded-lg border border-white/15 bg-[#242a34] p-1 shadow-xl">
+            {items.map(item => <button key={item.label} type="button" role="menuitem"
+                onClick={event => { event.stopPropagation(); setOpen(false); item.run(); }}
+                className="rounded px-2 py-1.5 text-left text-xs whitespace-nowrap text-zinc-200 hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none">{item.label}</button>)}
+        </span>}
+    </span>;
+}
+
+function ProxyIcon({state}: {state: Exclude<TaskState, 'failed'>}) {
+    const label = 'Proxy: ' + ({processing: 'Processing', ready: 'Ready', waiting: 'Not ready'})[state];
+    return <span role="img" aria-label={label} title={label} className={state === 'waiting' ? 'text-white/40' : 'text-white'}>
         <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={`size-4 ${state === 'processing' ? 'motion-safe:animate-spin' : ''}`}>
             {state === 'processing' ? <path d="M10 2a8 8 0 1 1-8 8" />
@@ -42,11 +80,12 @@ function ProxyIcon({state}: {state: 'processing' | 'ready' | 'missing'}) {
     </span>;
 }
 
-function InsightsIndicator({ state }: { state: Exclude<AnalysisState, 'error'> }) {
-    const label = state === 'pending' ? 'Insights: Not ready'
+function InsightsIndicator({ state }: { state: Exclude<TaskState, 'failed'> }) {
+    const label = state === 'waiting' ? 'Insights: Not ready'
         : state === 'processing' ? 'Processing insights' : 'Insights ready';
-    return <span role="img" aria-label={label} title={label} data-analysis-readiness={state}
-        className={state === 'pending' ? 'text-white/40' : 'text-white'}>
+    return <span role="img" aria-label={label} title={label}
+        data-analysis-readiness={state === 'waiting' ? 'pending' : state === 'ready' ? 'complete' : 'processing'}
+        className={state === 'waiting' ? 'text-white/40' : 'text-white'}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
             className={'size-4 ' + (state === 'processing' ? 'motion-safe:animate-spin' : '')} aria-hidden="true">
             {state === 'processing' ? <path d="M12 3a9 9 0 1 1-9 9" />
@@ -57,12 +96,13 @@ function InsightsIndicator({ state }: { state: Exclude<AnalysisState, 'error'> }
 }
 
 export function ShotCard({
-    shot, failure,
+    shot, transfer, actions,
     selected,
     onSelect,
 }: {
     shot: VideoShot;
-    failure?: string;
+    transfer?: TransferFailure;
+    actions?: CardActions;
     selected: boolean;
     onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -70,60 +110,27 @@ export function ShotCard({
     const [thumbnail, setThumbnail] = useState<{ url: string; revision?: number } | null>(null);
     const [failedImage, setFailedImage] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
+    const view = cardPresentation(shot, mode, transfer);
     const quality = shot.organization?.rank ? qualityIndicators[shot.organization.rank] : null;
     // Sequence sits top left, clear of the task icons at top right. Shot and Take share the bottom-left badge.
     const { sequence, shot: shotName, take, camera } = shot.organization ?? {};
     const shotLabel = [shotName && `Shot: ${shotName}`, take && `Take: ${take}`].filter(Boolean).join(', ');
-    const sequenceWidth = mode === 'library' ? (failure ? 'max-w-[calc(100%-5rem)]' : 'max-w-[calc(100%-3.5rem)]') : failure ? 'max-w-[calc(100%-2.25rem)]' : 'max-w-[calc(100%-0.75rem)]';
+    const flagged = view.flagged.length > 0;
+    const sequenceWidth = mode === 'library' ? (flagged ? 'max-w-[calc(100%-5rem)]' : 'max-w-[calc(100%-3.5rem)]') : flagged ? 'max-w-[calc(100%-2.25rem)]' : 'max-w-[calc(100%-0.75rem)]';
     const unavailable = !shot.available;
-    const inactive = !unavailable && !shot.editable;
-    const needsAttention = mode === 'library' && shot.mediaReadiness?.state === 'unavailable' && !shot.mediaReadiness.retryTask;
-    const cardStyle = needsAttention
-        ? `bg-red-500/15 group-hover/shot:bg-red-500/20 ${selected ? "ring-2 ring-red-300" : "ring-red-400/65"}`
-        : unavailable
-            ? `${selected ? "ring-red-400" : "ring-red-500/30"} bg-red-500/8 group-hover/shot:bg-red-500/15 group-hover/shot:ring-red-400/60`
-            : inactive
-                ? `cursor-default ${selected ? "ring-zinc-300" : "ring-transparent"}`
-                : selected
-                    ? "bg-blue-400/5 ring-blue-400/80 group-hover/shot:bg-blue-400/15 group-hover/shot:ring-blue-300"
-                    : "ring-transparent group-hover/shot:bg-white/10 group-hover/shot:ring-white/25";
     const discovering = !shot.hasThumbnail && !shot.editable && !shot.ingestState && shot.thumbnailStatus !== "failed";
-    const statusCardStyle =
-        unavailable || needsAttention
-            ? ""
-            : shot.ingestState === "processing"
-              ? "ingest-card-busy ingest-card-active"
-              : shot.ingestState === "queued"
-                ? "ingest-card-busy ingest-card-queued"
-                : shot.ingestState === "synced"
-                  ? "ingest-card-synced"
-                  : shot.ingestState === "changes-pending" && !inactive
-                    ? "ingest-card-needs-sync"
-                    : "";
-    const proxyReady = shot.libraryProxyReady ?? (shot.proxyState === "ready" && shot.proxyLocation === "library");
-    const proxyEncoding = shot.proxyState === "encoding";
-    const analysisRunning = mode === 'library' && shot.analysisTasks?.shot === 'processing';
-    const processing = proxyEncoding || analysisRunning;
     const readiness = shot.mediaReadiness ?? { state: 'none' as const };
     const exporting = shot.workKind === 'sync' && shot.ingestState === 'processing';
     const readinessState = readiness.state === 'unavailable' ? 'unavailable'
         : exporting ? 'exporting' : readiness.state;
-    const retryTask = readiness.retryTask;
-    const analysisState = analysisReadiness(shot.analysisTasks ?? { shot: 'pending' });
-    const readinessLabel = retryTask ? `${retryTask === 'proxy' ? 'Proxy encoding' : 'Analysis'} failed. Retry in the inspector.` : `Media readiness: ${readinessLabels[readinessState]}${readiness.detail ? ` — ${readiness.detail}` : ''}`;
+    const statusLabel = view.failures.length ? view.failures.map(item => item.label).join(', ') : cardStatusLabels[view.status];
+    const readinessLabel = `Media readiness: ${readinessLabels[readinessState]}`;
     const metadataSaving = shot.ingestState === "processing" && shot.workKind === 'metadata';
-    const transferring = shot.ingestState === "processing" && !metadataSaving;
-    const working = transferring || metadataSaving;
-    const thumbnailState = processing ? 'processing' : !shot.editable ? 'locked'
-        : mode === 'library' && readiness.state !== 'filled' ? 'not-ready' : 'ready';
-    // Pending changes keep their yellow card while media processes; the thumbnail still shows the work.
-    const dimCard = thumbnailState !== 'ready' && statusCardStyle !== 'ingest-card-needs-sync';
-    const transfer: ShotProgress | undefined = transferring
-        ? {kind: shot.workKind === 'sync' ? 'export' : 'commit', percent: shot.transferPercent ?? 0} : undefined;
-    const progress: ShotProgress | undefined = proxyEncoding
-        ? {kind: 'proxy', percent: shot.proxyPercent, remote: shot.remoteProxy}
-        : analysisRunning ? {kind: 'analysis', percent: shot.analysisPercent, remote: shot.remoteAnalysis} : transfer;
-    const taskLabel = mode === 'library' && processing ? (proxyEncoding ? 'Proxy' : 'Analysis') : undefined;
+    const working = shot.ingestState === "processing";
+    const thumbnailState = view.progress && (view.progress.kind === 'proxy' || view.progress.kind === 'analysis') ? 'processing'
+        : view.locked ? 'locked' : view.dimmed ? 'not-ready' : 'ready';
+    const taskLabel = view.progress && (view.progress.kind === 'proxy' || view.progress.kind === 'analysis') && mode === 'library'
+        ? (view.progress.kind === 'proxy' ? 'Proxy' : 'Analysis') : undefined;
     const activity =
         metadataSaving
             ? "Saving metadata"
@@ -192,38 +199,29 @@ export function ShotCard({
                 type="button"
                 onClick={onSelect}
                 aria-label={`Inspect ${shot.filename}`}
-                aria-description={`${activity}. ${readinessLabel}`}
+                aria-description={`${statusLabel}. ${activity}.${mode === 'library' ? ` ${readinessLabel}` : ''}`}
                 aria-pressed={selected}
                 aria-controls="clip-inspector"
                 data-editable={shot.editable}
+                data-card-status={view.status}
                 data-shot-status={shot.ingestState ?? (discovering ? "discover" : "editable")}
-                className={`-m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left ring-1 transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed ${cardStyle} ${statusCardStyle} ${dimCard ? 'shot-card-dimmed' : ''}`}
-                title={[
-                    shot.filePath ?? shot.relativePath,
-                    activity,
-                    ...(mode === 'library' ? [readinessLabel] : []),
-                    ...(unavailable
-                        ? ["Source unavailable. Attributes and cached file information remain accessible."]
-                        : inactive
-                          ? ["Shot is queued for a Library commit or being rescanned. Editing is temporarily locked."]
-                          : []),
-                    ...shot.warnings,
-                ].join("\n")}
+                className={`shot-card card-status-${view.status} ${view.pulse ? 'card-pulse' : ''} ${view.locked ? 'cursor-default' : ''} -m-2 w-[calc(100%+16px)] min-w-0 rounded-lg p-2 text-left transition duration-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed`}
+                title={[shot.filePath ?? shot.relativePath, statusLabel, ...view.failures.map(item => item.message).filter(Boolean)].join("\n")}
             >
                 <span
                     data-shot-thumbnail
                     data-media-readiness={mode === 'library' ? readinessState : undefined}
                     data-proxy-location={shot.proxyLocation}
-                    className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg ring-1 ring-inset transition-opacity duration-150 ${unavailable ? "ring-red-500/30 bg-red-500/5"  : "ring-white/8 bg-white/4"}`}
+                    className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg bg-white/4 ring-1 ring-white/8 ring-inset transition-opacity duration-150"
                 >
-                    {!shot.editable && <svg role="img" aria-label="Editing locked" viewBox="0 0 24 24"
+                    {view.locked && <svg role="img" aria-label="Editing locked" viewBox="0 0 24 24"
                         className="pointer-events-none absolute inset-0 z-10 m-auto size-12 text-black opacity-60 drop-shadow-[0_0_1px_rgb(255_255_255/65%)]">
                         <path d="M6.5 10V7a5.5 5.5 0 0 1 11 0v3" fill="none" stroke="currentColor" strokeWidth="2.5" />
                         <rect x="3" y="9" width="18" height="14" rx="2.5" fill="currentColor" />
                     </svg>}
-                    {(working || progress) && (
-                        <span data-shot-activity={working ? 'transfer' : progress?.kind} role="status" className="sr-only">
-                            {working ? activity : progress && `${progressLabels[progress.kind]}${progress.percent === undefined ? '' : `: ${progress.percent}%`}`}
+                    {(working || view.progress) && (
+                        <span data-shot-activity={working ? 'transfer' : view.progress?.kind} role="status" className="sr-only">
+                            {working ? activity : view.progress && `${progressLabels[view.progress.kind]}${view.progress.percent === undefined ? '' : `: ${view.progress.percent}%`}`}
                         </span>
                     )}
                     <span
@@ -247,13 +245,10 @@ export function ShotCard({
                             />
                         ) : null}
                     </span>
-                    {unavailable && (
-                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-red-950/30">
-                            <span className="rounded-md bg-[#111318]/80 px-3 py-1.5 text-center text-xs font-medium text-red-300">
-                                source unavailable
-                            </span>
-                        </span>
-                    )}
+                    {unavailable && <svg role="img" aria-label="Source unavailable" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
+                        className="pointer-events-none absolute inset-0 z-10 m-auto size-10 text-red-300 drop-shadow-[0_1px_1px_rgb(0_0_0/80%)]">
+                        <path d="M7 3h7l4 4v14H7z" /><path d="M4 21 20 3" />
+                    </svg>}
                     {sequence && <span data-shot-tag="sequence" title={`Sequence: ${sequence}`} aria-label={`Sequence: ${sequence}`}
                         className={`${badgeStyle} absolute top-2 left-1.5 z-10 truncate ${sequenceWidth}`}>{sequence}</span>}
                     {(shotLabel || camera) && <span className="absolute inset-x-1.5 bottom-2 z-10 flex items-end justify-between gap-1.5">
@@ -264,7 +259,7 @@ export function ShotCard({
                         {camera && <span data-shot-tag="camera" title={`Camera: ${camera}`} aria-label={`Camera: ${camera}`}
                             className={`${badgeStyle} max-w-[45%] shrink-0 truncate`}>{camera}</span>}
                     </span>}
-                    {progress && <ShotProgressBar key={progress.kind} job={progress} label={taskLabel} />}
+                    {view.progress && <ShotProgressBar key={view.progress.kind} job={view.progress} label={taskLabel} />}
                 </span>
                 <span className="mt-2 flex items-center justify-between gap-2">
                     <span
@@ -285,16 +280,19 @@ export function ShotCard({
                         {cardDuration(shot.durationSeconds)}
                     </span>
                 </span>
-                {!unavailable && shot.warnings.length > 0 && (
-                    <span className="mt-1 block text-xs text-amber-300">Metadata incomplete</span>
-                )}
             </button>
-            {(mode === 'library' || failure) && <div className="shot-task-icons pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
-                {failure && <span role="img" aria-label={failure} title={failure}
-                    className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>}
-                {mode === 'library' && <>
-                    <ProxyIcon state={proxyEncoding ? 'processing' : proxyReady ? 'ready' : 'missing'} />
-                    <InsightsIndicator state={analysisState === 'error' ? 'pending' : analysisState} />
+            {(view.tasks || flagged) && <div className="shot-task-icons pointer-events-none absolute top-1.5 right-1.5 z-20 flex items-center gap-1.5">
+                {flagged && <FailureButton shot={shot} failures={view.flagged} actions={actions} />}
+                {view.tasks && <>
+                    {view.tasks.proxy === 'failed'
+                        ? <FailureButton shot={shot} failures={view.failures.filter(item => item.kind === 'proxy')} actions={actions} />
+                        : <ProxyIcon state={view.tasks.proxy} />}
+                    {view.tasks.insights === 'failed'
+                        ? view.failures.some(item => item.kind === 'analysis')
+                            ? <FailureButton shot={shot} failures={view.failures.filter(item => item.kind === 'analysis')} actions={actions} />
+                            : <span role="img" aria-label="Insights failed" data-analysis-readiness="error"
+                                className="grid size-4 place-items-center rounded-full bg-red-500 text-xs font-bold text-white">!</span>
+                        : <InsightsIndicator state={view.tasks.insights} />}
                 </>}
             </div>}
         </div>
@@ -304,19 +302,19 @@ export function ShotCard({
 const badgeStyle = 'rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-white whitespace-nowrap';
 
 export function ShotGrid({
-    collection, failures = [],
+    collection, failures = [], actions,
     newestFirst,
     selectedShotIds,
     onSelect,
 }: {
-    collection: ShotCollection; failures?: IngestStatus['errors'];
+    collection: ShotCollection; failures?: IngestStatus['errors']; actions?: CardActions;
     newestFirst: boolean;
     selectedShotIds: string[];
     onSelect: (id: string, event: MouseEvent<HTMLButtonElement>) => void;
 }) {
     const groups = new Map<string, VideoShot[]>();
     const selectedIds = new Set(selectedShotIds);
-    const problems = new Map(failures.filter(f => f.kind !== 'proxy').map(f => [f.id, `${f.kind === 'sync' ? 'Export' : 'Commit'} failed · ${f.message}`]));
+    const transfers = latestTransferFailures(failures);
     const sortedShots = orderedShots(collection.shots, newestFirst);
     for (const shot of sortedShots) {
         const day = shot.timestamp.slice(0, 10);
@@ -351,7 +349,7 @@ export function ShotGrid({
                         {shots.map((shot) => (
                             <ShotCard
                                 key={shot.id}
-                                shot={shot} failure={problems.get(shot.id)}
+                                shot={shot} transfer={transfers.get(shot.id)} actions={actions}
                                 selected={selectedIds.has(shot.id)}
                                 onSelect={(event) => onSelect(shot.id, event)}
                             />
@@ -361,4 +359,9 @@ export function ShotGrid({
             ))}
         </div>
     );
+}
+
+// The newest queue failure for each shot.
+export function latestTransferFailures(failures: IngestStatus['errors'] = []) {
+    return new Map(failures.map(failure => [failure.id, failure]));
 }

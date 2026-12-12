@@ -125,7 +125,7 @@ export async function readLibraryAsset(location: LibraryLocation, id: string, ro
     const label = role === 'thumb' ? 'thumbnail' : role;
     const path = join(location.path, libraryAssetName(id, role, extension));
     const identity = await libraryFileIdentity(path);
-    if (!identity) throw Object.assign(new Error(`Library ${label} is missing for shot ${id}.`), {code: 'ENOENT'});
+    if (!identity) throw Object.assign(new Error(`Library ${label} is missing for shot ${id.slice(0, 12)}.`), {code: 'ENOENT'});
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
         const info = await file.stat();

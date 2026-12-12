@@ -92,18 +92,18 @@ export class LibraryCatalogue {
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
         entries: { metadata: LibraryMetadata; assets: DeleteAsset[] }[] };
     private orphanReview?: { token: string; location: LibraryLocation; created: number; assets: OrphanAsset[] };
-    onDiagnostic?: (operation: string, message: string, shot?: string) => void;
+    onDiagnostic?: (operation: string, message: string, shot?: string, shotId?: string) => void;
     onChange?: () => void;
     constructor(private scanner: ShotScanner, private configured: () => Promise<string | null>,
         private inspect: () => Promise<LibraryLocation>, private queue: IngestQueue, private file?: string,
         private thumbnails?: string, private assertWritable?: () => Promise<void>,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private proxies?: ProxyQueue, private workerEnabled = async () => false) {
-        const reportFailure = (message: string, filename: string) => this.onDiagnostic?.('Processing', message, filename);
+        const reportFailure = (message: string, filename: string, id: string) => this.onDiagnostic?.('Processing', message, filename, id);
         this.processing = new ProcessingStore(inspect, undefined, 'proxy', reportFailure);
-        this.analyzing = new ProcessingStore(inspect, undefined, 'analysis', (message, filename) => {
+        this.analyzing = new ProcessingStore(inspect, undefined, 'analysis', (message, filename, id) => {
             console.error('Shot Analysis:', filename, message);
-            this.onDiagnostic?.('Shot Analysis', message, filename);
+            this.onDiagnostic?.('Shot Analysis', message, filename, id);
         });
         if (proxies) {
             proxies.onProgressChanged = () => this.changed();
@@ -315,10 +315,10 @@ export class LibraryCatalogue {
             const jobError = record?.error || (entry.proxy ? analysis?.error : undefined);
             const problem = this.error ?? verification?.error ?? (checked && (!entry.source || !entry.thumbnail) ? 'Library source or thumbnail unavailable.' : undefined);
             let readiness: MediaReadiness;
-            if (problem) readiness = { state: 'unavailable', detail: problem };
+            if (problem) readiness = { state: 'unavailable', detail: problem, reason: 'library' };
             else if (!checked) readiness = { state: 'none' };
             else if (entry.proxy && entry.transcript && analysisState === 'complete') readiness = { state: 'filled' };
-            else if (jobError) readiness = { state: 'unavailable', detail: jobError,
+            else if (jobError) readiness = { state: 'unavailable', detail: jobError, reason: 'job',
                 retryTask: record?.error ? 'proxy' : entry.proxy && !analysis?.requiresRebuild ? 'analysis' : undefined };
             else if (processingProxy || analysisState === 'processing') readiness = { state: 'claimed' };
             else readiness = { state: 'empty' };
@@ -407,7 +407,7 @@ export class LibraryCatalogue {
                                 const wasDeferred = this.deferredQueuePublications.has(key);
                                 let record = await readProcessing(location, id, 'proxy');
                                 if (record?.error && this.records.get(id)?.error !== record.error)
-                                    this.onDiagnostic?.('Processing', record.error, metadata.originalFilename);
+                                    this.onDiagnostic?.('Processing', record.error, metadata.originalFilename, metadata.id);
                                 if (retryFailed && record?.error && entry.source && thumbIdentity) {
                                     await this.processing.change(location, id, 'retry', randomUUID(), '', entry.source);
                                     record = await readProcessing(location, id, 'proxy');
@@ -435,7 +435,7 @@ export class LibraryCatalogue {
                                 try {
                                     let record = await readProcessing(location, id, 'analysis');
                                     if (record?.error && this.analysisRecords.get(id)?.error !== record.error)
-                                        this.onDiagnostic?.('Shot Analysis', record.error, metadata.originalFilename);
+                                        this.onDiagnostic?.('Shot Analysis', record.error, metadata.originalFilename, metadata.id);
                                     missingCompletedOutput = !!record?.completed && (!entry.transcript || !names.includes(id + '.insights.json'));
                                     if (retryFailed && (record?.error || entry.proxy && missingCompletedOutput)) {
                                         await this.analyzing.change(location, id, 'retry', randomUUID(), '', entry.source);
@@ -466,7 +466,7 @@ export class LibraryCatalogue {
                                     analysisRecords.set(id, { version: 1, requests: {}, error: message,
                                         requiresRebuild: !missingCompletedOutput });
                                     if (this.analysisRecords.get(id)?.error !== message)
-                                        this.onDiagnostic?.('Shot Analysis', message, entry.metadata.originalFilename);
+                                        this.onDiagnostic?.('Shot Analysis', message, entry.metadata.originalFilename, entry.metadata.id);
                                 }
                             }
                             verified.set(id, { path: location.path });
@@ -489,7 +489,7 @@ export class LibraryCatalogue {
                             const message = error instanceof Error ? error.message : String(error);
                             verified.set(id, { path: location.path, error: message });
                             if (prior?.path !== location.path || prior.error !== message)
-                                this.onDiagnostic?.('Library refresh', message, entries.get(id)?.metadata.originalFilename ?? id);
+                                this.onDiagnostic?.('Library refresh', message, entries.get(id)?.metadata.originalFilename ?? id, id);
                             if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
                         }
                     }
@@ -936,7 +936,7 @@ export class LibraryCatalogue {
                 const record = await readProcessing(location, metadata.id, store.kind);
                 if (record) (store.kind === 'proxy' ? this.records : this.analysisRecords).set(metadata.id, record);
                 this.updateProcessingCount();
-            } catch (error) { this.onDiagnostic?.('Processing', String(error), metadata.originalFilename); }
+            } catch (error) { this.onDiagnostic?.('Processing', String(error), metadata.originalFilename, metadata.id); }
         });
     }
     async update(ids: string[], action: OrganizationAction) {

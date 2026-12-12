@@ -1,5 +1,10 @@
 import type { VideoShot } from '../../shared/shots';
 import { deviceLabel } from './mediaInfo';
+import { cardStatus, cardStatusOrder } from './cardState';
+import type { CardStatus, TransferFailure } from './cardState';
+
+// Status depends on the view and on queue failures, which the shot alone does not carry.
+export interface StatusContext { mode: 'import' | 'library'; transfers: Map<string, TransferFailure> }
 
 export interface ClipFilters {
     search: string;
@@ -7,12 +12,14 @@ export interface ClipFilters {
     projects: string[];
     devices: string[];
     tags: string[];
+    statuses: CardStatus[];
 }
-export const emptyClipFilters = (): ClipFilters => ({ search: '', identity: '', projects: [], devices: [], tags: [] });
-export type Facet = 'identity' | 'projects' | 'devices' | 'tags';
-const cascadeOrder: Facet[] = ['identity', 'projects', 'tags', 'devices'];
+export const emptyClipFilters = (): ClipFilters => ({ search: '', identity: '', projects: [], devices: [], tags: [], statuses: [] });
+export type Facet = 'identity' | 'projects' | 'devices' | 'tags' | 'statuses';
+const cascadeOrder: Facet[] = ['identity', 'projects', 'tags', 'devices', 'statuses'];
 export const UNASSIGNED_IDENTITY = '\u0000unassigned';
-export function facetValues(shot: VideoShot, facet: Facet): string[] {
+export function facetValues(shot: VideoShot, facet: Facet, context?: StatusContext): string[] {
+    if (facet === 'statuses') return context ? [cardStatus(shot, context.mode, context.transfers.get(shot.id))] : [];
     const data = shot.organization;
     if (facet === 'identity') return [data?.identity || UNASSIGNED_IDENTITY];
     if (facet === 'projects') return data?.project ? [data.project] : [];
@@ -30,26 +37,27 @@ function searchableText(shot: VideoShot) {
 export function clipQueryDataChanged(previous: VideoShot, current: VideoShot) {
     if (previous === current) return false;
     return searchableText(previous) !== searchableText(current) || cascadeOrder.some(facet => {
+        if (facet === 'statuses') return false;
         const before = facetValues(previous, facet);
         const after = facetValues(current, facet);
         return before.length !== after.length || before.some((value, index) => value !== after[index]);
     });
 }
 
-export function matchesClipFilters(shot: VideoShot, filters: ClipFilters, except?: Facet) {
+export function matchesClipFilters(shot: VideoShot, filters: ClipFilters, except?: Facet, context?: StatusContext) {
     const words = filters.search.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length) {
         const text = searchableText(shot);
         const folded = searchForm(text);
         if (!words.every(word => text.includes(word) || folded.includes(searchForm(word)))) return false;
     }
-    return (['identity', 'projects', 'devices', 'tags'] as const).every(facet => {
+    return (['identity', 'projects', 'devices', 'tags', 'statuses'] as const).every(facet => {
         if (facet === except) return true;
-        const selected = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet];
-        return !selected.length || facetValues(shot, facet).some(value => selected.includes(value));
+        const selected: string[] = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet] ?? [];
+        return !selected.length || facetValues(shot, facet, context).some(value => selected.includes(value));
     });
 }
-export function filterOptions(shots: VideoShot[], filters: ClipFilters, facet: Facet) {
+export function filterOptions(shots: VideoShot[], filters: ClipFilters, facet: Facet, context?: StatusContext) {
     const counts = new Map<string, number>();
     // Search narrows results independently; only earlier facets shape options.
     const upstream = { ...filters, search: '' };
@@ -58,10 +66,12 @@ export function filterOptions(shots: VideoShot[], filters: ClipFilters, facet: F
         else upstream[field] = [];
     }
     for (const shot of shots) {
-        if (!matchesClipFilters(shot, upstream)) continue;
-        for (const value of new Set(facetValues(shot, facet))) counts.set(value, (counts.get(value) ?? 0) + 1);
+        if (!matchesClipFilters(shot, upstream, undefined, context)) continue;
+        for (const value of new Set(facetValues(shot, facet, context))) counts.set(value, (counts.get(value) ?? 0) + 1);
     }
-    const selected = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet];
+    const selected: string[] = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet] ?? [];
     for (const value of selected) if (!counts.has(value)) counts.set(value, 0);
+    // Statuses keep their severity order; other facets sort by name.
+    if (facet === 'statuses') return [...counts].sort(([a], [b]) => cardStatusOrder.indexOf(a as CardStatus) - cardStatusOrder.indexOf(b as CardStatus));
     return [...counts].sort(([a], [b]) => a.localeCompare(b));
 }

@@ -41,5 +41,19 @@ const { resolve } = require('node:path');
     assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), identity: 'Other' }, 'tags'), [['talk', 1]], 'Identity cascades into Tags');
     assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), projects: ['Build'] }, 'devices'), [['Sony FX30', 1]], 'Project cascades into Device');
     assert.deepEqual(filterOptions(shots, { ...filters, tags: ['studio'] }, 'tags'), [['studio', 0]], 'Incompatible selected values remain removable');
+    // Status is a facet too. It needs the view and the queue failures, which the shot alone does not carry.
+    const base = { available: true, editable: true, warnings: [], mediaReadiness: { state: 'filled' }, analysisTasks: { shot: 'complete' } };
+    const statusShots = [
+        { ...shot('Ok.mp4', 'A', 'P', 'X', []), ...base, id: 'ok' },
+        { ...shot('Pending.mp4', 'A', 'P', 'X', []), ...base, id: 'pending', ingestState: 'changes-pending' },
+        { ...shot('Proxy.mp4', 'A', 'P', 'X', []), ...base, id: 'proxy', mediaReadiness: { state: 'unavailable', retryTask: 'proxy', reason: 'job' } },
+        { ...shot('Commit.mp4', 'A', 'P', 'X', []), ...base, id: 'commit' },
+    ];
+    const context = { mode: 'library', transfers: new Map([['commit', { id: 'commit', filename: 'Commit.mp4', message: 'Disk full', eventId: 'e', kind: 'sync' }]]) };
+    const byStatus = statuses => statusShots.filter(item => matchesClipFilters(item, { ...emptyClipFilters(), statuses }, undefined, context)).map(item => item.id);
+    assert.deepEqual(byStatus(['failed']), ['proxy', 'commit'], 'Failed includes processing and Export failures');
+    assert.deepEqual(byStatus(['failed', 'pending']), ['pending', 'proxy', 'commit'], 'Statuses combine with OR');
+    assert.deepEqual(filterOptions(statusShots, emptyClipFilters(), 'statuses', context), [['failed', 2], ['pending', 1], ['idle', 1]], 'Status options keep severity order');
+    assert.deepEqual(filterOptions(statusShots, emptyClipFilters(), 'statuses'), [], 'Without a view there are no status options');
     console.log('PASS: cumulative filters, word search, facet counts, multi-choice matching, empty results and reset.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

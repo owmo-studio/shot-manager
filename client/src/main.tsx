@@ -4,7 +4,7 @@ import { canStopClip, hasPendingCommit } from "./clipState";
 import { AppError, errorMessage } from '../../shared/errors';
 import type { StopScope } from '../../shared/ingestion';
 import type { DragEvent } from "react";
-import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { BackendStatus } from "../../shared/desktop";
 import type { DirectoryAvailability, ShotCollection, VideoShot } from "../../shared/shots";
@@ -17,6 +17,7 @@ import { MultiClipInspector } from "./MultiClipInspector";
 import { orderedShots, useShotSelection } from "./shotSelection";
 import { ClipFilterPanel } from './ClipFilterPanel';
 import { useClipWorklist } from './clipWorklist';
+import { emptyClipFilters } from './clipFilters';
 import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
 import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
@@ -24,7 +25,8 @@ import { CommitControls } from "./CommitControls";
 import { ShotListSelection } from "./ShotListSelection";
 import { ExportDialog } from "./SyncButton";
 import { useWorkStatus } from "./useWorkStatus";
-import { ShotGrid } from "./ShotGrid";
+import { latestTransferFailures, ShotGrid } from "./ShotGrid";
+import type { CardActions } from "./ShotGrid";
 import { scrollShotIntoView } from "./scrollShotIntoView";
 import { ErrorDialog } from "./ErrorDialog";
 import { ClipActionDialog } from "./ClipActionDialog";
@@ -59,10 +61,11 @@ function App() {
     const newestFirst = true;
     const [workControlTarget, setWorkControlTarget] = useState<HTMLDivElement | null>(null);
     const [inspectorWidth, setInspectorWidth] = useState(MIN_INSPECTOR_WIDTH);
+    const transfers = useMemo(() => latestTransferFailures(workStatus.status.errors), [workStatus.status.errors]);
     const { collection: importCollection, visible: importVisible, receive: setShotCollection, ...importQuery } =
-        useClipWorklist<ShotCollection>({ revision: 0, shots: [], scans: [] });
+        useClipWorklist<ShotCollection>({ revision: 0, shots: [], scans: [] }, { mode: 'import', transfers });
     const { collection: libraryCollection, visible: libraryVisible, receive: setLibraryCollection, ...libraryQuery } =
-        useClipWorklist<LibraryCollection>({ revision: 0, shots: [], scans: [], libraryPath: null, refreshing: false, warnings: [] });
+        useClipWorklist<LibraryCollection>({ revision: 0, shots: [], scans: [], libraryPath: null, refreshing: false, warnings: [] }, { mode: 'library', transfers });
     const activeQuery = tab === 'import' ? importQuery : libraryQuery;
     const [libraryStarting, setLibraryStarting] = useState(true);
     const latestLibraryRevision = useRef(-1);
@@ -202,6 +205,47 @@ function App() {
         setLibraryCollection(collection as LibraryCollection);
     }
     const receiveView = tab === 'library' ? receiveLibrary : receiveShots;
+
+    // The ! menu on a failed card.
+    const importCardActions: CardActions = {
+        showInLog: id => void window.desktop.openDiagnostics(id).catch(error => setWorkspaceError(errorMessage(error, 'Could not open diagnostics.'))),
+        dismissFailure: eventId => void window.desktop.dismissIngestError(eventId).catch(error => setWorkspaceError(errorMessage(error, 'Could not dismiss the failure.'))),
+    };
+    const libraryCardActions: CardActions = {
+        ...importCardActions,
+        retryProcessing: id => void window.desktop.retryProcessing([id]).then(collection => {
+            receiveLibrary(collection);
+            if (collection.error) setWorkspaceError(collection.error);
+        }).catch(error => setWorkspaceError(errorMessage(error, 'Could not retry processing.'))),
+    };
+
+    // A shot named in Session diagnostics: show its tab, make sure no filter hides it, then select it.
+    const [revealing, setRevealing] = useState<{ id: string; tab: 'import' | 'library' } | null>(null);
+    const revealContext = useRef({ importCollection, libraryCollection, tab });
+    revealContext.current = { importCollection, libraryCollection, tab };
+    useEffect(() => window.desktop.onRevealShot?.(id => {
+        const { importCollection: imported, libraryCollection: library, tab: current } = revealContext.current;
+        const inLibrary = library.shots.some(shot => shot.id === id), inImport = imported.shots.some(shot => shot.id === id);
+        if (!inLibrary && !inImport) return;
+        const target = current === 'library' ? (inLibrary ? 'library' : 'import') : (inImport ? 'import' : 'library');
+        setTab(target); setRevealing({ id, tab: target });
+    }), []);
+    useEffect(() => {
+        if (!revealing || tab !== revealing.tab) return;
+        const query = tab === 'import' ? importQuery : libraryQuery;
+        if (!visibleCollection.shots.some(shot => shot.id === revealing.id)) {
+            if (query.filters.search || Object.entries(query.filters).some(([key, value]) => key !== 'search' && (Array.isArray(value) ? value.length : value)))
+                query.query(emptyClipFilters());
+            else setRevealing(null);
+            return;
+        }
+        selection.dispatch({ type: "select", id: revealing.id, orderedIds: displayedShots.map(shot => shot.id), additive: false, range: false });
+        setRevealing(null);
+        requestAnimationFrame(() => {
+            const card = document.getElementById(`shot-${revealing.id}`);
+            if (card) { scrollShotIntoView(card); card.focus({ preventScroll: true }); }
+        });
+    }, [revealing, tab, visibleCollection]);
 
     useEffect(() => {
         // Verify the startup catalogue before publishing its rows to the UI.
@@ -422,7 +466,8 @@ function App() {
             <main className="flex min-h-0 flex-1">
                 <aside className="w-60 shrink-0 overflow-y-auto border-r border-white/8 bg-white/1.5 p-3">
                     <ClipFilterPanel key={tab} shots={activeQuery.facetShots} filters={activeQuery.filters}
-                        onChange={activeQuery.query} onReapply={() => activeQuery.query()} canReapply={activeQuery.canReapply} />
+                        onChange={activeQuery.query} onReapply={() => activeQuery.query()} canReapply={activeQuery.canReapply}
+                        statusContext={{ mode: tab, transfers }} />
                 </aside>
                 <section
                     aria-label="Shot cards"
@@ -446,7 +491,7 @@ function App() {
                     ) : tab === 'library' ? (
                         <div className={`w-full ${libraryCollection.shots.length ? 'self-start' : 'self-stretch flex flex-col'}`} aria-busy={libraryCollection.refreshing}>
                             {libraryCollection.refreshing && <p role="status" className="sr-only">Refreshing Library…</p>}
-                            {libraryCollection.shots.length ? <ShotGrid failures={workStatus.status.errors} key="library-grid" collection={visibleCollection} newestFirst={newestFirst}
+                            {libraryCollection.shots.length ? <ShotGrid failures={workStatus.status.errors} actions={libraryCardActions} key="library-grid" collection={visibleCollection} newestFirst={newestFirst}
                                 selectedShotIds={selection.editingIds} onSelect={selectShot} /> : <div className="flex flex-1 items-center justify-center">
                                 <div className="max-w-md p-10">
                                     <h2 className="text-xl font-medium tracking-tight">{!libraryCollection.libraryPath ? 'Library Not Configured' : libraryCollection.refreshing ? 'Refreshing Library…' : libraryCollection.error ? 'Library Unavailable' : 'Library Empty'}</h2>
@@ -460,6 +505,7 @@ function App() {
                     ) : shotCollection.shots.length || shotCollection.scans.some(scan => scan.state === 'queued' || scan.state === 'scanning' || scan.error || scan.warnings.length) ? (
                         <ShotGrid
                             key="import-grid" collection={visibleCollection}
+                            failures={workStatus.status.errors} actions={importCardActions}
                             newestFirst={newestFirst}
                             selectedShotIds={selection.editingIds}
                             onSelect={selectShot}
@@ -527,7 +573,7 @@ function App() {
 
 initializeDesktop();
 const root = createRoot(document.getElementById("root")!);
-if (window.location.hash === '#diagnostics') {
+if (window.location.hash.split('?')[0] === '#diagnostics') {
     document.title = 'Session diagnostics';
     root.render(<Diagnostics />);
 } else {

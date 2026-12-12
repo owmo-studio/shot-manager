@@ -43,11 +43,82 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Dim in-flight media without animating the status label's opacity. */
-.ingest-card-busy {
-  background-color: rgb(255 255 255 / 2%);
+/* Job colours for progress bars, on cards and in the bottom row. None may reuse a status colour
+   (red failed, yellow pending, grey busy, blue synced). Change a job's colour here only. */
+:root {
+  --progress-processing: var(--color-violet-400);
+  --progress-export: var(--color-emerald-400);
+  --progress-commit: var(--color-cyan-300);
 }
 
+.bg-progress-processing { background-color: var(--progress-processing); }
+.bg-progress-export { background-color: var(--progress-export); }
+.bg-progress-commit { background-color: var(--progress-commit); }
+
+/* One status per card. Each owns a shade, and selection adds a border and a stronger shade in the same colour. */
+.shot-card {
+  --card-tint: transparent;
+  --card-tint-selected: rgb(255 255 255 / 6%);
+  --card-ring: transparent;
+  --card-ring-selected: rgb(228 228 231 / 95%);
+  background-color: var(--card-tint);
+  box-shadow: 0 0 0 1px var(--card-ring);
+}
+
+.shot-card:hover {
+  --card-tint: rgb(255 255 255 / 8%);
+  --card-ring: rgb(255 255 255 / 25%);
+}
+
+.shot-card[aria-pressed="true"] {
+  background-color: var(--card-tint-selected);
+  box-shadow: 0 0 0 2px var(--card-ring-selected);
+}
+
+.card-status-failed {
+  --card-tint: rgb(239 68 68 / 12%);
+  --card-tint-selected: rgb(239 68 68 / 24%);
+  --card-ring: rgb(248 113 113 / 45%);
+  --card-ring-selected: rgb(252 165 165 / 95%);
+}
+
+.card-status-failed:hover { --card-tint: rgb(239 68 68 / 18%); --card-ring: rgb(248 113 113 / 65%); }
+
+.card-status-working,
+.card-status-queued {
+  --card-tint: rgb(161 161 170 / 8%);
+  --card-tint-selected: rgb(161 161 170 / 16%);
+  --card-ring: rgb(161 161 170 / 30%);
+}
+
+.card-status-working:hover,
+.card-status-queued:hover { --card-tint: rgb(161 161 170 / 12%); --card-ring: rgb(161 161 170 / 45%); }
+
+.card-status-working [data-shot-filename],
+.card-status-queued [data-shot-filename] {
+  color: #a1a1aa;
+}
+
+.card-status-pending {
+  --card-tint: rgb(234 179 8 / 18%);
+  --card-tint-selected: rgb(234 179 8 / 30%);
+  --card-ring: transparent;
+  --card-ring-selected: rgb(250 204 21 / 85%);
+}
+
+.card-status-pending:hover { --card-tint: rgb(234 179 8 / 24%); --card-ring: rgb(250 204 21 / 40%); }
+.card-status-pending:focus-visible { outline-color: #facc15; }
+
+.card-status-synced {
+  --card-tint: color-mix(in srgb, var(--color-blue-500) 18%, transparent);
+  --card-tint-selected: color-mix(in srgb, var(--color-blue-500) 30%, transparent);
+  --card-ring: transparent;
+  --card-ring-selected: color-mix(in srgb, var(--color-blue-400) 85%, transparent);
+}
+
+.card-status-synced:hover { --card-tint: color-mix(in srgb, var(--color-blue-500) 24%, transparent); }
+
+/* Not ready, processing and locked thumbnails dim the same way under every status. */
 [data-thumbnail-state="locked"] {
   opacity: 0.3;
   filter: grayscale(1);
@@ -59,10 +130,6 @@ body {
   filter: saturate(0.4);
 }
 
-.ingest-card-busy [data-shot-filename] {
-  color: #a1a1aa;
-}
-
 .shot-task-icons {
   filter: drop-shadow(0 1px 1px rgb(0 0 0 / 80%));
 }
@@ -72,74 +139,24 @@ body {
   border: 0;
   border-radius: 0;
   background: rgb(0 0 0 / 70%);
+  --progress-color: var(--progress-processing);
 }
+
+.shot-work-progress[data-work-type="export"] { --progress-color: var(--progress-export); }
+.shot-work-progress[data-work-type="commit"] { --progress-color: var(--progress-commit); }
 
 .shot-work-progress::-webkit-progress-bar {
   background: rgb(0 0 0 / 70%);
 }
 
 .shot-work-progress::-webkit-progress-value {
-  background: var(--color-orange-400);
+  background: var(--progress-color);
 }
 
+/* Remote or unknown progress: stripes in the job's own colour. */
 .shot-work-progress[data-remote="true"]::-webkit-progress-value,
 .shot-work-progress:indeterminate::-webkit-progress-bar {
-  background: repeating-linear-gradient(120deg, var(--color-orange-400) 0 5px, var(--color-orange-950) 5px 10px);
-}
-
-.shot-work-progress[data-work-type="export"]::-webkit-progress-value {
-  background: #34d399;
-}
-
-.shot-work-progress[data-work-type="commit"]::-webkit-progress-value {
-  background: var(--color-blue-500);
-}
-
-.ingest-card-needs-sync {
-  background-color: rgb(234 179 8 / 18%);
-  box-shadow: none;
-}
-
-.ingest-card-synced {
-  background-color: color-mix(in srgb, var(--color-blue-500) 18%, transparent);
-  box-shadow: none;
-}
-
-.ingest-card-active {
-  background-color: rgb(161 161 170 / 6%);
-  box-shadow: 0 0 0 1px rgb(161 161 170 / 30%);
-}
-
-.ingest-card-queued {
-  box-shadow: none;
-}
-
-.shot-card-dimmed {
-  background-color: rgb(0 0 0 / 18%);
-  --queue-pulse-low: rgb(0 0 0 / 18%);
-  --queue-pulse-high: rgb(0 0 0 / 25%);
-}
-
-/* Busy card styles override the utility ring, so restore a clear selected outline. */
-.ingest-card-busy[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px rgb(228 228 231 / 95%);
-}
-
-/* Keep editing selection visible in the card's status color. */
-.ingest-card-synced[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-blue-400) 80%, transparent);
-}
-
-.ingest-card-needs-sync[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px rgb(250 204 21 / 80%);
-}
-
-.ingest-card-synced:focus-visible {
-  outline-color: var(--color-blue-400);
-}
-
-.ingest-card-needs-sync:focus-visible {
-  outline-color: #facc15;
+  background: repeating-linear-gradient(120deg, var(--progress-color) 0 5px, rgb(0 0 0 / 55%) 5px 10px);
 }
 
 @keyframes shot-work-pulse {
@@ -150,26 +167,23 @@ body {
   50% { opacity: 0.35; }
 }
 
-@keyframes ingest-card-pulse {
-  0%, 100% {
-    background-color: var(--queue-pulse-low, rgb(161 161 170 / 3%));
-  }
-  50% {
-    background-color: var(--queue-pulse-high, rgb(161 161 170 / 10%));
-  }
+@keyframes card-pulse {
+  0%, 100% { background-color: var(--card-tint); }
+  50% { background-color: rgb(161 161 170 / 18%); }
 }
 
+/* Only cards with work running on them pulse. Queued cards stay still. */
 @media (prefers-reduced-motion: no-preference) {
-  [data-thumbnail-state="processing"] {
+  .card-pulse [data-thumbnail-state="processing"] {
     animation: shot-work-pulse 1.2s ease-in-out infinite;
   }
 
-  .ingest-card-active [data-thumbnail-state="locked"] {
+  .card-pulse [data-thumbnail-state="locked"] {
     animation: locked-transfer-pulse 1.2s ease-in-out infinite;
   }
 
-  .ingest-card-queued {
-    animation: ingest-card-pulse 2.4s ease-in-out infinite;
+  .card-pulse:not([aria-pressed="true"]) {
+    animation: card-pulse 2.4s ease-in-out infinite;
   }
 }
 
