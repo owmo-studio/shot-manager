@@ -1,4 +1,5 @@
 import type { IngestStatus } from '../../shared/ingestion';
+import { roleLabels } from '../../shared/organization';
 import { useClipView } from "./ClipViewContext";
 import type { MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -71,6 +72,9 @@ export function ShotCard({
     const [failedImage, setFailedImage] = useState(false);
     const card = useRef<HTMLButtonElement>(null);
     const quality = shot.organization?.rank ? qualityIndicators[shot.organization.rank] : null;
+    const roleKey = shot.organization?.role ?? shot.suggestedRole;
+    const role = roleKey ? roleLabels[roleKey] : null;
+    const roleSuggested = !shot.organization?.role && !!shot.suggestedRole;
     // Sequence sits top left, clear of the task icons at top right. Shot and Take share the bottom-left badge.
     const { sequence, shot: shotName, take, camera } = shot.organization ?? {};
     const shotLabel = [shotName && `Shot: ${shotName}`, take && `Take: ${take}`].filter(Boolean).join(', ');
@@ -273,10 +277,15 @@ export function ShotCard({
                     >
                         {shot.filename}
                     </span>
+                    {(quality || role) && <span className="flex shrink-0 items-center gap-1.5">
+                    {role && <span data-shot-role={roleKey} data-role-suggested={roleSuggested || undefined}
+                        title={`${roleSuggested ? 'Suggested role' : 'Role'}: ${role.letter} — ${role.title}`} aria-label={`${roleSuggested ? 'Suggested role' : 'Role'}: ${role.title}`}
+                        className={'rounded border px-1 text-[10px] font-semibold leading-4 ' + (roleSuggested ? 'border-dashed border-white/25 text-zinc-500' : 'border-white/25 text-zinc-200')}>{role.letter}</span>}
                     {quality && <span data-shot-quality={shot.organization?.rank}
                         role="img" aria-label={`Rank: ${quality.label}`} title={`Rank: ${quality.label}`}
                         className={`shrink-0 text-sm font-bold leading-none ${quality.color}`}>
                         <span aria-hidden="true">{quality.symbol}</span>
+                    </span>}
                     </span>}
                 </span>
                 <span className="mt-0.5 flex items-baseline justify-between gap-2 text-xs text-zinc-500">

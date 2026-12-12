@@ -324,7 +324,7 @@ if (!process.versions.electron) {
             const selectCard = (index, additive = false) => js(`document.getElementById(${JSON.stringify(cardIds[index])}).dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:${additive}}))`);
             const commitDisabled = () => js(`Array.from(document.querySelectorAll('footer button')).find(button=>button.textContent==='Commit').disabled`);
             await selectCard(0);
-            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] .attribute-label')).map(el=>el.textContent)`),['Sequence','Shot','Take','Camera','Rank']);
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] .attribute-label')).map(el=>el.textContent)`),['Sequence','Shot','Take','Camera','Role','Rank']);
             assert.equal(await js(`document.querySelector('[aria-label="Notes"]').rows`),3,'Notes shows three lines');
             await fillAttribute('Sequence','Studio');await fillAttribute('Take','2');await fillAttribute('Shot','TH01-T02');await fillAttribute('Camera','A');await fillAttribute('Rank','preferred');
             await js('window.desktop.flushOrganizationText()');

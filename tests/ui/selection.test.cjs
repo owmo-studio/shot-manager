@@ -192,9 +192,10 @@ if (!process.versions.electron) {
                         if (!shot.editable) throw new Error("Locked");
                         const data = structuredClone(shot.organization);
                         if (action.field === "all")
-                        { Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" }); delete data.primaryAudio; }
+                        { Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" }); delete data.primaryAudio; delete data.role; }
                         else if (action.field === 'rank') data.rank = action.value || null;
                         else if (action.field === 'primaryAudio') { if (action.value) data.primaryAudio = true; else delete data.primaryAudio; }
+                        else if (action.field === 'role') { if (action.value) data.role = action.value; else delete data.role; }
                         else if (action.field === "notes" || action.field === "scene" || action.field === 'shot' || action.field === 'camera')
                             data[action.field] = action.value;
                         else if (action.field === "identity" || action.field === "project") {
@@ -933,7 +934,7 @@ if (!process.versions.electron) {
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["identity", "project", "sequence", "shot", "take", "camera", "primaryAudio", "rank", "scene", "notes", "tags"],
+                ["identity", "project", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
