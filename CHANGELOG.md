@@ -2,10 +2,15 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
-## Unreleased
+## 0.9.0 - 2026-12-12
 
+- **Export** writes an agent digest. `Context/` holds `digest.json`, transcripts and frame images for each take, with duplicate dialogue across takes removed. `Media/` holds what an editor needs: sources, `Proxy/`, `Subtitles/` and `Metadata/resolve-import.csv`, whose columns use Shot Manager's field labels. Removing a clip's original drops it from the next Export, along with its transcript, proxy, subtitles and frames.
 - **Export Context only**, under **Advanced** in the Export dialog, writes the digest, transcripts and frames to a folder of its own without copying source or proxy media, so an agent can start a script draft right away. Its digest is marked `"contents": "context"`, with null media paths and a pointer to the Shot List format.
 - **Import Shot List** in Library selects the shots named in a Shot List, such as the `Context/shot-list.json` an agent writes, so the next Export copies media for only the shots the script uses. It reports any fingerprints it couldn't match.
+- Audio files import as **W – Audio** clips with their own details, and Comica VM40 recordings are recognised by device. Audio-only clips skip visual analysis.
+- The inspector's **Data** tab groups file details into Summary, Transcript (with clickable timestamps), Record and Embedded. Thumbnails show Sequence, Shot, Take and Camera, and lock labels name the work that holds a shot.
+- **Delete**, **Rebuild Shot Outputs** and **Clean Orphaned** run in the background with logged progress, and their dialogs open faster. Rebuild checks each shot as it goes, leaves busy shots out instead of refusing the whole selection, and keeps each shot locked until its preview is ready again.
+- Library refresh and Workers ride out brief SMB stalls: slow reads, a mount check that hangs, files caught while another Mac replaces them, and a checkpoint that's still listed after Rebuild cleared it. Each is retried quietly and reported only if it persists. Routine dialogue timing merges no longer mark a shot "complete with warnings".
 
 ## 0.8.0 - 2026-12-10
 
