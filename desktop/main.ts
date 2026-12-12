@@ -299,10 +299,14 @@ if (!app.requestSingleInstanceLock()) {
     const allowedPermission = (permission: string) => ['fullscreen', 'clipboard-sanitized-write', 'screen-wake-lock'].includes(permission)
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => allowedPermission(permission))
     session.defaultSession.setPermissionRequestHandler((_contents, permission, respond) => respond(allowedPermission(permission)))
-    installApplicationMenu(lutDirectory, hideMainWindow, () => {
-      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-orphan-cleanup')
-    }, () => {
-      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-reprocess')
+    const sendToWindow = (channel: string) => () => {
+      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel)
+    }
+    installApplicationMenu(lutDirectory, hideMainWindow, {
+      openOrphanCleanup: sendToWindow('library:open-orphan-cleanup'),
+      openReprocess: sendToWindow('library:open-reprocess'),
+      selectByShotList: sendToWindow('shot-list:open-selection'),
+      exportAgentContext: sendToWindow('sync:open-agent-context'),
     })
     const validateIngestIds = (value: unknown): string[] => {
       if (!Array.isArray(value) || !value.length || value.length > 1000 || value.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid commit selection')
@@ -344,10 +348,19 @@ if (!app.requestSingleInstanceLock()) {
       await flushDrafts()
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third } : { shotIds, token }) }))
     })
-    // A Shot List is read only from a file the user picks. Its text is matched against Library clips in the renderer.
+    // Advanced menu items that act on the Library tab follow the renderer's selection.
+    for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context'], ['shot-list:selection-enabled', 'select-by-shot-list']] as const) {
+      handle(channel, (event, enabled: unknown) => {
+        requireMainWindow(event)
+        const item = Menu.getApplicationMenu()?.getMenuItemById(id)
+        if (item) item.enabled = enabled === true
+      })
+    }
+    // Select by Shot List reads only a file the user picks. Its text is matched against Library clips in the renderer,
+    // which replaces the Library selection; nothing is imported or written.
     handle('shot-list:open', async event => {
       const owner = requireMainWindow(event)
-      const result = await dialog.showOpenDialog(owner, { title: 'Import Shot List', buttonLabel: 'Import', properties: ['openFile'],
+      const result = await dialog.showOpenDialog(owner, { title: 'Select by Shot List', buttonLabel: 'Select', properties: ['openFile'],
         filters: [{ name: 'Shot List', extensions: ['json', 'txt', 'csv', 'md'] }, { name: 'All Files', extensions: ['*'] }] })
       if (result.canceled || !result.filePaths[0]) return null
       const file = await open(result.filePaths[0], 'r')

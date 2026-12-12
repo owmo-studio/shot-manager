@@ -2,7 +2,6 @@ import { SyncButton } from './SyncButton';
 import { useClipView } from "./ClipViewContext";
 import { primaryButton } from "./buttonStyles";
 import { useState } from "react";
-import type { ReactNode } from "react";
 import { errorMessage } from "../../shared/errors";
 import type { IngestReview, IngestStatus, WorkQueue } from "../../shared/ingestion";
 import type { VideoShot } from "../../shared/shots";
@@ -21,7 +20,6 @@ export function CommitControls({
     onRefresh,
     workControlTarget,
     catalogueRefreshing = false,
-    shotList,
 }: {
     shots: VideoShot[];
     selectedShotIds: string[];
@@ -32,7 +30,6 @@ export function CommitControls({
     workControlTarget: HTMLDivElement | null;
     catalogueRefreshing?: boolean;
     // The Library's Import Shot List action, shown beside Export.
-    shotList?: ReactNode;
 }) {
     const { api, mode } = useClipView();
     const [review, setReview] = useState<IngestReview | null>(null);
@@ -141,7 +138,6 @@ export function CommitControls({
                     {scope.length} {scope.length === 1 ? "shot" : "shots"} {selected ? "selected" : "total"}
                 </span>
                 <div className="flex shrink-0 items-center gap-3">
-                    {mode === 'library' && shotList}
                     <SyncButton shots={mode === 'library' && selected && connected ? scope : []} />
                     <button
                         onClick={() => void openReview()}

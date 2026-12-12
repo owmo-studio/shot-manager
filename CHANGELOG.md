@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Advanced → Export Agent Context** opens the Export dialog for the selected Library shots and writes only the agent context: the digest, transcripts and frames, without source or proxy media. The dialog says so, and its folder stays separate from an Export with media. The **Export Context only** checkbox is gone from the Export dialog, so **Export** always exports media and context together.
+- **Advanced → Select by Shot List** replaces the **Import Shot List** button in Library. It selects the shots a Shot List names, such as the agent's `Context/shot-list.json`, and imports or writes nothing. The digest's Shot List convention now uses the new name.
+
 ## 0.9.0 - 2026-12-12
 
 - **Export** writes an agent digest. `Context/` holds `digest.json`, transcripts and frame images for each take, with duplicate dialogue across takes removed. `Media/` holds what an editor needs: sources, `Proxy/`, `Subtitles/` and `Metadata/resolve-import.csv`, whose columns use Shot Manager's field labels. Removing a clip's original drops it from the next Export, along with its transcript, proxy, subtitles and frames.

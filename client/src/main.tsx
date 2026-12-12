@@ -21,7 +21,8 @@ import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
 import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
 import { CommitControls } from "./CommitControls";
-import { ShotListButton } from "./ShotListButton";
+import { ShotListSelection } from "./ShotListSelection";
+import { ExportDialog } from "./SyncButton";
 import { useWorkStatus } from "./useWorkStatus";
 import { ShotGrid } from "./ShotGrid";
 import { scrollShotIntoView } from "./scrollShotIntoView";
@@ -161,9 +162,21 @@ function App() {
     useEffect(() => window.desktop.onReprocessRequested(() => {
         if (reprocessEnabled && !document.querySelector('dialog[open]')) setReprocessIds(selectedShots.map(shot => shot.id));
     }), [reprocessEnabled, selectedShots]);
+    const [agentContextShots, setAgentContextShots] = useState<VideoShot[] | null>(null);
     const [orphanCleanupOpen, setOrphanCleanupOpen] = useState(false);
     useEffect(() => window.desktop.onOrphanCleanupRequested(() => setOrphanCleanupOpen(true)), []);
     const [clipAction, setClipAction] = useState<{ kind: 'eject' | StopScope; shots: VideoShot[] } | null>(null);
+    // Advanced → Select by Shot List and Export Agent Context act on the Library tab, so they wait while its dialogs are open.
+    const libraryMenuAvailable = tab === 'library' && status.state === 'connected' &&
+        !agentContextShots && !deleteTargets && !reprocessIds && !orphanCleanupOpen && !clipAction;
+    // Export Agent Context opens the Export dialog for the selected Library shots, writing only Context/.
+    const agentContextEnabled = libraryMenuAvailable && selectedShots.length > 0;
+    useEffect(() => {
+        void window.desktop.setAgentContextExportEnabled(agentContextEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));
+    }, [agentContextEnabled]);
+    useEffect(() => window.desktop.onAgentContextExportRequested(() => {
+        if (agentContextEnabled && !document.querySelector('dialog[open]')) setAgentContextShots([...selectedShots]);
+    }), [agentContextEnabled, selectedShots]);
     const [clipActionError, setClipActionError] = useState<string | null>(null);
     const [clipActionBusy, setClipActionBusy] = useState(false);
     const clipActionMutation = useRef(false);
@@ -486,6 +499,10 @@ function App() {
             {deleteTargets && <LibraryDeleteDialog shots={deleteTargets} onClose={() => setDeleteTargets(null)} />}
             {reprocessIds && <ReprocessDialog ids={reprocessIds} onClose={() => setReprocessIds(null)} />}
             {orphanCleanupOpen && <OrphanCleanupDialog onClose={() => setOrphanCleanupOpen(false)} />}
+            {agentContextShots && <ExportDialog shots={agentContextShots} contents="context" onClose={() => setAgentContextShots(null)} />}
+            <ShotListSelection shots={libraryCollection.shots} visibleIds={libraryVisible.shots.map(shot => shot.id)}
+                enabled={libraryMenuAvailable && libraryCollection.shots.length > 0}
+                onSelect={ids => { keyboardNavigation.current = false; librarySelection.dispatch({ type: 'replace', ids, orderedIds: orderedShots(libraryVisible.shots, newestFirst).map(shot => shot.id) }); }} />
             {clipAction && <ClipActionDialog key={clipAction.kind} action={clipAction.kind} shots={clipAction.shots} busy={clipActionBusy} error={clipActionError}
                 onCancel={() => { if (!clipActionBusy) setClipAction(null); }}
                 onConfirm={() => void confirmClipAction()} />}
@@ -502,9 +519,7 @@ function App() {
                     </button>
                     <ApplicationIndicator application={workspaceStatus} library={libraryCollection} />
                 </div>
-                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))}
-                    shotList={tab === 'library' && <ShotListButton shots={libraryCollection.shots} visibleIds={libraryVisible.shots.map(shot => shot.id)} disabled={status.state !== 'connected' || !libraryCollection.shots.length}
-                        onSelect={ids => { keyboardNavigation.current = false; librarySelection.dispatch({ type: 'replace', ids, orderedIds: orderedShots(libraryVisible.shots, newestFirst).map(shot => shot.id) }); }} />} />
+                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
             </footer>
         </div></ClipViewProvider>
     );
