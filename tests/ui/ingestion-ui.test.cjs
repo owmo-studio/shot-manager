@@ -979,7 +979,7 @@ if (!process.versions.electron) {
             await until(
                 () =>
                     js(
-                        `document.getElementById('shot-${unprocessed.id}')?.classList.contains('ingest-card-needs-sync') && document.getElementById('shot-${unprocessed.id}').getAttribute('data-shot-status')==='changes-pending'`,
+                        `document.getElementById('shot-${unprocessed.id}')?.classList.contains('card-status-pending') && document.getElementById('shot-${unprocessed.id}').getAttribute('data-shot-status')==='changes-pending'`,
                     ),
                 "Existing clip without receipt was displayed as New",
             );
