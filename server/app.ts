@@ -9,6 +9,7 @@ import { rsyncFile } from './rsync';
 import { IngestQueue } from './ingestion';
 import { LibraryCatalogue } from './catalogue';
 import { LibrarySync } from './sync';
+import { exportContents, type ExportContents } from '../shared/sync';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify'
 import type { AppConfiguration, BackendHealth } from '../shared/desktop'
@@ -101,7 +102,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   const assetParams = { params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^[a-f0-9]{64}$' } } } }
   // Only main calls this authenticated registration route after a native picker.
   server.post<{ Body: { path: string } }>('/api/sync/destinations', { schema: { body: { type: 'object', required: ['path'], additionalProperties: false, properties: { path: { type: 'string', minLength: 1, maxLength: 4096 } } } } }, request => sync.choose(request.body.path))
-  server.post<{ Body: { shotIds: string[]; destinationToken: string } }>('/api/sync/review', { schema: { body: { type: 'object', required: ['shotIds', 'destinationToken'], additionalProperties: false, properties: { shotIds: ids, destinationToken: { type: 'string', maxLength: 64 } } } } }, request => sync.preview(request.body.shotIds, request.body.destinationToken))
+  server.post<{ Body: { shotIds: string[]; destinationToken: string; contents?: ExportContents } }>('/api/sync/review', { schema: { body: { type: 'object', required: ['shotIds', 'destinationToken'], additionalProperties: false, properties: { shotIds: ids, destinationToken: { type: 'string', maxLength: 64 }, contents: { type: 'string', enum: [...exportContents] } } } } }, request => sync.preview(request.body.shotIds, request.body.destinationToken, request.body.contents))
   server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
   server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())

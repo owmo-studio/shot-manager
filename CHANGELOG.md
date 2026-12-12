@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Export Context only**, under **Advanced** in the Export dialog, writes the digest, transcripts and frames to a folder of its own without copying source or proxy media, so an agent can start a script draft right away. Its digest is marked `"contents": "context"`, with null media paths and a pointer to the Shot List format.
+- **Import Shot List** in Library selects the shots named in a Shot List, such as the `Context/shot-list.json` an agent writes, so the next Export copies media for only the shots the script uses. It reports any fingerprints it couldn't match.
+
 ## 0.8.0 - 2026-12-10
 
 - The multi-shot inspector keeps the selected filenames in a scrollable list. Editable drop-downs show **Mixed** when values differ; expand one to see how many selected shots use each option.

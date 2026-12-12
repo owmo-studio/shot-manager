@@ -21,6 +21,7 @@ import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
 import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
 import { CommitControls } from "./CommitControls";
+import { ShotListButton } from "./ShotListButton";
 import { useWorkStatus } from "./useWorkStatus";
 import { ShotGrid } from "./ShotGrid";
 import { scrollShotIntoView } from "./scrollShotIntoView";
@@ -501,7 +502,9 @@ function App() {
                     </button>
                     <ApplicationIndicator application={workspaceStatus} library={libraryCollection} />
                 </div>
-                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
+                <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))}
+                    shotList={tab === 'library' && <ShotListButton shots={libraryCollection.shots} visibleIds={libraryVisible.shots.map(shot => shot.id)} disabled={status.state !== 'connected' || !libraryCollection.shots.length}
+                        onSelect={ids => { keyboardNavigation.current = false; librarySelection.dispatch({ type: 'replace', ids, orderedIds: orderedShots(libraryVisible.shots, newestFirst).map(shot => shot.id) }); }} />} />
             </footer>
         </div></ClipViewProvider>
     );

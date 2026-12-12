@@ -5,8 +5,8 @@ import { randomBytes } from 'node:crypto'
 import { SessionDiagnostics } from './diagnostics'
 import type { IngestStatus } from '../shared/ingestion'
 import { isWorkQueue, workerSetupInstructions } from '../shared/ingestion'
-import { dirname, isAbsolute, join } from 'node:path'
-import { mkdir, realpath } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { mkdir, open, realpath } from 'node:fs/promises'
 import type { LibraryLocation } from '../server/library'
 import { inspectLibrary } from '../server/library'
 import { assertCacheReady, cacheFiles, cacheInventory, clearSelectedCache, managedCacheDirectory, prepareLibraryCache } from '../server/cacheFiles'
@@ -20,6 +20,8 @@ import { isConnectionFailure, requestBackend } from './backendRequest'
 import { AppError, errorDetails } from '../shared/errors'
 import type { ApplicationStatus, BackendHealth, BackendStatus } from '../shared/desktop'
 import type { ShotCollection, WorkspaceRestore } from '../shared/shots'
+import { exportContents, type ExportContents } from '../shared/sync'
+import { shotListSizeLimit } from '../shared/shotList'
 
 // This editor plays file audio and never records audio input.
 app.commandLine.appendSwitch('disable-audio-input')
@@ -333,13 +335,32 @@ if (!app.requestSingleInstanceLock()) {
       if (result.canceled || !result.filePaths[0]) return null
       return backendRequest('/api/sync/destinations', { method: 'POST', body: JSON.stringify({ path: await realpath(result.filePaths[0]) }) })
     })
-    for (const action of ['review', 'start'] as const) handle(`sync:${action}`, async (event, first: unknown, second: unknown) => {
+    for (const action of ['review', 'start'] as const) handle(`sync:${action}`, async (event, first: unknown, second: unknown, third: unknown = 'full') => {
       requireMainWindow(event)
       const shotIds = validateIngestIds(action === 'review' ? first : second)
       const token = action === 'review' ? second : first
       if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token)) throw new Error('Invalid Export review or destination')
+      if (action === 'review' && !exportContents.includes(third as ExportContents)) throw new Error('Invalid Export contents')
       await flushDrafts()
-      return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token } : { shotIds, token }) }))
+      return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third } : { shotIds, token }) }))
+    })
+    // A Shot List is read only from a file the user picks. Its text is matched against Library clips in the renderer.
+    handle('shot-list:open', async event => {
+      const owner = requireMainWindow(event)
+      const result = await dialog.showOpenDialog(owner, { title: 'Import Shot List', buttonLabel: 'Import', properties: ['openFile'],
+        filters: [{ name: 'Shot List', extensions: ['json', 'txt', 'csv', 'md'] }, { name: 'All Files', extensions: ['*'] }] })
+      if (result.canceled || !result.filePaths[0]) return null
+      const file = await open(result.filePaths[0], 'r')
+      try {
+        const info = await file.stat()
+        if (!info.isFile()) throw new Error('Choose a Shot List file.')
+        if (info.size > shotListSizeLimit) throw new Error('The Shot List file is too large.')
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile())
+        return { name: basename(result.filePaths[0]), text }
+      } catch (cause) {
+        if (cause instanceof TypeError) throw new Error('The Shot List file is not UTF-8 text.', { cause })
+        throw cause
+      } finally { await file.close() }
     })
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
     handle('library:retry-processing', async (event, value?: unknown) => {

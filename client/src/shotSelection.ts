@@ -18,6 +18,7 @@ type Action =
     | { type: "select"; id: string; orderedIds: string[]; additive: boolean; range: boolean }
     | { type: "navigate"; direction: -1 | 1; orderedIds: string[]; selectableIds: string[]; layout?: { id: string; x: number; y: number }[] }
     | { type: "clear" }
+    | { type: "replace"; ids: string[]; orderedIds: string[] }
     | { type: "reconcile"; existingIds: string[]; visibleIds: string[] };
 
 function reducer(state: SelectionState, action: Action): SelectionState {
@@ -59,6 +60,12 @@ function reducer(state: SelectionState, action: Action): SelectionState {
             return state;
         }
         case "clear": return { ...state, editingIds: [], anchorId: null, activeId: null };
+        // A Shot List selects its clips in display order. Clips not shown are left out.
+        case "replace": {
+            const wanted = new Set(action.ids);
+            const editingIds = action.orderedIds.filter((id) => wanted.has(id));
+            return { editingIds, anchorId: editingIds[0] ?? null, activeId: editingIds.at(-1) ?? null };
+        }
         case "reconcile": {
             const existing = new Set(action.existingIds), visible = new Set(action.visibleIds);
             const editingIds = state.editingIds.filter((id) => existing.has(id) && visible.has(id));

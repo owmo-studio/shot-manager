@@ -1,0 +1,157 @@
+// Export Context and Shot List: synthetic flat Libraries and disposable destinations only; never user settings.
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { join, resolve } = require('node:path');
+const execute = require('node:util').promisify(require('node:child_process').execFile);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) return; await sleep(10); } throw new Error('Export timed out'); }
+(async () => {
+    const root = await fs.realpath(await fs.mkdtemp(join(require('node:os').tmpdir(), 'shot-manager-sync-')));
+    let queue, catalogue, scanner;
+    try {
+        const entry = join(root, 'entry.ts');
+        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts','shared/shotList.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
+        const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
+        const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
+        loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
+        const { LibrarySync, LibraryCatalogue, ShotScanner, IngestQueue, inspectLibrary, emptyVideoMetadata, rsyncFile, resolveTimecodeFields, resolveFormatter, validateLibraryMetadata, exportPath, VideoFingerprintStore, readExportOwner } = loaded.exports;
+        const library = join(root, 'library'), cache = join(root, 'cache'), destination = join(root, 'destination');
+        for (const path of [library, cache, destination]) await fs.mkdir(path);
+        const fingerprints = new VideoFingerprintStore();
+        const fixtureSources = await Promise.all(['aaaa', 'bbbb'].map(async (content, index) => {
+            const path = join(root, `source-${index}.mp4`);
+            if (index === 0) await execute('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=size=32x32:rate=30000/1001',
+                '-frames:v', '3', '-c:v', 'libx264', '-timecode', '00:00:59;29', path]);
+            else await fs.writeFile(path, content);
+            return { path, fingerprint: await fingerprints.identify(path, new AbortController().signal) };
+        }));
+        const ids = fixtureSources.map(source => source.fingerprint.value);
+        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',framing:'Full-screen interface.',angle:null};
+        for (const id of ids) {
+            const metadata = { id, fingerprint: fixtureSources[ids.indexOf(id)].fingerprint, originalFilename: `Camera-${id[0]}.MP4`, bytes: (await fs.stat(fixtureSources[ids.indexOf(id)].path)).size,
+                recordedAt: '2026-11-01T10:00:00Z', dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1,
+                metadata: emptyVideoMetadata(), warnings: [], identity: null, project: null, scene: '', sequence:'',shot:'',take:null,camera:'',rank:null,notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
+            await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
+            await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
+            const result = loaded.exports.emptyTranscript(id, 100);
+            if (id === ids[0]) Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+                recognition: { transcription: [{ text: 'Hello', tokens: [{ text: ' Hello', t_dtw: 1 }] }] } });
+            else Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+                recognition: { transcription: [{ text: '[BLANK_AUDIO]', tokens: [{ text: ' [BLANK_AUDIO]', t_dtw: 1 }] }] } });
+            await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
+            // The first clip has a playable proxy, so its frame images can be extracted.
+            if (id === ids[0]) await fs.copyFile(fixtureSources[0].path, join(library, `${id}.proxy.mov`));
+            else await fs.writeFile(join(library, `${id}.proxy.mov`), `proxy-${id[0]}`);
+            require('./insights-fixture.cjs').completeAnalysis(library,id);
+            if (id === ids[0]) {
+                const location = join(library,id+'.insights.json');
+                const insights = JSON.parse(await fs.readFile(location,'utf8'));
+                insights.visual.result.frames = [detailFrame];
+                await fs.writeFile(location,JSON.stringify(insights));
+            }
+            await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
+        }
+        const original = new Map(await Promise.all((await fs.readdir(library)).map(async name => [name, await fs.readFile(join(library, name))])));
+        const inspect = () => inspectLibrary(library);
+        scanner = new ShotScanner(join(cache, 'thumbnails'), undefined, join(cache, 'metadata.json'));
+        queue = new IngestQueue(scanner, async () => library, inspect);
+        await queue.status();
+        catalogue = new LibraryCatalogue(scanner, async () => library, inspect, queue, join(cache, 'catalogue.json'), join(cache, 'library', 'thumbnails'));
+        let gate, entered, fail = false, aborts = 0, holdProxy = false;
+        const sync = new LibrarySync(catalogue, scanner, queue, inspect, async (...args) => {
+            if (gate && (!holdProxy || args[0].endsWith('.proxy.mov'))) { entered?.(); await new Promise((resolve, reject) => {
+                const abort = () => { aborts++; reject(new Error('Stopped fixture')); };
+                args[2].addEventListener('abort', abort, { once: true });
+                gate = () => { args[2].removeEventListener('abort', abort); gate = undefined; resolve(); };
+            }); }
+            if (fail) { fail = false; throw new Error('Synthetic transfer failure'); }
+            return rsyncFile(...args);
+        });
+        const exists = async path => fs.access(path).then(() => true, () => false);
+        const idle = () => until(async () => !(await queue.status()).active);
+        const noErrors = async () => assert.deepEqual((await queue.status()).errors ?? [], [], 'Export jobs succeed');
+        const exportTo = async (folder, selected, contents) => {
+            const choice = await sync.choose(folder);
+            const review = await sync.preview(selected, choice.token, contents);
+            await sync.submit(review.token, selected); await idle(); await noErrors();
+            return review;
+        };
+        const readDigest = async folder => JSON.parse(await fs.readFile(join(folder, 'Context', 'digest.json'), 'utf8'));
+        const contextFolder = join(root, 'context'), fullFolder = join(root, 'full'), mixedFolder = join(root, 'mixed');
+        for (const path of [contextFolder, fullFolder, mixedFolder]) await fs.mkdir(path);
+
+        // A Context export writes only Context/, without copying media.
+        let review = await exportTo(contextFolder, ids, 'context');
+        assert.equal(review.contents, 'context');
+        assert.deepEqual(review.clips.map(clip => [clip.bytes, clip.mode, clip.outputFilename]), [[0, 'new', undefined], [0, 'new', undefined]], 'Nothing is copied, so nothing is sized');
+        assert.deepEqual(await fs.readdir(contextFolder), ['Context'], 'No Media/ folder, source, proxy, subtitles or Resolve CSV');
+        let digest = await readDigest(contextFolder);
+        assert.equal(digest.contents, 'context');
+        assert.match(digest.readingOrder.join('\n'), /no media was copied/);
+        assert.match(digest.conventions.shotList, /Context\/shot-list\.json/);
+        assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort());
+        assert.deepEqual(digest.clips[ids[0]].paths, { media: null, proxy: null, subtitles: null, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
+        assert.deepEqual(await fs.readFile(join(contextFolder, 'Context', 'Transcripts', `${ids[0]}.json`)), original.get(`${ids[0]}.transcript.json`));
+        assert.deepEqual(await fs.readdir(join(contextFolder, 'Context', 'Frames', ids[0])), ['000000000.jpg', 'thumb.jpg'], 'Frames come from the Library proxy');
+        assert.equal(digest.clips[ids[0]].time.startTimecode, '00:00:59;29', 'Timing is read from the Library source');
+        assert.doesNotMatch(digest.clips[ids[0]].warnings.join('\n'), /subtitle/, 'No subtitle warning where subtitles are never written');
+
+        // Exporting one clip again keeps the other clips, whose media was never copied.
+        await fs.writeFile(join(contextFolder, 'Context', 'shot-list.json'), JSON.stringify({ shots: [ids[0]] }));
+        review = await exportTo(contextFolder, [ids[0]], 'context');
+        assert.equal(review.clips[0].mode, 'replace');
+        digest = await readDigest(contextFolder);
+        assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort(), 'A Context export never drops clips for missing media');
+        assert.ok(await exists(join(contextFolder, 'Context', 'Transcripts', `${ids[1]}.json`)), "Other clips' transcripts are kept");
+        assert.ok(await exists(join(contextFolder, 'Context', 'shot-list.json')), 'The Shot List is never removed');
+        assert.deepEqual(await fs.readdir(contextFolder), ['Context']);
+
+        // A clip whose transcript was removed from a Context export is dropped, as missing media drops one in a full export.
+        await fs.unlink(join(contextFolder, 'Context', 'Transcripts', `${ids[1]}.json`));
+        await exportTo(contextFolder, [ids[0]], 'context');
+        assert.deepEqual(Object.keys((await readDigest(contextFolder)).clips), [ids[0]]);
+        assert.equal(await exists(join(contextFolder, 'Context', 'Frames', ids[1])), false, "A dropped clip's frames are removed");
+
+        // The two kinds never share a folder.
+        let choice = await sync.choose(contextFolder);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'full'), /holds a Context export/);
+        await assert.rejects(sync.preview([ids[0]], choice.token), /holds a Context export/, 'Full is the default');
+        await exportTo(fullFolder, [ids[0]], 'full');
+        digest = await readDigest(fullFolder);
+        assert.equal(digest.contents, 'full');
+        assert.equal(digest.clips[ids[0]].paths.media, `Media/${ids[0]}.mp4`);
+        assert.ok(await exists(join(fullFolder, 'Media', 'Metadata', 'resolve-import.csv')));
+        choice = await sync.choose(fullFolder);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        // A folder that already has Media/, even without a digest, is not a Context folder.
+        await fs.mkdir(join(mixedFolder, 'Media'));
+        choice = await sync.choose(mixedFolder);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        // Media/ appearing after review stops the Context export before it writes.
+        await fs.rmdir(join(mixedFolder, 'Media'));
+        review = await sync.preview([ids[0]], choice.token, 'context');
+        await fs.mkdir(join(mixedFolder, 'Media'));
+        await assert.rejects(sync.submit(review.token, [ids[0]]), /must not contain Media/);
+        assert.deepEqual(await fs.readdir(mixedFolder), ['Media']);
+        // A digest written before Context exports, without contents, counts as a full export.
+        const legacy = await readDigest(fullFolder); delete legacy.contents;
+        await fs.writeFile(join(fullFolder, 'Context', 'digest.json'), JSON.stringify(legacy));
+        choice = await sync.choose(fullFolder);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        assert.equal((await sync.preview([ids[0]], choice.token, 'full')).contents, 'full');
+        for (const [name, bytes] of original) assert.deepEqual(await fs.readFile(join(library, name)), bytes, 'Library remains unchanged');
+
+        // Shot List parsing and matching.
+        const { parseShotList, matchShotList } = loaded.exports;
+        assert.deepEqual(parseShotList(JSON.stringify({ shots: [ids[0], { id: ids[1].slice(0, 8).toUpperCase() }, ids[0], 'not-a-clip'] })), [ids[0], ids[1].slice(0, 8)], 'Order kept, duplicates and non-fingerprints dropped');
+        assert.deepEqual(parseShotList(JSON.stringify([ids[1]])), [ids[1]]);
+        assert.deepEqual(parseShotList(`Scene 1: ${ids[1].slice(0, 8)} then\n${ids[0]}`), [ids[1].slice(0, 8), ids[0]], 'Plain text works too');
+        assert.throws(() => parseShotList(JSON.stringify({ picks: [] })), /"shots" list/);
+        const match = matchShotList([ids[0].slice(0, 8), 'ffffffff', ids[1]], ids);
+        assert.deepEqual(match, { ids: [ids[0], ids[1]], missing: ['ffffffff'], ambiguous: [] });
+        assert.deepEqual(matchShotList(['abcdef12'], ['abcdef1200', 'abcdef1299']).ambiguous, ['abcdef12']);
+        console.log('PASS: Context exports write only Context/, keep clips without media, drop clips whose transcript is gone, never share a folder with full exports, and Shot Lists match full or prefix fingerprints.');
+    } finally {
+        await queue?.close(); await catalogue?.close(); await scanner?.close(); await fs.rm(root, { recursive: true, force: true });
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });

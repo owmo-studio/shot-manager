@@ -28,12 +28,14 @@ async function directoryIdentity(path: string) {
 export async function inspectExportDirectories(root: string): Promise<ExportDirectories> {
     return Object.fromEntries(await Promise.all(exportDirectories.map(async name => [name, await directoryIdentity(join(root, name))]))) as ExportDirectories;
 }
-export async function checkExportDirectories(root: string, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>, subtitles = false) {
+// A Context export creates only Context/ and its folders. Media/ must stay absent there.
+export async function checkExportDirectories(root: string, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>, subtitles = false, media = true) {
     for (const name of exportDirectories) {
         const path = join(root, name);
         let identity = await directoryIdentity(path);
         if (expected[name] && identity !== expected[name]) throw new Error('Export folder changed. Review Export again.');
-        const createDirectory = create && (name !== 'Media/Subtitles' || subtitles);
+        if (!media && name.startsWith('Media') && identity) throw new Error('A Context export folder must not contain Media/. Choose another destination.');
+        const createDirectory = create && (name !== 'Media/Subtitles' || subtitles) && (media || !name.startsWith('Media'));
         if (!identity && createDirectory) {
             await beforeCreate?.();
             try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
