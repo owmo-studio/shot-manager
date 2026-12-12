@@ -2,8 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
-## Unreleased
+## 0.10.0 - 2026-12-12
 
+- **Shot Role** marks each clip as **A – Story** (A-roll), **B – Overlay** (B-roll) or **EST – Setting** (establishing). Set it in the metadata panel, which now reads Take | Camera + 🔊 | Role | Rank, and see it as a chip beside each card's Rank. When no Role is set, analysis suggests A-roll or B-roll from how much of the clip is speech. A suggestion shows dashed, with a ✓ to accept it. The digest gives each clip, take and angle its role, says whether a person set it or Shot Manager suggested it, and tells the agent how to use each role. The Resolve CSV gains a Role column, and older digests and CSVs still merge.
+- **Each shot card shows one status:** Failed (red), Working (grey with a pulse and progress bar), Queued (grey with a lock), Changes pending (yellow), Synced (blue, Import only) or none. Selection uses a border in the card's own colour. Commit progress is cyan.
+- **Failures are actionable.** A red **!** on the card opens **Retry proxy** or **Retry analysis**, **Show in log** and, for Commit and Export failures, **Dismiss**. Commit failures now show in Import. The Filter panel has a **Status** drop-down, and shot names in Session diagnostics select the shot. Informational metadata warnings go to Diagnostics only, and a clip with no video stream or unreadable metadata counts as Failed.
 - **Advanced → Export Agent Context** opens the Export dialog for the selected Library shots and writes only the agent context: the digest, transcripts and frames, without source or proxy media. The dialog says so, and its folder stays separate from an Export with media. The **Export Context only** checkbox is gone from the Export dialog, so **Export** always exports media and context together.
 - **Advanced → Select by Shot List** replaces the **Import Shot List** button in Library. It selects the shots a Shot List names, such as the agent's `Context/shot-list.json`, and imports or writes nothing. The digest's Shot List convention now uses the new name.
 
