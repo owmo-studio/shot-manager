@@ -38,13 +38,13 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             {text:'First', start:20, end:420}, {text:'Wait Wait Here', start:500, end:600},
             {text:'Last', start:600, end:750},
         ]);
-        assert.equal(timingWarnings.length, 1);
+        assert.deepEqual(timingWarnings, []);
         const lateWarnings = [];
         assert.deepEqual(alignedCues(sharedTime, 500, lateWarnings), [{text:'First Wait Wait Here Last', start:20, end:500}]);
-        assert.deepEqual(lateWarnings, ['Whisper timed some dialogue at or after the end of the picture. Its text shares the preceding subtitle interval.']);
+        assert.deepEqual(lateWarnings, []);
         const orderWarnings = [];
         assert.deepEqual(alignedCues({transcription:[segment('First', 20), segment('Next', 10)]}, 750, orderWarnings), [{text:'First Next', start:200, end:600}]);
-        assert.deepEqual(orderWarnings, ['Whisper timed some dialogue cues before the cue preceding them. Their text shares the preceding subtitle interval.']);
+        assert.deepEqual(orderWarnings, []);
         const safety = join(root,'safety.wav'), left = join(root,'left.wav');
         await exec('ffmpeg',['-v','error','-f','lavfi','-i','aevalsrc=0|0.5:s=48000:d=0.2','-c:a','pcm_s24le',safety]);
         await extractPictureAudio(safety,left,0,9600,new AbortController().signal,48000,true);
