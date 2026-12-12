@@ -105,6 +105,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
+        // The fixture transcript covers 100 ms and "Hello" fills most of it, so the clip reads as mostly speech.
+        assert.equal(exported.attributes.role, 'a-roll'); assert.equal(exported.attributes.roleSource, 'suggested', 'Mostly speech suggests A-roll when no Role is set');
+        assert.equal(take.role, 'a-roll'); assert.equal(take.angles.unassigned.role, 'a-roll');
+        assert.deepEqual(digest.roles, { 'a-roll': 1, 'b-roll': 0, establishing: 0, unassigned: 0 }); assert.match(digest.conventions.roles, /a-roll carries the story/);
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
         assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
@@ -267,15 +271,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.unlink(join(destination,'Media','Proxy'));await fs.rename(join(destination,'Media','Proxy-saved'),join(destination,'Media','Proxy'));
         // Formatting preserves multiline/quoted values and source format, including blank fields.
         const full=validateLibraryMetadata(JSON.parse(original.get(`${ids[0]}.metadata.json`)),ids[0]);
-        Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',notes:'First line\nSecond \"quoted\" line',tags:['b-roll','synth']});
+        Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',role:'b-roll',notes:'First line\nSecond \"quoted\" line',tags:['synth']});
         const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`Media/${ids[0]}.mov`);
         const csvFixture=join(root,'format.csv'),csvText=resolveFormatter.manifest([formatted],destination);
         assert.ok(csvText.startsWith('File Name,Clip Directory,Clip Name,'),'Resolve matching headers are plain text');
         assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Notes','Tags'],'Headers use the Shot Manager field labels');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'b-roll, synth');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B-roll');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
@@ -297,7 +301,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         ].join('\n'), csvFixture]);
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
-        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],csvRow,'Unrelated quoted/multiline rows survive merging');
+        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],{...csvRow,Role:''},'Unrelated quoted/multiline rows survive merging; the old layout had no Role column');
         const updated={...formatted,fields:{...formatted.fields,Notes:'Updated, "quoted"\nnotes',Rank:''}};
         await fs.writeFile(csvFixture,resolveFormatter.manifest([updated],destination,combined));
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);

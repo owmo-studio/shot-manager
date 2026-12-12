@@ -9,6 +9,25 @@ export const GROUPING_MAX_LENGTH = 128;
 export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording', W: 'Audio' } as const;
 export const rankLabels = { preferred: 'Preferred', approved: 'Approved', fallback: 'Fallback' } as const;
 export type ClipRank = keyof typeof rankLabels | null;
+// How a shot can be used in the edit. Letters show on cards; the descriptor follows in the drop-down.
+export const roleLabels = { 'a-roll': { letter: 'A', title: 'Story' }, 'b-roll': { letter: 'B', title: 'Overlay' }, establishing: { letter: 'EST', title: 'Setting' } } as const;
+export type ClipRole = keyof typeof roleLabels;
+// Speech covering at least this share of a picture clip suggests A-roll; under the lower share, B-roll.
+export const ROLE_SPEECH_SHARE = { aRoll: 0.3, bRoll: 0.08 } as const;
+// A suggestion only: a Role someone set always wins, and an audio-only clip or one in between gets none.
+// Establishing is never suggested, because speech alone cannot tell a wide opener from other cover.
+export function suggestRole(speechShare: number | null | undefined, audioOnly = false): ClipRole | null {
+    if (audioOnly || speechShare === null || speechShare === undefined || !Number.isFinite(speechShare)) return null;
+    if (speechShare >= ROLE_SPEECH_SHARE.aRoll) return 'a-roll';
+    if (speechShare < ROLE_SPEECH_SHARE.bRoll) return 'b-roll';
+    return null;
+}
+// The share of the clip's duration covered by recognized speech cues, from 0 to 1.
+export function speechShare(cues: { start: number; end: number }[], durationMs: number) {
+    if (!(durationMs > 0)) return 0;
+    const spoken = cues.reduce((total, cue) => total + Math.max(0, Math.min(cue.end, durationMs) - Math.max(cue.start, 0)), 0);
+    return Math.min(1, spoken / durationMs);
+}
 export type ClipCamera = keyof typeof cameraLabels | '';
 export type TagField = typeof TAG_FIELDS[number];
 export interface ClipAttributes {
@@ -23,6 +42,7 @@ export interface ClipAttributes {
     camera: ClipCamera;
     rank: ClipRank;
     // Stored only when set, so older Library records and receipts keep their signatures.
+    role?: ClipRole;
     primaryAudio?: true;
 }
 export type ShotOrganization = ClipAttributes;
@@ -35,7 +55,7 @@ export type OrganizationAction =
     | { field: TagField; operation: 'add' | 'remove'; value: string }
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
-    | { field: 'sequence' | 'shot' | 'take' | 'camera' | 'rank'; operation: 'set'; value: string }
+    | { field: 'sequence' | 'shot' | 'take' | 'camera' | 'rank' | 'role'; operation: 'set'; value: string }
     | { field: 'primaryAudio'; operation: 'set'; value: 'true' | '' }
     | { field: 'all' | TagField; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null });
@@ -54,11 +74,12 @@ export function validateClipAttributes(value: unknown): ClipAttributes {
         !(data.take === null || (typeof data.take === 'number' && Number.isSafeInteger(data.take) && data.take >= 1)) ||
         !(data.camera === '' || (typeof data.camera === 'string' && Object.hasOwn(cameraLabels, data.camera))) ||
         !(data.rank === null || (typeof data.rank === 'string' && Object.hasOwn(rankLabels, data.rank))) ||
+        !(data.role === undefined || (typeof data.role === 'string' && Object.hasOwn(roleLabels, data.role))) ||
         !(data.primaryAudio === undefined || typeof data.primaryAudio === 'boolean') ||
         'group' in data || 'rating' in data) throw new Error('Invalid Library attributes.');
     return { identity: data.identity, project: data.project, scene: data.scene, notes: data.notes, tags: [...data.tags],
         sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank,
-        ...(data.primaryAudio ? { primaryAudio: true } : {}) } as ClipAttributes;
+        ...(data.role ? { role: data.role } : {}), ...(data.primaryAudio ? { primaryAudio: true } : {}) } as ClipAttributes;
 }
 
 export function normalizeGroupingText(value: string): string {
@@ -114,6 +135,7 @@ export function validateOrganizationAction(action: OrganizationAction): Organiza
     if (action.operation === 'set' && typeof action.value === 'string') {
         if (action.field === 'camera' && (!action.value || Object.hasOwn(cameraLabels, action.value))) return action;
         if (action.field === 'rank' && (!action.value || Object.hasOwn(rankLabels, action.value))) return action;
+        if (action.field === 'role' && (!action.value || Object.hasOwn(roleLabels, action.value))) return action;
         if (action.field === 'primaryAudio' && (action.value === '' || action.value === 'true')) return action;
         if (action.field === 'take' && (!action.value || (/^[0-9]+$/.test(action.value) && Number.isSafeInteger(Number(action.value)) && Number(action.value) >= 1))) return action;
     }

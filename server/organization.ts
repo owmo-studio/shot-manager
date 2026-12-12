@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyOrganization, emptyVocabulary, normalizeOption, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
-import type { ClipAttributes, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
+import type { ClipAttributes, ClipRole, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
 import type { VideoFingerprint } from '../shared/shots';
@@ -181,6 +181,9 @@ export class OrganizationStore {
                 else if (action.field === 'take') record.data.take = action.value ? Number(action.value) : null;
                 else if (action.field === 'camera') record.data.camera = action.value as ClipAttributes['camera'];
                 else if (action.field === 'rank') record.data.rank = action.value as ClipAttributes['rank'] || null;
+                else if (action.field === 'role') {
+                    if (action.value) record.data.role = action.value as ClipRole; else delete record.data.role;
+                }
                 else if (action.field === 'primaryAudio') {
                     if (action.value) record.data.primaryAudio = true; else delete record.data.primaryAudio;
                 }

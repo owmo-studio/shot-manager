@@ -6,6 +6,7 @@ export type LibraryAttributeField = keyof ClipAttributes;
 
 function value(attributes: ClipAttributes | undefined, field: LibraryAttributeField) {
     if (field === 'primaryAudio') return attributes?.primaryAudio === true;
+    if (field === 'role') return attributes?.role ?? null;
     if (attributes) return attributes[field];
     return field === 'identity' || field === 'project' || field === 'rank' || field === 'take' ? null : field === 'tags' ? [] : '';
 }
