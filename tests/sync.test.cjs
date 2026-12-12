@@ -285,20 +285,23 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         ]) assert.deepEqual(resolveTimecodeFields(start,rate,frames), {'Start TC':start,'End TC':end});
         assert.deepEqual(resolveTimecodeFields('00:01:00;01',30000/1001,3),{});
         const other=resolveFormatter.clip(validateLibraryMetadata(JSON.parse(original.get(`${ids[1]}.metadata.json`)),ids[1]),'mp4');
-        // The 14-column format shipped before timecode matching. Preserve every pre-existing field.
+        // The format shipped before timecode matching used Resolve's built-in field names. Rows in it
+        // carry over by column name, so every pre-existing field survives the merge.
         const {stdout: legacyManifest} = await execute('python3', ['-c', [
             'import csv, sys',
             'rows = csv.DictReader(open(sys.argv[1], newline="", encoding="utf-8"))',
-            'writer = csv.DictWriter(sys.stdout, [c for c in rows.fieldnames if c not in ("Start TC", "End TC")], extrasaction="ignore")',
-            'writer.writeheader(); writer.writerows(rows)',
+            'fields = ["File Name", "Clip Directory", "Clip Name", "Description", "Scene", "Camera #", "Good Take", "Comments", "Keywords", "Identity", "Project", "Sequence", "Shot", "Take", "Camera", "Rank"]',
+            'writer = csv.DictWriter(sys.stdout, fields, extrasaction="ignore")',
+            'writer.writeheader()',
+            'for row in rows: writer.writerow({**row, "Description": row["Scene"], "Scene": "", "Camera #": "", "Good Take": "", "Comments": row["Notes"], "Keywords": row["Tags"]})',
         ].join('\n'), csvFixture]);
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
         assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],csvRow,'Unrelated quoted/multiline rows survive merging');
-        const updated={...formatted,fields:{...formatted.fields,Comments:'Updated, "quoted"\nnotes',Rank:''}};
+        const updated={...formatted,fields:{...formatted.fields,Notes:'Updated, "quoted"\nnotes',Rank:''}};
         await fs.writeFile(csvFixture,resolveFormatter.manifest([updated],destination,combined));
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
-        assert.equal(changedRows[0].Comments,updated.fields.Comments);assert.equal(changedRows[0].Rank,'','Blank fields clear previous values');
+        assert.equal(changedRows[0].Notes,updated.fields.Notes);assert.equal(changedRows[0].Rank,'','Blank fields clear previous values');
         assert.deepEqual(changedRows[1],cumulative[1],'Updating a filename keeps other rows');
         full.rank='fallback';assert.equal(resolveFormatter.clip(full,'mov').fields.Rank,'fallback');
         const renamed = resolveFormatter.clip({ ...full, originalFilename: 'Renamed clip.MOV' }, 'mov');

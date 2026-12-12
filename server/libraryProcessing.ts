@@ -215,10 +215,17 @@ export class ProcessingStore {
                 const proxy = join(location.path, shot.id + '.proxy.mov');
                 const identity = await proxyIdentity(proxy);
                 scratch = await createAnalysisScratch();
+                // Earlier outputs are only a checkpoint to resume from. Right after a Rebuild clears them,
+                // another Mac's SMB cache can still list a file that is gone: start fresh instead of failing.
                 const existing = async (role: 'insights' | 'transcript') => {
                     if (!await processingFileIdentity(join(location.path, shot.id + '.' + role + '.json'))) return;
-                    const asset = await readLibraryAsset(location, shot.id, role, 'json', transcriptSizeLimit);
-                    return JSON.parse(asset.bytes.toString('utf8'));
+                    try {
+                        const asset = await readLibraryAsset(location, shot.id, role, 'json', transcriptSizeLimit);
+                        return JSON.parse(asset.bytes.toString('utf8'));
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+                        throw error;
+                    }
                 };
                 const previous: Insights | undefined = await existing('insights');
                 let transcript: TranscriptResult | undefined;
