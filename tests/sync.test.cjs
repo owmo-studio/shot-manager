@@ -301,7 +301,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         ].join('\n'), csvFixture]);
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
-        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],csvRow,'Unrelated quoted/multiline rows survive merging');
+        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],{...csvRow,Role:''},'Unrelated quoted/multiline rows survive merging; the old layout had no Role column');
         const updated={...formatted,fields:{...formatted.fields,Notes:'Updated, "quoted"\nnotes',Rank:''}};
         await fs.writeFile(csvFixture,resolveFormatter.manifest([updated],destination,combined));
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
