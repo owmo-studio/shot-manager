@@ -54,6 +54,8 @@ function transientRead(error: unknown) {
 // Refreshes run every 10 s, so a transient read is reported after about 2 minutes of failures.
 const TRANSIENT_READ_LIMIT = 12;
 const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
+type ReprocessEntry = { id: string; filename: string; source: string; path: string };
+type ReprocessResult = { cleared: number; skipped: { filename: string; reason: string }[] };
 const MAX_REPROCESS_REVIEWS = 8;
 
 export class LibraryCatalogue {
@@ -81,7 +83,7 @@ export class LibraryCatalogue {
     private staged = new Map<string, StagedReplacement>();
     private stagedLibrary?: LibraryLocation;
     // Keyed by token, so an overlapping review cannot replace the token another request returned.
-    private reprocessReviews = new Map<string, { location: LibraryLocation; generation: number; created: number; entries: { id: string; filename: string; source: string; reviewed: string }[] }>();
+    private reprocessReviews = new Map<string, { location: LibraryLocation; generation: number; created: number; entries: ReprocessEntry[] }>();
     private transfer = rsyncFile;
     private removeAsset = unlink;
     private deleteJobs = Promise.resolve();
@@ -555,38 +557,39 @@ export class LibraryCatalogue {
         if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('The Library folder or mounted volume changed.');
     }
 
+    // The review only checks app state, so a large selection opens at once. Each shot's files are
+    // checked inside the background job, just before its outputs are cleared.
     async previewReprocess(ids: string[]) {
         if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Select Library shots to reprocess.');
         const generation = this.queue.workRevision;
         const collection = await this.snapshot();
-        const location = await this.inspect();
+        const location = await this.inspect(); // One check that the Library volume is mounted.
         if (collection.error || collection.libraryPath !== location.path || JSON.stringify(this.stagedLibrary) !== JSON.stringify(location))
             throw new Error('Refresh the Library before reprocessing shots.');
         const shots = new Map(collection.shots.map(shot => [shot.id, shot]));
-        const entries = [];
+        const entries: ReprocessEntry[] = [], skipped: { id: string; filename: string; reason: string }[] = [];
         for (const id of ids) {
             const shot = shots.get(id);
-            if (!shot?.available || !shot.editable || !shot.relativePath || shot.pendingProxy)
-                throw new Error('Select available shots. Finish active work and Commit or Revert any staged proxy first.');
-            const reviewed = await reviewProcessingReset(location, id, shot.relativePath);
-            if (await readExportOwner(shot.filePath) !== id) throw new Error('The Library source does not match the selected shot.');
-            const { metadata } = await readLibraryMetadata(location, id);
-            entries.push({ id, filename: metadata.originalFilename, source: shot.relativePath, reviewed });
+            const reason = !shot ? 'Not in the Library.' : !shot.available || !shot.relativePath ? 'Source unavailable.'
+                : !shot.editable || !this.scanner.canEditLibrary([id]) ? 'Busy with other work.'
+                : shot.pendingProxy ? 'Commit or Revert its staged proxy first.' : null;
+            if (reason) skipped.push({ id, filename: shot?.filename ?? id.slice(0, 8), reason });
+            else entries.push({ id, filename: shot!.filename, source: shot!.relativePath!, path: shot!.filePath! });
         }
-        await this.validateLocation(location);
-        if (!this.scanner.canEditLibrary(ids) || generation !== this.queue.workRevision) throw new Error('Shots changed. Review Rebuild Shot Outputs again.');
+        if (!entries.length) throw new Error(`None of the selected shots can be rebuilt now. ${skipped[0]?.reason ?? ''}`.trim());
         const token = randomUUID(), created = Date.now();
         // Each dialog keeps the token it was given, even when two reviews overlap, as with React's
         // development double effect. Expired and surplus reviews are dropped; each still revalidates on submit.
         for (const [key, review] of this.reprocessReviews) if (created - review.created > REPROCESS_REVIEW_LIFETIME) this.reprocessReviews.delete(key);
         this.reprocessReviews.set(token, { location, entries, generation, created });
         for (const key of [...this.reprocessReviews.keys()].slice(0, -MAX_REPROCESS_REVIEWS)) this.reprocessReviews.delete(key);
-        return { token, clips: entries.map(({ id, filename }) => ({ id, filename })) };
+        return { token, clips: entries.map(({ id, filename }) => ({ id, filename })), skipped: skipped.map(({ filename, reason }) => ({ filename, reason })) };
     }
+
     // Rebuild runs like Library Delete: the request returns once the shots are locked, and the
     // removal continues in the background, reported in Diagnostics.
     startReprocess(token: string, ids: string[], kinds: readonly ProcessingKind[] = processingKinds,
-        onProgress?: (progress: ReprocessProgress) => void): Promise<{ shots: number; done: Promise<{ cleared: number }> }> {
+        onProgress?: (progress: ReprocessProgress) => void): Promise<{ shots: number; done: Promise<ReprocessResult> }> {
         if (!kinds.length || kinds.some(kind => !processingKinds.includes(kind)) || new Set(kinds).size !== kinds.length)
             return Promise.reject(new Error('Choose which outputs to rebuild.'));
         const review = this.reprocessReviews.get(token);
@@ -597,15 +600,19 @@ export class LibraryCatalogue {
         if (entries.length !== selected.size) return Promise.reject(new Error('Invalid reviewed shot selection.'));
         this.reprocessReviews.delete(token);
         return this.serialize(async () => {
-            if (this.state.path !== review.location.path || entries.some(entry => this.staged.has(entry.id)) ||
-                review.generation !== this.queue.workRevision || !this.scanner.canEditLibrary(ids))
-                throw new Error('Shots changed or are in use. Review Rebuild Shot Outputs again.');
+            if (this.state.path !== review.location.path || review.generation !== this.queue.workRevision)
+                throw new Error('Work was stopped or the Library changed. Review Rebuild Shot Outputs again.');
             if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
-            this.scanner.lockLibraryCommit(ids, 'rebuild');
+            // Shots that became busy since the review are left out, not the whole batch.
+            const ready = entries.filter(entry => !this.staged.has(entry.id) && this.scanner.canEditLibrary([entry.id]));
+            if (!ready.length) throw new Error('The selected shots are busy. Review Rebuild Shot Outputs again.');
+            const readyIds = ready.map(entry => entry.id);
+            this.scanner.lockLibraryCommit(readyIds, 'rebuild');
             this.changed();
-            const done = this.deleteJobs.then(() => this.runReprocess(token, review, entries, ids, kinds, onProgress));
+            const busy = entries.filter(entry => !readyIds.includes(entry.id)).map(entry => ({ filename: entry.filename, reason: 'Busy with other work.' }));
+            const done = this.deleteJobs.then(() => this.runReprocess(token, review, ready, readyIds, kinds, busy, onProgress));
             this.deleteJobs = done.then(() => undefined, () => undefined);
-            return { shots: entries.length, done };
+            return { shots: ready.length, done };
         });
     }
 
@@ -615,50 +622,56 @@ export class LibraryCatalogue {
         return this.startReprocess(token, ids, kinds, onProgress).then(job => job.done);
     }
 
-    private async runReprocess(token: string, review: { location: LibraryLocation; generation: number }, entries: { id: string; filename: string; source: string; reviewed: string }[],
-        ids: string[], kinds: readonly ProcessingKind[], onProgress?: (progress: ReprocessProgress) => void) {
+    // Each shot is checked and cleared on its own: its source must still be the shot's file, and the
+    // exclusive source lock confirms no transfer or preview is reading it. A shot that fails is logged
+    // and skipped; a busy one gets one more try after the rest.
+    private async runReprocess(token: string, review: { location: LibraryLocation; generation: number }, entries: ReprocessEntry[],
+        ids: string[], kinds: readonly ProcessingKind[], skipped: ReprocessResult['skipped'], onProgress?: (progress: ReprocessProgress) => void): Promise<ReprocessResult> {
         const log = (message: string) => this.onDiagnostic?.('Rebuild Shot Outputs', message);
         const text = (error: unknown) => error instanceof Error ? error.message : String(error);
-        const total = entries.length, label = `${total} ${total === 1 ? 'shot' : 'shots'}`;
-        let attempted = false, checked = 0, cleared = 0;
-        const report = () => onProgress?.({ token, total, checked, cleared });
+        const total = entries.length + skipped.length, label = `${total} ${total === 1 ? 'shot' : 'shots'}`;
+        let checked = 0, cleared = 0, stopped: string | undefined;
+        const report = () => onProgress?.({ token, total: entries.length, checked, cleared });
+        const busy = (error: unknown) => /source is busy|Shot is in use/i.test(text(error));
         log(`Rebuild started: ${label} (${kinds.map(kind => kind === 'proxy' ? 'Proxy' : 'Analysis').join(', ')})`);
+        for (const item of skipped) log(`Skipped ${item.filename}: ${item.reason}`);
+        const clear = (entry: ReprocessEntry) => this.serialize(async () => {
+            // Serialized with scans so an older observation cannot restore a cleared result.
+            await this.validateLocation(review.location);
+            if (await readExportOwner(entry.path) !== entry.id) throw new Error('The Library source does not match this shot.');
+            const snapshot = await reviewProcessingReset(review.location, entry.id, entry.source);
+            await clearProcessingResults(review.location, entry.id, entry.source, snapshot, kinds);
+        });
+        const queue = entries.map(entry => ({ entry, retried: false }));
         try {
-            // Serialize with scans so an older observation cannot restore a cleared result.
-            return await this.serialize(async () => {
-                // Preflight every included shot before changing the first one.
-                for (const { id, source, reviewed } of entries) {
-                    await this.validateLocation(review.location);
-                    if (await reviewProcessingReset(review.location, id, source) !== reviewed)
-                        throw new Error('Library files changed. Review Rebuild Shot Outputs again.');
-                    checked++;
-                    report();
+            for (let index = 0; index < queue.length; index++) {
+                const { entry, retried } = queue[index];
+                if (this.queue.workRevision !== review.generation) stopped = 'Work was stopped.';
+                else if (this.deleteShutdown.signal.aborted) stopped = 'The app is closing.';
+                if (stopped) {
+                    for (const rest of queue.slice(index)) skipped.push({ filename: rest.entry.filename, reason: stopped });
+                    break;
                 }
-                for (const [index, entry] of entries.entries()) {
-                    await this.validateLocation(review.location);
-                    if (this.queue.workRevision !== review.generation) throw new Error('Work was stopped. Review Rebuild Shot Outputs again.');
-                    if (this.deleteShutdown.signal.aborted) throw new Error('The app is closing.');
-                    attempted = true;
-                    await clearProcessingResults(review.location, entry.id, entry.source, entry.reviewed, kinds);
+                // A busy shot waits a moment before its second and last try.
+                if (retried) await new Promise(resolve => setTimeout(resolve, 3000));
+                try {
+                    await clear(entry);
                     cleared++;
-                    report();
-                    log(`Cleared ${entry.filename} (${index + 1} of ${total})`);
+                    log(`Cleared ${entry.filename} (${cleared} of ${entries.length})`);
+                } catch (error) {
+                    if (!retried && busy(error)) { queue.push({ entry, retried: true }); continue; }
+                    skipped.push({ filename: entry.filename, reason: text(error) });
+                    log(`Skipped ${entry.filename}: ${text(error)}`);
                 }
-                log(`Rebuild queued: ${label} cleared`);
-                return { cleared };
-            });
-        } catch (error) {
-            if (!attempted) {
-                log(`Rebuild did not start. Nothing was changed: ${text(error)}`);
-                throw error;
+                checked++;
+                report();
             }
-            const message = `Cleared ${cleared} of ${total} shots. Check the Library before trying again. ${text(error)}`;
-            log(`Rebuild stopped: ${message}`);
-            throw new AppError(message, 'REPROCESS_INCOMPLETE', 'unknown');
+            log(`Rebuild ${stopped ? 'stopped' : 'finished'}: ${cleared} of ${label} cleared and queued${skipped.length ? `, ${skipped.length} skipped` : ''}${stopped ? `. ${stopped}` : ''}`);
+            return { cleared, skipped };
         } finally {
             // Keep the shots locked until the refresh has observed the cleared outputs. The inspector
-            // shows the preview again as soon as a shot unlocks, as it did when the dialog closed.
-            try { if (attempted) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`)); }
+            // shows the preview again as soon as a shot unlocks.
+            try { if (cleared) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`)); }
             finally { this.scanner.unlockIngest(ids); this.changed(); }
         }
     }

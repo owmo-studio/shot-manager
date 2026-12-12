@@ -48,6 +48,8 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
                 <ShotName name={clip.filename} />
             </ClipReviewRow>)}
         </ShotList>}
+        {!!review?.skipped?.length && <p className="mt-2 text-xs text-amber-300" title={review.skipped.map(item => `${item.filename}: ${item.reason}`).join('\n')}>
+            {review.skipped.length} selected {review.skipped.length === 1 ? 'shot is' : 'shots are'} left out: {review.skipped[0].reason}{review.skipped.length > 1 ? ' Hover for details.' : ''}</p>}
         {!review && !error && <p className="mt-3 text-sm">Checking selected shots…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
         <div className="mt-5 flex items-center justify-end gap-3">

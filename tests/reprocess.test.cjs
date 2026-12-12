@@ -60,6 +60,11 @@ async function until(test, message) {
         const shot = async () => (await catalogue.snapshot()).shots.find(item => item.id === id);
         const review = () => catalogue.previewReprocess([id]);
         const confirm = token => catalogue.submitReprocess(token, [id]);
+        // Files are checked per shot inside the job. A shot that fails is skipped and reported, not thrown.
+        const skippedWith = async (token, pattern) => {
+            const result = await confirm(token);
+            assert.equal(result.cleared, 0); assert.match(result.skipped[0]?.reason ?? '', pattern);
+        };
         const transcript = join(library, id + '.transcript.json');
         const originalTranscript = await fs.readFile(transcript);
         await catalogue.refresh();
@@ -92,14 +97,14 @@ async function until(test, message) {
         assert.ok(JSON.parse(await fs.readFile(sidecars[2])).queuedAt);
         // React's development double effect sends two reviews. A later one must not replace the token the dialog kept.
         const [full] = await Promise.all([review(), review()]);
-        assert.deepEqual(await confirm(full.token), {cleared:1});
+        assert.deepEqual(await confirm(full.token), {cleared:1, skipped:[]});
         for (const path of results) await assert.rejects(fs.stat(path), {code:'ENOENT'});
         for (const [index,path] of results.entries()) await fs.writeFile(path,previousResults[index]);
         for (const path of jobs) await fs.writeFile(path,previousFailure);
         for (const path of jobs) await fs.unlink(path);
         const staleSource = await review();
         await fs.writeFile(source, 'different footage');
-        await assert.rejects(confirm(staleSource.token), /changed/i);
+        await skippedWith(staleSource.token, /does not match/i);
         await fs.writeFile(source, original);
         const restored = await fs.stat(source);
         assert.equal(restored.ino, before.ino);
@@ -108,17 +113,17 @@ async function until(test, message) {
         const staleTranscript = await review();
         await fs.unlink(transcript);
         await fs.symlink(source, transcript);
-        await assert.rejects(confirm(staleTranscript.token), /invalid library file/i);
+        await skippedWith(staleTranscript.token, /invalid library file/i);
         assert.equal(await fs.readFile(target, 'utf8'), 'old');
         await fs.unlink(transcript); await fs.writeFile(transcript, originalTranscript);
         const remote = await review();
         await mod.exports.withSourceInUse(await inspect(), id, id + '.source.mp4', new AbortController().signal,
-            () => assert.rejects(confirm(remote.token), error => error.code === 'SHOT_IN_USE' && error.outcome === 'failed'));
+            () => skippedWith(remote.token, /busy/i));
         const record = join(library, id + '.transcribing.json');
         await fs.writeFile(record, JSON.stringify({version:1, requests:{}, error:'Previous attempt failed'}));
         const claim = await review();
         await fs.writeFile(record, JSON.stringify({version:1, requests:{}, claim:{until:Date.now()+90000,token:require('node:crypto').randomUUID()}}));
-        await assert.rejects(confirm(claim.token), /in use/i);
+        await skippedWith(claim.token, /in use/i);
         assert.deepEqual(await fs.readFile(transcript), originalTranscript);
         await fs.writeFile(record, JSON.stringify({version:1, requests:{}, error:'Previous attempt failed'}));
 
@@ -204,15 +209,13 @@ async function until(test, message) {
         assert.deepEqual(batch.clips.map(clip => clip.filename), ['Camera.mp4', 'Second.mp4']);
         await fs.writeFile(join(library, second.value + '.proxy.mov'), 'changed after review');
         const progress = [];
-        await assert.rejects(catalogue.submitReprocess(batch.token, ids, undefined, update => progress.push(update)), /changed/i);
-        assert.deepEqual(progress, [{token:batch.token, total:2, checked:1, cleared:0}]);
         assert.ok(await fs.stat(target));
         const subset = await catalogue.previewReprocess(ids);
         for (const invalid of [[], [id, id], [id, '0'.repeat(64)]]) {
             await assert.rejects(catalogue.submitReprocess(subset.token, invalid), /review/i);
         }
         await catalogue.update([id], {field:'scene', operation:'set', value:'pending local edit'});
-        assert.deepEqual(await confirm(subset.token), {cleared:1});
+        assert.deepEqual(await confirm(subset.token), {cleared:1, skipped:[]});
         await assert.rejects(confirm(subset.token), /review/i);
         for (const name of [target, transcript, record]) await assert.rejects(fs.stat(name), {code:'ENOENT'});
         assert.equal(await fs.readFile(join(library, second.value + '.proxy.mov'), 'utf8'), 'changed after review');
@@ -270,7 +273,7 @@ async function until(test, message) {
         const both = await catalogue.previewReprocess(ids);
         progress.length = 0;
         await catalogue.submitReprocess(both.token, ids, ['proxy','analysis'], update => progress.push(update));
-        assert.deepEqual(progress, [[1,0],[2,0],[2,1],[2,2]].map(([checked, cleared]) =>
+        assert.deepEqual(progress, [[1,1],[2,2]].map(([checked, cleared]) =>
             ({token:both.token, total:2, checked, cleared})));
         console.log('PASS: reviewed subset, stale inputs, peer transfers and claims, offline reset, local edits and legacy staged proxy recovery.');
     } finally { await close(); await fs.rm(root, { recursive: true, force: true }); }
