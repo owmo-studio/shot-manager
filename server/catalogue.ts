@@ -44,11 +44,11 @@ interface ReplacementCapture {
 interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
-// Read failures that a later refresh resolves on its own: a record read that timed out, or a
-// listed metadata file that was missing while another Mac replaced it.
+// Read failures that a later refresh resolves on its own: a record read that timed out, a metadata
+// file caught while another Mac replaced it, or an output caught while Rebuild cleared it.
 function transientRead(error: unknown) {
     if (error instanceof AppError && error.code === 'PROCESSING_RECORD_TIMEOUT') return true;
-    return error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && /^Library metadata is missing for shot /.test(error.message);
+    return error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT' && /^Library (metadata|insights|transcript) is missing for shot /.test(error.message);
 }
 
 // Refreshes run every 10 s, so a transient read is reported after about 2 minutes of failures.
