@@ -152,7 +152,7 @@ export async function readProcessing(location: LibraryLocation, id: string, kind
 
 export class ProcessingStore {
     constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: WorkerTask = 'proxy',
-        private reportFailure?: (message: string, filename: string) => void) {}
+        private reportFailure?: (message: string, filename: string, id: string) => void) {}
     async validate(location: LibraryLocation) {
         const actual = await this.inspect();
         if (actual.path !== location.path || actual.mount !== location.mount || actual.identity !== location.identity)
@@ -269,7 +269,7 @@ export class ProcessingStore {
                     basename(source), sourceIdentity.split(':').slice(0, 3).join(':')))) return false;
                 try { await clearAnalysisScratch(scratch); scratch = undefined; }
                 catch (error) { report.warnings.push('Temporary media cleanup: ' + String(error)); report.status = 'complete-with-warnings'; await publish('insights', report); }
-                for (const warning of report.warnings) this.reportFailure?.(warning, shot.filename);
+                for (const warning of report.warnings) this.reportFailure?.(warning, shot.filename, shot.id);
                 return await whileClaimed(() => this.change(location, shot.id, 'finish-analysis', token, '', basename(source), identity));
             }
             scratch = await mkdtemp(join(tmpdir(), 'shot-manager-worker-'));
@@ -308,10 +308,10 @@ export class ProcessingStore {
             if (signal.aborted) await this.change(location, shot.id, 'release', token);
             else if (lockBusy(cause)) {
                 // Lock contention is transient. Requeue the shot instead of recording a sticky error.
-                if (await this.change(location, shot.id, 'release', token)) this.reportFailure?.('Requeued after the shot lock stayed busy. ' + message, shot.filename);
+                if (await this.change(location, shot.id, 'release', token)) this.reportFailure?.('Requeued after the shot lock stayed busy. ' + message, shot.filename, shot.id);
             } else if (await this.change(location, shot.id, 'fail', token, message)) {
                 // Report a failure of this attempt only after the Library accepts it for our claim.
-                this.reportFailure?.(message, shot.filename);
+                this.reportFailure?.(message, shot.filename, shot.id);
             }
             return false;
         } finally {
@@ -321,7 +321,7 @@ export class ProcessingStore {
                 const part = await processingFileIdentity(target);
                 if (part && partialIdentity && part.split(':').slice(0,2).join(':') === partialIdentity) await unlink(target);
             }).catch(() => undefined);
-            if (scratch && this.kind === 'analysis') await clearAnalysisScratch(scratch).catch(error => this.reportFailure?.(String(error), shot.filename));
+            if (scratch && this.kind === 'analysis') await clearAnalysisScratch(scratch).catch(error => this.reportFailure?.(String(error), shot.filename, shot.id));
             else if (scratch) {
                 await unlink(join(scratch, 'proxy.mov')).catch(() => undefined);
                 await rmdir(scratch).catch(() => undefined);

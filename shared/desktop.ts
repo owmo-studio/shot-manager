@@ -62,18 +62,28 @@ export interface LocalDataSummary extends CacheSummary {
   clips: number
 }
 
-export interface DiagnosticEntry { operation: string; message: string; shot?: string; time: number; count: number }
+// `shot` is the display name; `shotId` lets the entry reveal its shot in the main window.
+export interface DiagnosticEntry { operation: string; message: string; shot?: string; shotId?: string; time: number; count: number }
 
 export interface DesktopAPI {
   openWorkerRequirements: () => Promise<void>
   clearDiagnostics: () => Promise<void>
-  openDiagnostics: () => Promise<void>
+  // With a shot ID, the viewer scrolls to and highlights that shot's latest entry.
+  openDiagnostics: (shotId?: string) => Promise<void>
   getDiagnostics: () => Promise<DiagnosticEntry[]>
   onDiagnosticsChanged: (listener: () => void) => () => void
+  onDiagnosticsFocus: (listener: (shotId: string) => void) => () => void
+  // From the diagnostics viewer: select and scroll to the shot in the main window.
+  revealShot: (shotId: string) => Promise<void>
+  onRevealShot: (listener: (shotId: string) => void) => () => void
   chooseSyncDestination: () => Promise<LocationChoice | null>
   reviewLibrarySync: (shotIds: string[], destinationToken: string, contents?: ExportContents) => Promise<SyncReview>
   // A file the user picked, as text, or null when the picker was cancelled.
   openShotList: () => Promise<{ name: string; text: string } | null>
+  setShotListSelectionEnabled: (enabled: boolean) => Promise<void>
+  onShotListSelectionRequested: (listener: () => void) => () => void
+  setAgentContextExportEnabled: (enabled: boolean) => Promise<void>
+  onAgentContextExportRequested: (listener: () => void) => () => void
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>

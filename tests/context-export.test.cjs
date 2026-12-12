@@ -1,4 +1,4 @@
-// Export Context and Shot List: synthetic flat Libraries and disposable destinations only; never user settings.
+// Export Agent Context and Select by Shot List: synthetic flat Libraries and disposable destinations only; never user settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
@@ -89,6 +89,8 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(digest.contents, 'context');
         assert.match(digest.readingOrder.join('\n'), /no media was copied/);
         assert.match(digest.conventions.shotList, /Context\/shot-list\.json/);
+        assert.match(digest.conventions.shotList, /Select by Shot List/, 'The digest names the menu item that reads the Shot List');
+        assert.doesNotMatch(JSON.stringify(digest), /Import Shot List/);
         assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort());
         assert.deepEqual(digest.clips[ids[0]].paths, { media: null, proxy: null, subtitles: null, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
         assert.deepEqual(await fs.readFile(join(contextFolder, 'Context', 'Transcripts', `${ids[0]}.json`)), original.get(`${ids[0]}.transcript.json`));

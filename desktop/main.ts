@@ -45,6 +45,7 @@ app.setPath('userData', profilePath)
 
 let mainWindow: BrowserWindow | null = null
 let menuBar: ReturnType<typeof createMenuBarIcon> | undefined
+const SHOT_ID = /^[a-f0-9]{64}$/
 let diagnosticsWindow: BrowserWindow | null = null
 let diagnosticNotice: ReturnType<typeof setImmediate> | undefined
 const diagnostics = new SessionDiagnostics(() => {
@@ -178,7 +179,8 @@ async function startBackend(): Promise<void> {
   backend.on('message', (message: unknown) => {
     if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'diagnostic' &&
         'operation' in message && typeof message.operation === 'string' && 'message' in message && typeof message.message === 'string') {
-      diagnostics.record(message.operation, message.message, 'shot' in message && typeof message.shot === 'string' ? message.shot : undefined)
+      diagnostics.record(message.operation, message.message, 'shot' in message && typeof message.shot === 'string' ? message.shot : undefined,
+        'shotId' in message && typeof message.shotId === 'string' && SHOT_ID.test(message.shotId) ? message.shotId : undefined)
       // Startup also validates a saved Worker setting. Serialize the correction with user settings changes.
       if (message.operation === 'Worker setup') void started.then(() => organizationWrites.run(async () => {
         const saved = await readConfiguration(configurationPath)
@@ -193,7 +195,7 @@ async function startBackend(): Promise<void> {
         message.type === 'ingestion:changed' && 'status' in message) {
       const failures = (message.status as IngestStatus).errors
       for (const failure of failures ?? []) if (!knownFailures.has(failure.eventId))
-        diagnostics.record(failure.kind === 'sync' ? 'Export' : failure.kind === 'proxy' ? 'Processing' : 'Commit', failure.message, failure.filename)
+        diagnostics.record(failure.kind === 'sync' ? 'Export' : failure.kind === 'proxy' ? 'Processing' : 'Commit', failure.message, failure.filename, failure.id)
       knownFailures = new Set((failures ?? []).map(failure => failure.eventId))
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ingestion:changed', message.status)
       return
@@ -299,10 +301,14 @@ if (!app.requestSingleInstanceLock()) {
     const allowedPermission = (permission: string) => ['fullscreen', 'clipboard-sanitized-write', 'screen-wake-lock'].includes(permission)
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => allowedPermission(permission))
     session.defaultSession.setPermissionRequestHandler((_contents, permission, respond) => respond(allowedPermission(permission)))
-    installApplicationMenu(lutDirectory, hideMainWindow, () => {
-      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-orphan-cleanup')
-    }, () => {
-      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('library:open-reprocess')
+    const sendToWindow = (channel: string) => () => {
+      if (!quitting && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel)
+    }
+    installApplicationMenu(lutDirectory, hideMainWindow, {
+      openOrphanCleanup: sendToWindow('library:open-orphan-cleanup'),
+      openReprocess: sendToWindow('library:open-reprocess'),
+      selectByShotList: sendToWindow('shot-list:open-selection'),
+      exportAgentContext: sendToWindow('sync:open-agent-context'),
     })
     const validateIngestIds = (value: unknown): string[] => {
       if (!Array.isArray(value) || !value.length || value.length > 1000 || value.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid commit selection')
@@ -344,10 +350,19 @@ if (!app.requestSingleInstanceLock()) {
       await flushDrafts()
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third } : { shotIds, token }) }))
     })
-    // A Shot List is read only from a file the user picks. Its text is matched against Library clips in the renderer.
+    // Advanced menu items that act on the Library tab follow the renderer's selection.
+    for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context'], ['shot-list:selection-enabled', 'select-by-shot-list']] as const) {
+      handle(channel, (event, enabled: unknown) => {
+        requireMainWindow(event)
+        const item = Menu.getApplicationMenu()?.getMenuItemById(id)
+        if (item) item.enabled = enabled === true
+      })
+    }
+    // Select by Shot List reads only a file the user picks. Its text is matched against Library clips in the renderer,
+    // which replaces the Library selection; nothing is imported or written.
     handle('shot-list:open', async event => {
       const owner = requireMainWindow(event)
-      const result = await dialog.showOpenDialog(owner, { title: 'Import Shot List', buttonLabel: 'Import', properties: ['openFile'],
+      const result = await dialog.showOpenDialog(owner, { title: 'Select by Shot List', buttonLabel: 'Select', properties: ['openFile'],
         filters: [{ name: 'Shot List', extensions: ['json', 'txt', 'csv', 'md'] }, { name: 'All Files', extensions: ['*'] }] })
       if (result.canceled || !result.filePaths[0]) return null
       const file = await open(result.filePaths[0], 'r')
@@ -576,17 +591,28 @@ if (!app.requestSingleInstanceLock()) {
       return draftWrites.run(operation)
     })
     const configurationPath = join(app.getPath('userData'), 'configuration.json')
-    handle('diagnostics:open', async event => {
+    handle('diagnostics:open', async (event, shotId?: unknown) => {
       const parent = requireMainWindow(event)
-      if (diagnosticsWindow) { diagnosticsWindow.show(); diagnosticsWindow.focus(); return }
+      if (shotId !== undefined && (typeof shotId !== 'string' || !SHOT_ID.test(shotId))) throw new Error('Invalid shot ID')
+      const focus = () => { if (shotId) diagnosticsWindow?.webContents.send('diagnostics:focus', shotId) }
+      if (diagnosticsWindow) { diagnosticsWindow.show(); diagnosticsWindow.focus(); focus(); return }
       const viewer = new BrowserWindow({ parent, width: 760, height: 400, title: 'Session diagnostics',
         backgroundColor: '#111318', webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
       diagnosticsWindow = viewer
       viewer.on('closed', () => { diagnosticsWindow = null })
       viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       viewer.webContents.on('will-navigate', event => event.preventDefault())
-      if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) await viewer.loadURL(process.env.ELECTRON_RENDERER_URL + '#diagnostics')
-      else await viewer.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'diagnostics' })
+      // The first focus rides on the URL, since the viewer subscribes to focus events only once it has rendered.
+      const hash = shotId ? `diagnostics?shot=${shotId}` : 'diagnostics'
+      if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) await viewer.loadURL(process.env.ELECTRON_RENDERER_URL + '#' + hash)
+      else await viewer.loadFile(join(__dirname, '../renderer/index.html'), { hash })
+    })
+    handle('shots:reveal', (event, shotId: unknown) => {
+      if (event.sender !== diagnosticsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted sender')
+      if (typeof shotId !== 'string' || !SHOT_ID.test(shotId)) throw new Error('Invalid shot ID')
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.webContents.send('shots:reveal', shotId)
+      mainWindow.show(); mainWindow.focus()
     })
     handle('diagnostics:clear', event => {
       if (event.sender !== diagnosticsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted sender')
@@ -743,16 +769,16 @@ if (!app.requestSingleInstanceLock()) {
       requireMainWindow(event)
       const collection = await viewRequest<ShotCollection>('/api/shots')
       const current = new Set<string>()
-      const observe = (operation: string, shot: string, message: string) => {
-        const key = JSON.stringify([operation, shot, message])
-        if (!observedImportIssues.has(key) && !current.has(key)) diagnostics.record(operation, message, shot)
+      const observe = (operation: string, shot: string, message: string, shotId?: string) => {
+        const key = JSON.stringify([operation, shotId ?? shot, message])
+        if (!observedImportIssues.has(key) && !current.has(key)) diagnostics.record(operation, message, shot, shotId)
         current.add(key)
       }
       for (const scan of collection.scans) for (const message of [...scan.warnings, ...(scan.error ? [scan.error] : [])])
         observe('Import scan', scan.path ?? scan.discoveryId, message)
       for (const shot of collection.shots) {
-        for (const warning of shot.warnings) observe('Inspect media', shot.filename, warning)
-        if (shot.thumbnailStatus === 'failed') observe('Thumbnail', shot.filename, 'Could not generate a thumbnail.')
+        for (const warning of shot.warnings) observe('Inspect media', shot.filename, warning, shot.id)
+        if (shot.thumbnailStatus === 'failed') observe('Thumbnail', shot.filename, 'Could not generate a thumbnail.', shot.id)
       }
       observedImportIssues = current
       return collection

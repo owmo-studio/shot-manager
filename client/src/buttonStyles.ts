@@ -19,5 +19,7 @@ const inspector = `${inspectorSurface} text-zinc-200`;
 export const inspectorButton = `${compact} ${inspector} enabled:hover:border-white/25 enabled:hover:bg-white/15 enabled:hover:text-white focus-visible:outline-blue-400`;
 export const inspectorDangerButton = `${compact} ${inspector} enabled:hover:border-[#d62828]/70 enabled:hover:bg-[#c02020]/40 enabled:hover:text-white enabled:active:border-[#e02a2a]/90 enabled:active:bg-[#d02020]/60 enabled:active:text-white focus-visible:outline-red-400`;
 
+// A labelled inspector action, the same height as the icon buttons beside it.
+export const inspectorLabelledButton = `${base} h-7 shrink-0 gap-1.5 px-2 text-[11px] font-medium duration-75 ${inspector} enabled:hover:border-white/25 enabled:hover:bg-white/15 enabled:hover:text-white focus-visible:outline-blue-400`;
 export const inspectorChangedButton = `${compact} ${inspectorSurface} text-amber-200 ring-1 ring-amber-400/60 enabled:hover:border-white/25 enabled:hover:bg-white/15 enabled:hover:text-white focus-visible:outline-blue-400`;
 export const smallDangerButton = `${base} h-7 px-2 text-[10px] font-medium duration-75 ${inspector} enabled:hover:border-red-400/40 enabled:hover:bg-red-500/15 enabled:hover:text-red-200 focus-visible:outline-blue-400`;

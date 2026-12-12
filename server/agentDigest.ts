@@ -91,7 +91,7 @@ const readingOrders: Record<ExportContents, string[]> = {
     context: [
         "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each clip.",
         "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
-        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so only those are exported with media.`,
+        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so Select by Shot List can choose only those for an Export with media.`,
     ],
 };
 const conventions = {
@@ -110,7 +110,7 @@ const conventions = {
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
     roles: "attributes.role says how a clip can be used in the edit. a-roll carries the story: its dialogue drives the structure and timing, so build the script from it first. b-roll is laid over A-roll dialogue, bridges between beats, or is cut in briefly to show the exact thing being said; match it to the dialogue by its Scene, Notes and visual spans. establishing opens a scene or section and sets the place. attributes.roleSource is set when a person chose the role and suggested when Shot Manager inferred it from how much of the clip is speech; treat a suggested role as a hint. A null role means none was set or suggested. take.role is the primary angle's role, and roles counts clips by role.",
-    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). Shot Manager's Import Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
+    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). In Shot Manager, Advanced → Select by Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
 };
 
 function attributes(metadata: ClipAttributes, suggested: ClipRole | null): DigestAttributes {
@@ -237,7 +237,7 @@ export function digestContents(digest: Digest | undefined): ExportContents | und
 // export into a full export folder would drop that folder's clips, so the two never share a folder.
 export function contentsMismatch(contents: ExportContents) {
     return contents === 'context'
-        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Context.'
+        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Agent Context.'
         : 'This folder holds a Context export. Choose another folder for an Export with media.';
 }
 export function parseDigest(content: string | undefined): Digest | undefined {

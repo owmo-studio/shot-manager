@@ -24,7 +24,7 @@ import { validateOptionRemovals, validateOrganizationAction } from '../shared/or
 import type { OrganizationAction, TagVocabulary } from '../shared/organization'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
 
-export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string) => void, onReprocessProgress?: (progress: ReprocessProgress) => void) {
+export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string, shotId?: string) => void, onReprocessProgress?: (progress: ReprocessProgress) => void) {
   const server = Fastify({ logger: true })
   let deferLibrary = process.env.SHOT_MANAGER_DEFER_LIBRARY === '1'
   const configuration = async (): Promise<AppConfiguration> => {

@@ -22,7 +22,14 @@ export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () =
     return { refresh, destroy: () => tray.destroy() };
 }
 
-export function installApplicationMenu(lutDirectory: string, hideWindow: () => void, openOrphanCleanup: () => void, openReprocess: () => void) {
+export interface AdvancedMenuActions {
+    openOrphanCleanup: () => void;
+    openReprocess: () => void;
+    selectByShotList: () => void;
+    exportAgentContext: () => void;
+}
+
+export function installApplicationMenu(lutDirectory: string, hideWindow: () => void, actions: AdvancedMenuActions) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
         {
             label: app.getName(), submenu: [
@@ -42,8 +49,12 @@ export function installApplicationMenu(lutDirectory: string, hideWindow: () => v
                     if (error) throw new Error(error);
                 } catch (error) { dialog.showErrorBox('Could not open resources folder', String(error)); }
             } },
-            { id: 'clean-orphaned-data', label: 'Clean Orphaned Data', click: openOrphanCleanup },
-            { id: 'reprocess-shots', label: 'Rebuild Shot Outputs', enabled: false, click: openReprocess },
+            { id: 'clean-orphaned-data', label: 'Clean Orphaned Data', click: actions.openOrphanCleanup },
+            { id: 'reprocess-shots', label: 'Rebuild Shot Outputs', enabled: false, click: actions.openReprocess },
+            { type: 'separator' },
+            // Both act on the Library tab, so the renderer enables them as its selection changes.
+            { id: 'select-by-shot-list', label: 'Select by Shot List', enabled: false, click: actions.selectByShotList },
+            { id: 'export-agent-context', label: 'Export Agent Context', enabled: false, click: actions.exportAgentContext },
         ] },
         { role: 'windowMenu' },
     ]));

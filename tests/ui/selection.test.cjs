@@ -285,6 +285,7 @@ if (!process.versions.electron) {
                 getBackendStatus:async()=>({state:'connected',health:{status:'ok'}}),getShots:()=>ipcRenderer.invoke('fixture:shots'),
                 onShotsChanged:listener=>{const fn=(_,value)=>listener(value);ipcRenderer.on('shots:changed',fn);return()=>ipcRenderer.removeListener('shots:changed',fn)},
                 onOrphanCleanupRequested:()=>()=>{}, setReprocessEnabled:async()=>{}, onReprocessRequested:()=>()=>{},
+                setAgentContextExportEnabled:async()=>{}, onAgentContextExportRequested:()=>()=>{}, setShotListSelectionEnabled:async()=>{}, onShotListSelectionRequested:()=>()=>{},
                 getShotThumbnail:async()=>null,getShotDetails:async()=>({file:{filename:'fixture',path:'/synthetic/fixture',bytes:100},embeddedMetadata:[],errors:[]}),
                 cancelClips:ids=>ipcRenderer.invoke('fixture:cancel',ids),
                 ejectClips:ids=>ipcRenderer.invoke('fixture:eject',ids)
@@ -1345,7 +1346,7 @@ if (!process.versions.electron) {
             await inspect(4); await inspect(5,{metaKey:true});
             assert.ok(await js(`document.querySelector('[aria-label="Eject selected shots"]').disabled`),'Eject is disabled while selected shots are committing');
             await wait(`(() => {
-                const selected = [...document.querySelectorAll('[aria-pressed="true"].ingest-card-busy')];
+                const selected = [...document.querySelectorAll('[aria-pressed="true"]:is(.card-status-working, .card-status-queued)')];
                 return selected.length === 2 && selected.every(card => getComputedStyle(card).boxShadow.includes('2px'));
             })()`);
             await click("Stop selected shots");
