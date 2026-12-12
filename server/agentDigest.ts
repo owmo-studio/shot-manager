@@ -87,7 +87,7 @@ const readingOrders: Record<ExportContents, string[]> = {
     context: [
         "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each clip.",
         "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
-        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so only those are exported with media.`,
+        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so Select by Shot List can choose only those for an Export with media.`,
     ],
 };
 const conventions = {
@@ -105,7 +105,7 @@ const conventions = {
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
-    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). Shot Manager's Import Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
+    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). In Shot Manager, Advanced → Select by Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
 };
 
 function attributes(metadata: ClipAttributes): DigestAttributes {
@@ -230,7 +230,7 @@ export function digestContents(digest: Digest | undefined): ExportContents | und
 // export into a full export folder would drop that folder's clips, so the two never share a folder.
 export function contentsMismatch(contents: ExportContents) {
     return contents === 'context'
-        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Context.'
+        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Agent Context.'
         : 'This folder holds a Context export. Choose another folder for an Export with media.';
 }
 export function parseDigest(content: string | undefined): Digest | undefined {

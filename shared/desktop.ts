@@ -74,6 +74,10 @@ export interface DesktopAPI {
   reviewLibrarySync: (shotIds: string[], destinationToken: string, contents?: ExportContents) => Promise<SyncReview>
   // A file the user picked, as text, or null when the picker was cancelled.
   openShotList: () => Promise<{ name: string; text: string } | null>
+  setShotListSelectionEnabled: (enabled: boolean) => Promise<void>
+  onShotListSelectionRequested: (listener: () => void) => () => void
+  setAgentContextExportEnabled: (enabled: boolean) => Promise<void>
+  onAgentContextExportRequested: (listener: () => void) => () => void
   startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>

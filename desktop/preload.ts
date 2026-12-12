@@ -20,6 +20,18 @@ const desktop: DesktopBridge = {
   chooseSyncDestination: () => invoke('sync:choose-destination'),
   reviewLibrarySync: (ids, destinationToken, contents = 'full') => invoke('sync:review', ids, destinationToken, contents),
   openShotList: () => invoke('shot-list:open'),
+  setShotListSelectionEnabled: enabled => invoke('shot-list:selection-enabled', enabled),
+  onShotListSelectionRequested: listener => {
+    const handler = () => listener()
+    ipcRenderer.on('shot-list:open-selection', handler)
+    return () => ipcRenderer.removeListener('shot-list:open-selection', handler)
+  },
+  setAgentContextExportEnabled: enabled => invoke('sync:agent-context-enabled', enabled),
+  onAgentContextExportRequested: listener => {
+    const handler = () => listener()
+    ipcRenderer.on('sync:open-agent-context', handler)
+    return () => ipcRenderer.removeListener('sync:open-agent-context', handler)
+  },
   startLibrarySync: (token, ids) => invoke('sync:start', token, ids),
   resumeLibraryPolling: () => invoke('configuration:resume-library'),
   retryProcessing: ids => invoke('library:retry-processing', ids),
