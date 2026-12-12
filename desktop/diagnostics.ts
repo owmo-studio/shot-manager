@@ -18,11 +18,11 @@ export class SessionDiagnostics {
         if (!previous?.reported || previous.issue !== issue) this.record(operation, message);
         this.checks.set(operation, { issue, reported: true });
     }
-    record(operation: string, message: string, shot?: string) {
-        const key = JSON.stringify([operation, shot, message]);
+    record(operation: string, message: string, shot?: string, shotId?: string) {
+        const key = JSON.stringify([operation, shotId ?? shot, message]);
         const previous = this.entries.get(key);
         this.entries.delete(key);
-        this.entries.set(key, { operation, shot, message, time: Date.now(), count: (previous?.count ?? 0) + 1 });
+        this.entries.set(key, { operation, shot, ...(shotId ? { shotId } : {}), message, time: Date.now(), count: (previous?.count ?? 0) + 1 });
         if (this.entries.size > 500) this.entries.delete(this.entries.keys().next().value!);
         this.changed();
     }

@@ -1344,7 +1344,7 @@ if (!process.versions.electron) {
             await inspect(4); await inspect(5,{metaKey:true});
             assert.ok(await js(`document.querySelector('[aria-label="Eject selected shots"]').disabled`),'Eject is disabled while selected shots are committing');
             await wait(`(() => {
-                const selected = [...document.querySelectorAll('[aria-pressed="true"].ingest-card-busy')];
+                const selected = [...document.querySelectorAll('[aria-pressed="true"]:is(.card-status-working, .card-status-queued)')];
                 return selected.length === 2 && selected.every(card => getComputedStyle(card).boxShadow.includes('2px'));
             })()`);
             await click("Stop selected shots");

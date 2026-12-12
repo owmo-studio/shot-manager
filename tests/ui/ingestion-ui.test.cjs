@@ -441,14 +441,14 @@ if (!process.versions.electron) {
             await js('window.desktop.refreshCatalogue()');
             const retry = 'Retry failed processing';
             const retryButton = `document.querySelector('#clip-inspector button[aria-label="${retry}"]')`;
-            await until(() => js(`!!document.querySelector('[data-media-readiness="unavailable"] [data-thumbnail-state="not-ready"]') && ${indicator('pending')}`), 'Failed Analysis dims the thumbnail without changing its task icon');
+            await until(() => js(`!!document.querySelector('[data-media-readiness="unavailable"] [data-thumbnail-state="not-ready"]') && !!document.querySelector('[data-card-failure="analysis"], [data-analysis-readiness="error"]')`), 'Failed Analysis dims the thumbnail and turns its task icon into a red !');
             await until(() => js(`(() => {
                 const image = document.querySelector('[data-thumbnail-state="not-ready"]');
                 const style = getComputedStyle(image);
                 return style.opacity === '0.3' && style.filter === 'saturate(0.4)'
-                    && getComputedStyle(image.closest('button')).backgroundColor === 'rgba(0, 0, 0, 0.18)'
+                    && image.closest('button').dataset.cardStatus === 'failed'
                     && !image.parentElement.querySelector('[aria-label="Editing locked"]');
-            })()`), 'Not ready for export is visually distinct from locked');
+            })()`), 'Failed Analysis marks the card Failed, distinct from locked');
             assert.equal(await js(`!!${retryButton} || !!document.querySelector('[data-shot-card] [aria-label="${retry}"]')`), false, 'No retry action without a failed selection');
             await js(`document.getElementById('shot-${publishedId}').click()`);
             await until(()=>js(`${retryButton}?.nextElementSibling?.getAttribute('aria-label').startsWith('Stop selected')`),'Retry appears just left of Stop');
@@ -691,7 +691,7 @@ if (!process.versions.electron) {
             await until(() => js(`${appStatus('ready')} === 'Ready' &&
                 !!document.querySelector('[aria-label="Application status"] .bg-emerald-400') &&
                 !document.querySelector('[aria-label="Application status"] .text-red-400') &&
-                !document.getElementById('shot-${syncSecondId}').classList.contains('bg-red-500/15')`), 'Normal processing clears the attention indicators');
+                document.getElementById('shot-${syncSecondId}').dataset.cardStatus !== 'failed'`), 'Normal processing clears the attention indicators');
             assert.equal(await js(`(() => {
                 const thumbnail = document.querySelector('#shot-${syncSecondId} [data-shot-thumbnail]');
                 const bar = thumbnail.querySelector('progress[data-work-type="proxy"]');

@@ -1,3 +1,4 @@
+import { NO_VIDEO_WARNING, UNREADABLE_MEDIA_WARNING } from '../shared/mediaWarnings';
 import { execFile } from "node:child_process";
 import { open, readdir, stat } from "node:fs/promises";
 import { basename, extname, join, relative } from "node:path";
@@ -109,12 +110,12 @@ export async function discoverShots(source: DiscoveryRequest, signal: AbortSigna
                 mediaInfo = await probeContainer(original, signal);
             } catch {
                 signal.throwIfAborted();
-                warnings.push("Media metadata unavailable. The file may be unsupported, damaged, or FFprobe unavailable.");
+                warnings.push(UNREADABLE_MEDIA_WARNING);
             }
             const normalized = normalizeVideoMetadata(mediaInfo, embedded, sony, basename(original));
             warnings.push(...embedded.warnings);
             const audioOnly = !!mediaInfo && !normalized.hasVideo && normalized.hasAudio;
-            if (mediaInfo && !normalized.hasVideo && !audioOnly) warnings.push("No video stream was confirmed; inspect this file before committing.");
+            if (mediaInfo && !normalized.hasVideo && !audioOnly) warnings.push(NO_VIDEO_WARNING);
             const durationValue = (mediaInfo?.format as { duration?: unknown } | undefined)?.duration;
             const duration = durationValue === undefined ? NaN : Number(durationValue);
             const durationSeconds = Number.isFinite(duration) && duration >= 0 ? duration : null;

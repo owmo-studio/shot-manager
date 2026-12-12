@@ -9,12 +9,23 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<IPCResult<T>> {
 const desktop: DesktopBridge = {
   openWorkerRequirements: () => invoke('worker:requirements'),
   clearDiagnostics: () => invoke('diagnostics:clear'),
-  openDiagnostics: () => invoke('diagnostics:open'),
+  openDiagnostics: shotId => invoke('diagnostics:open', shotId),
   getDiagnostics: () => invoke('diagnostics:list'),
   onDiagnosticsChanged: listener => {
     const handler = () => listener()
     ipcRenderer.on('diagnostics:changed', handler)
     return () => ipcRenderer.removeListener('diagnostics:changed', handler)
+  },
+  onDiagnosticsFocus: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, shotId: string) => listener(shotId)
+    ipcRenderer.on('diagnostics:focus', handler)
+    return () => ipcRenderer.removeListener('diagnostics:focus', handler)
+  },
+  revealShot: shotId => invoke('shots:reveal', shotId),
+  onRevealShot: listener => {
+    const handler = (_event: Electron.IpcRendererEvent, shotId: string) => listener(shotId)
+    ipcRenderer.on('shots:reveal', handler)
+    return () => ipcRenderer.removeListener('shots:reveal', handler)
   },
   getLibrary: () => invoke('library:list'),
   chooseSyncDestination: () => invoke('sync:choose-destination'),

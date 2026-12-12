@@ -47,11 +47,11 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
     const queues = [
         { queue: 'proxy', kind: 'proxy', label: 'Processing', progressLabel: 'Processing progress', count: proxies,
             current: shotProgress, paused: status.work?.paused || status.pausedQueues?.proxy,
-            working: status.work?.encoding, color: 'bg-orange-400' },
+            working: status.work?.encoding, color: 'bg-progress-processing' },
         { queue: 'sync', kind: 'export', label: 'Exports', progressLabel: 'Export progress', count: exports,
-            current: status.exportCurrent, paused: status.pausedQueues?.sync, working: !!status.exportCurrent, color: 'bg-emerald-400' },
+            current: status.exportCurrent, paused: status.pausedQueues?.sync, working: !!status.exportCurrent, color: 'bg-progress-export' },
         { queue: 'commit', kind: 'commit', label: 'Commits', progressLabel: 'Commit progress', count: commits,
-            current: status.current, paused: status.pausedQueues?.commit, working: !!status.current || status.metadataActive, color: 'bg-blue-500' },
+            current: status.current, paused: status.pausedQueues?.commit, working: !!status.current || status.metadataActive, color: 'bg-progress-commit' },
     ] as const;
     const summary = `${proxies} ${proxies === 1 ? 'processing job' : 'processing jobs'}, ${exports} ${exports === 1 ? 'export' : 'exports'}, ${commits} ${commits === 1 ? 'commit' : 'commits'}`;
     return <div data-work-progress data-work-active={queues.some(queue => queue.working)} data-ingest-progress={status.active ? '' : undefined}
