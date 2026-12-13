@@ -18,6 +18,7 @@ import { analyzeShot, proxyIdentity, type Insights } from './shotAnalysis';
 import { createAnalysisScratch, clearAnalysisScratch } from './analysisScratch';
 import { transcriptSizeLimit, validateTranscript, type TranscriptResult } from './transcript';
 import { encodeProxy, minimumFreeBytes } from './proxies';
+import { closeReadOnly } from './fileHandles';
 
 const execute = promisify(execFile);
 const recordTimeoutMs = 10_000;
@@ -142,7 +143,7 @@ export async function readProcessing(location: LibraryLocation, id: string, kind
             const stat = await handle.stat();
             if (!stat.isFile() || stat.size > 65536) throw new Error('Invalid processing record.');
             raw = await handle.readFile('utf8');
-        } finally { await handle.close(); }
+        } finally { await closeReadOnly(handle); }
     }
     const record = JSON.parse(raw);
     if (record?.version !== 1 || !record.requests || typeof record.requests !== 'object' || Array.isArray(record.requests))
