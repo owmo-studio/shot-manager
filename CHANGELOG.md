@@ -5,6 +5,7 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 ## Unreleased
 
 - **Status sits above Device** in the Filter panel, and filters now narrow in the order shown. Choosing a Status limits the Device list to devices with shots in that status, and choosing a Device no longer changes the Status counts above it.
+- **Export no longer fails on `EBADF: bad file descriptor, close`.** A file that was already read and checked is no longer treated as failed when closing it reports an error, which macOS can do on a NAS after a reconnect. A failed close after writing an export file still fails, and now names the file.
 
 ## 0.10.1 - 2026-12-13
 
