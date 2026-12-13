@@ -85,7 +85,10 @@ export class TranscriptAnalyzer {
         const optionalText = { type: ['string', 'null'] };
         const content = await this.generate(visionModel,
             'Describe only what is visible in this single image for a video editor. Description: one concise sentence naming the subject, setting and visible action. ' +
-            'Framing: a short cinematography-style phrase describing how tight or wide the view is and what it frames. Angle: a short phrase describing where we see it from. ' +
+            'Framing: a short cinematography-style phrase describing how tight or wide the view is and what it frames. Angle: a short phrase describing where the camera is relative to the subject, ' +
+            'such as front-facing at eye level, from a low angle, from the side, from above, or from behind. ' +
+            'Say over-the-shoulder only when the back of a foreground person\'s head or shoulder is visible in the image; a person facing the lens with nobody in front of them is front-facing, even when looking away. ' +
+            'When the subject\'s own arm reaches toward the lens, they are holding the camera: say it is a handheld selfie view. ' +
             'Use natural wording, not codes. For a software capture describe the screen layout; leave angle null if there is no physical viewpoint. If you cannot tell, use null. Do not infer camera movement.',
             { type: 'object', required: ['description', 'framing', 'angle'], additionalProperties: false,
                 properties: { description: { type: 'string' }, framing: optionalText, angle: optionalText } },
