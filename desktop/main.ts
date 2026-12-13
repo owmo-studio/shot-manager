@@ -6,7 +6,8 @@ import { SessionDiagnostics } from './diagnostics'
 import type { IngestStatus } from '../shared/ingestion'
 import { isWorkQueue, workerSetupInstructions } from '../shared/ingestion'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { mkdir, open, realpath } from 'node:fs/promises'
+import { mkdir, open, readFile, realpath, unlink } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
 import type { LibraryLocation } from '../server/library'
 import { inspectLibrary } from '../server/library'
 import { assertCacheReady, cacheFiles, cacheInventory, clearSelectedCache, managedCacheDirectory, prepareLibraryCache } from '../server/cacheFiles'
@@ -61,6 +62,25 @@ let backendURL: string | null = null
 let backendState: 'starting' | 'unavailable' = 'starting'
 let restartingBackend = false
 let quitting = false
+// Each quit step and how long it took. A slow quit is saved and shown in Session diagnostics on the next launch,
+// because a packaged app has nowhere else to show it.
+const quitPhases: string[] = []
+const lastQuitFile = () => join(app.getPath('userData'), 'last-quit.json')
+const SLOW_QUIT_MS = 3000
+function saveQuitTiming(totalMs: number, timedOut: boolean) {
+  try { writeFileSync(lastQuitFile(), JSON.stringify({ at: new Date().toISOString(), totalMs, timedOut, phases: quitPhases })) }
+  catch (error) { console.warn('Could not save quit timing', error) }
+}
+async function reportLastQuit() {
+  let saved: unknown
+  try { saved = JSON.parse(await readFile(lastQuitFile(), 'utf8')) } catch { return }
+  await unlink(lastQuitFile()).catch(() => undefined)
+  if (typeof saved !== 'object' || saved === null || !('totalMs' in saved) || typeof saved.totalMs !== 'number') return
+  const timedOut = 'timedOut' in saved && saved.timedOut === true
+  if (saved.totalMs < SLOW_QUIT_MS && !timedOut) return
+  const phases = 'phases' in saved && Array.isArray(saved.phases) ? saved.phases.filter((phase): phase is string => typeof phase === 'string').slice(0, 40) : []
+  diagnostics.record('Slow quit', `The last quit took ${(saved.totalMs / 1000).toFixed(1)} s${timedOut ? ' and the backend was stopped after 10 s' : ''}. ${phases.join('; ')}`)
+}
 let shutdownComplete = false
 const token = randomBytes(32).toString('hex')
 let choosingSource = false
@@ -177,6 +197,11 @@ async function startBackend(): Promise<void> {
   })
   let knownFailures = new Set<string>()
   backend.on('message', (message: unknown) => {
+    if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'shutdown-step' &&
+        'step' in message && typeof message.step === 'string' && 'ms' in message && typeof message.ms === 'number') {
+      quitPhases.push(`backend ${message.step} ${message.ms} ms`)
+      return
+    }
     if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'diagnostic' &&
         'operation' in message && typeof message.operation === 'string' && 'message' in message && typeof message.message === 'string') {
       diagnostics.record(message.operation, message.message, 'shot' in message && typeof message.shot === 'string' ? message.shot : undefined,
@@ -298,6 +323,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    void reportLastQuit()
     const allowedPermission = (permission: string) => ['fullscreen', 'clipboard-sanitized-write', 'screen-wake-lock'].includes(permission)
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => allowedPermission(permission))
     session.defaultSession.setPermissionRequestHandler((_contents, permission, respond) => respond(allowedPermission(permission)))
@@ -882,7 +908,8 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return
     quitting = true
     const quitStarted = Date.now()
-    const phase = (name: string) => console.info(`Quit: ${name} after ${Date.now() - quitStarted} ms`)
+    quitPhases.length = 0
+    const phase = (name: string) => { const ms = Date.now() - quitStarted; quitPhases.push(`${name} after ${ms} ms`); console.info(`Quit: ${name} after ${ms} ms`) }
     viewShutdown.abort(new AppError('The app is closing.', 'APP_CLOSING'))
     publishSaveStatus()
     void (async () => {
@@ -909,9 +936,10 @@ if (!app.requestSingleInstanceLock()) {
       publishSaveStatus()
       if (!backend) { shutdownComplete = true; mainWindow?.destroy(); app.quit(); return }
       backend.postMessage('shutdown')
-      backend.once('exit', () => phase('backend exited'))
+      backend.once('exit', () => { phase('backend exited'); saveQuitTiming(Date.now() - quitStarted, false) })
       setTimeout(() => {
         phase('backend shutdown timed out')
+        saveQuitTiming(Date.now() - quitStarted, true)
         backend?.kill()
         shutdownComplete = true
         app.exit(0)

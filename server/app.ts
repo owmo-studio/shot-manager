@@ -387,7 +387,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     // Each shutdown step is timed so a slow quit names the step that held it.
     const timed = async (step: string, run: () => Promise<unknown>) => {
       const started = Date.now()
-      try { await run() } finally { server.log.info({ step, ms: Date.now() - started }, 'Shutdown step finished') }
+      try { await run() } finally {
+        const ms = Date.now() - started
+        server.log.info({ step, ms }, 'Shutdown step finished')
+        // The desktop app keeps these so a slow quit can be reported in Session diagnostics on the next launch.
+        process.parentPort?.postMessage({ type: 'shutdown-step', step, ms })
+      }
     }
     await timed('ingestion', () => ingestion.close()); await timed('proxies', () => proxies.close())
     await timed('catalogue', () => catalogue.close()); await timed('workspace', () => workspace.close())

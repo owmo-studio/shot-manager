@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.10.1 - 2026-12-13
+
+- **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.
+- The **primary audio** toggle beside Camera always shows a speaker with sound waves and fills blue when it's on, instead of swapping icons.
+- **Slow quits are reported.** Quitting now times each shutdown step. If a quit takes longer than 3 seconds, or the backend has to be stopped, the next launch lists the steps and their times in Session diagnostics.
+
 ## 0.10.0 - 2026-12-12
 
 - **Shot Role** marks each clip as **A – Story** (A-roll), **B – Overlay** (B-roll) or **EST – Setting** (establishing). Set it in the metadata panel, which now reads Take | Camera + 🔊 | Role | Rank, and see it as a chip beside each card's Rank. When no Role is set, analysis suggests A-roll or B-roll from how much of the clip is speech. A suggestion shows dashed, with a ✓ to accept it. The digest gives each clip, take and angle its role, says whether a person set it or Shot Manager suggested it, and tells the agent how to use each role. The Resolve CSV gains a Role column, and older digests and CSVs still merge.
