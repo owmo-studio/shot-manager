@@ -4,6 +4,7 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 
 ## Unreleased
 
+- **Export no longer fails on `EBADF: bad file descriptor, close`.** A file that was already read and checked is no longer treated as failed when closing it reports an error, which macOS can do on a NAS after a reconnect. A failed close after writing an export file still fails, and now names the file.
 - **Five Shot Roles.** The Role drop-down now offers **A — Narrative**, **B — Illustrative**, **C — Cutaway**, **E — Establishing** and **T — Transition**, and cards show the letter. Existing A, B and establishing Roles keep their meaning and need no changes (establishing now shows E instead of EST). The digest adds a `roleLegend` with each role's letter, name and definition, `conventions.roles` tells the agent how to use each one in the edit, and the Resolve CSV's Role column uses the same labels, such as `B — Illustrative`.
 
 ## 0.10.1 - 2026-12-13
