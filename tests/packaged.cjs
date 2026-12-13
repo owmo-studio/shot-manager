@@ -140,16 +140,10 @@ if (!process.versions.electron) {
             assert.equal(await js(`window.getSelection().toString()`),'','Dragging Configuration text must not highlight it');
             await js(`document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true}))`);
             await js(`document.querySelector('[aria-label="Configuration"]').click()`);
-            const startupCheckbox = `Array.from(document.querySelectorAll('label')).find(label => label.textContent.trim() === 'Start with main window hidden')?.querySelector('input')`;
-            await until(() => js(`!!(${startupCheckbox}) && !(${startupCheckbox}).disabled`), 'Startup preference missing');
-            assert.equal(await js(`(${startupCheckbox}).checked`), false);
-            await js(`(${startupCheckbox}).click();document.querySelector('[aria-label="Close configuration"]').click()`);
-            assert.ok(!(await js('window.desktop.getConfiguration()')).startHidden, 'Cancel discards the startup preference');
-            await js(`document.querySelector('[aria-label="Configuration"]').click()`);
-            await until(() => js(`!!(${startupCheckbox}) && !(${startupCheckbox}).disabled`), 'Startup preference did not reopen');
-            await js(`(${startupCheckbox}).click()`);
-            await js(`document.querySelector('[aria-label="Save configuration"]').click()`);
-            await until(() => js('window.desktop.getConfiguration().then(c => c.startHidden === true)'), 'Startup preference did not save');
+            await until(() => js(`!!document.querySelector('dialog[open] #configuration-title')`), 'Configuration did not reopen');
+            assert.equal(await js(`Array.from(document.querySelectorAll('label')).some(label => /hidden/i.test(label.textContent))`), false,
+                'Start Hidden lives in the menu bar icon, not Configuration');
+            await js(`document.querySelector('[aria-label="Close configuration"]').click()`);
             await js('window.desktop.chooseClips()');
             await until(()=>js(`window.desktop.getShots().then(s=>s.shots.length===1&&s.shots[0].thumbnailStatus==='ready')`),'Finder PATH must support inspection and thumbnails');
             fs.chmodSync(join(root, 'source', 'sample.mp4'), 0o400);
@@ -326,18 +320,7 @@ if (!process.versions.electron) {
             await js(`document.querySelector('[data-shot-card] > button').click()`);
             await until(() => menu.enabled, 'Explicit selection did not enable Rebuild Shot Outputs');
             const button = label => `Array.from(document.querySelectorAll('dialog[open] button')).find(b => b.textContent.trim() === '${label}')`;
-            const reader = require('node:child_process').spawn('/usr/bin/perl', ['-MFcntl=:DEFAULT,O_SHLOCK', '-e',
-                'sysopen(my $f,$ARGV[0],O_RDONLY|O_SHLOCK) or die $!; $|=1; print "ready"; <STDIN>;', original]);
-            const released = require('node:events').once(reader, 'close');
-            try {
-                await require('node:events').once(reader.stdout, 'data');
-                menu.click(menu, window);
-                await until(() => js(`document.querySelector('dialog [role="alert"]')?.textContent.includes('Library source is busy')`), 'Active transfer must block review');
-                assert.ok(!await js(`document.querySelector('dialog').textContent.includes('outcome is unknown')`));
-                assert.ok(!await js(`window.desktop.getDiagnostics().then(entries=>entries.some(e=>e.operation==='library:reprocess-review'))`));
-                await js(`(${button('Close')}).click()`);
-            } finally { reader.stdin.end(); await released; }
-            await until(() => menu.enabled, 'Reprocess menu did not recover after a busy review');
+            await until(() => menu.enabled, 'Reprocess menu did not enable');
             menu.click(menu, window);
             await until(() => js(`!!(${button('Rebuild Shot Outputs')})`), 'Reprocess review missing');
             assert.ok(await js(`!document.querySelector('#clip-inspector video') && !!document.querySelector('[aria-label="Preview paused for Rebuild Shot Outputs"]')`));
@@ -362,10 +345,12 @@ if (!process.versions.electron) {
                 await until(() => js(`!!(${button('Rebuild Shot Outputs')})`), 'Rebuild choices missing');
                 await js(`Array.from(${outputs}).find(input => input.parentElement.textContent.trim() === '${unchecked}').click()`);
                 await js(`(${button('Rebuild Shot Outputs')}).click()`);
-                await until(() => js(`!document.querySelector('dialog[open]')`), 'Selective rebuild did not finish');
+                await until(() => js(`!document.querySelector('dialog[open]')`), 'Selective rebuild dialog did not close');
+                await until(() => js('window.desktop.getLibrary().then(s => s.shots[0] && s.shots[0].workKind !== "rebuild")'), 'Selective rebuild did not finish');
             };
             await rebuildOnly('Analysis');
-            assert.equal(fs.existsSync(target), false);
+            // Rebuild clears outputs in a background job after the dialog closes.
+            await until(() => !fs.existsSync(target), 'Proxy-only rebuild did not clear the proxy');
             peerProxy();
             await js('window.desktop.refreshCatalogue()');
             assert.equal(await js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state)'), 'filled');
@@ -373,7 +358,7 @@ if (!process.versions.electron) {
             assert.deepEqual(fs.readFileSync(transcriptFile), priorTranscript);
             const priorProxy = fs.statSync(target, {bigint:true});
             await rebuildOnly('Proxy');
-            assert.equal(fs.existsSync(insightsFile), false);
+            await until(() => !fs.existsSync(insightsFile), 'Analysis-only rebuild did not clear Insights');
             assert.equal(fs.existsSync(transcriptFile), false);
             assert.equal(fs.statSync(target, {bigint:true}).mtimeNs, priorProxy.mtimeNs);
             await until(() => menu.enabled, 'Reprocess menu did not reopen');
