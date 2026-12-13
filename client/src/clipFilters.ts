@@ -16,7 +16,8 @@ export interface ClipFilters {
 }
 export const emptyClipFilters = (): ClipFilters => ({ search: '', identity: '', projects: [], devices: [], tags: [], statuses: [] });
 export type Facet = 'identity' | 'projects' | 'devices' | 'tags' | 'statuses';
-const cascadeOrder: Facet[] = ['identity', 'projects', 'tags', 'devices', 'statuses'];
+// Matches the panel's top-to-bottom order: each facet's options reflect only the choices above it.
+const cascadeOrder: Facet[] = ['identity', 'projects', 'tags', 'statuses', 'devices'];
 export const UNASSIGNED_IDENTITY = '\u0000unassigned';
 export function facetValues(shot: VideoShot, facet: Facet, context?: StatusContext): string[] {
     if (facet === 'statuses') return context ? [cardStatus(shot, context.mode, context.transfers.get(shot.id))] : [];

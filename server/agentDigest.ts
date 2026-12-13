@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import type { ClipAttributes, ClipRole } from '../shared/organization';
+import { roleLabels, type ClipAttributes, type ClipRole } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
@@ -83,6 +83,8 @@ export interface Digest {
     scope: { identities: string[]; projects: string[] };
     // How many clips have each role. Absent in digests written before roles.
     roles?: Record<ClipRole | 'unassigned', number>;
+    // What each role value means, from the labels a person picks in Shot Manager. Absent in digests written before it.
+    roleLegend?: Record<ClipRole, { letter: string; name: string; definition: string }>;
     takes: Record<string, DigestTake>;
     clips: Record<string, DigestClip>;
     // Clips the most recent export session could not export. Absent in digests written before it was recorded.
@@ -122,9 +124,18 @@ const conventions = {
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
-    roles: "attributes.role says how a clip can be used in the edit. a-roll carries the story: its dialogue drives the structure and timing, so build the script from it first. b-roll is laid over A-roll dialogue, bridges between beats, or is cut in briefly to show the exact thing being said; match it to the dialogue by its Scene, Notes and visual spans. establishing opens a scene or section and sets the place. A person sets each role by hand; a null role means none was set. take.role is the primary angle's role, and roles counts clips by role.",
+    roles: 'attributes.role is how the person who shot the footage intends a clip to be used in the edit. roleLegend gives each value its letter, name and definition, as Shot Manager shows them. ' +
+        'a-roll (A — Narrative) carries the story: build the structure and timing of the script from its dialogue and action first. ' +
+        'b-roll (B — Illustrative) shows or demonstrates what the narrative is talking about: cut it in over or between A-roll lines at the moment the dialogue mentions what it shows, matching by its Scene, Notes and visual spans. ' +
+        'cutaway (C — Cutaway) sits outside the immediate action: use it for texture, breathing room, a sense of the wider world and pacing, not to illustrate a specific line. ' +
+        'establishing (E — Establishing) orients the viewer: open a scene or section, or mark a change of location or time, with it. ' +
+        'transition (T — Transition) was filmed to bridge two moments or scenes: place it at the boundary between them and let its movement or match cut carry the change. ' +
+        'A person sets each role by hand; a null role means none was set, so judge that clip from its dialogue, Notes and visual spans. take.role is the primary angle\'s role, and roles counts clips by role.',
     shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": [...]}, in script order. Each entry is a fingerprint from the keys of clips (an 8-character prefix is enough), or an object such as {"clip": "<fingerprint>", "startMs": 12000, "endMs": 18500, "startTimecode": "04:25:05;28", "endTimecode": "04:25:12;13", "note": "why this pick"} that names the part of the clip the script uses, in that clip's digest times and timecodes. A clip may appear more than once. In Shot Manager, Advanced → Select by Shot List selects the clips it names for an Export with media; the ranges and notes are for the editor. Shot Manager never writes or removes this file.`,
 };
+
+const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { letter, title, definition }]) =>
+    [key, { letter, name: title, definition }])) as Record<ClipRole, { letter: string; name: string; definition: string }>;
 
 function attributes(metadata: ClipAttributes): DigestAttributes {
     return { identity: metadata.identity, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
@@ -472,7 +483,8 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
         readingOrder: readingOrders[contents], conventions, scope: { identities: values('identity'), projects: values('project') },
         roles: ordered.reduce((counts, [, entry]) => { counts[entry.attributes.role ?? 'unassigned']++; return counts; },
-            { 'a-roll': 0, 'b-roll': 0, establishing: 0, unassigned: 0 } as Record<ClipRole | 'unassigned', number>),
+            Object.fromEntries([...Object.keys(roleLabels), 'unassigned'].map(key => [key, 0])) as Record<ClipRole | 'unassigned', number>),
+        roleLegend,
         takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), failed, warnings: [...new Set(notices)],
     };
     return JSON.stringify(digest, null, 2) + '\n';

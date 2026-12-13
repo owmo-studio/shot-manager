@@ -46,8 +46,12 @@ const { tmpdir } = require('node:os');
         assert.equal(take.role, 'establishing', "A take's role is its primary angle's");
         assert.deepEqual(Object.fromEntries(Object.entries(take.angles).map(([label, angle]) => [label, angle.role])), { A: 'establishing', B: null, W: null });
         assert.equal(digest.takes[digest.clips[c].take].role, 'b-roll', 'A set B-roll role reaches its take');
-        assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 1, establishing: 1, unassigned: 2 });
-        assert.match(digest.conventions.roles, /a-roll carries the story/);
+        assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 1, cutaway: 0, establishing: 1, transition: 0, unassigned: 2 });
+        assert.match(digest.conventions.roles, /a-roll \(A — Narrative\) carries the story/);
+        assert.deepEqual(Object.fromEntries(Object.entries(digest.roleLegend).map(([key, role]) => [key, `${role.letter} — ${role.name}`])),
+            { 'a-roll': 'A — Narrative', 'b-roll': 'B — Illustrative', cutaway: 'C — Cutaway', establishing: 'E — Establishing', transition: 'T — Transition' });
+        assert.match(digest.roleLegend.transition.definition, /bridge two separate moments/);
+        for (const key of Object.keys(digest.roleLegend)) assert.match(digest.conventions.roles, new RegExp(`\\b${key} \\(`), `conventions.roles explains ${key}`);
         assert.doesNotMatch(digest.conventions.roles, /suggest/);
 
         // Digests written before roles still merge; their clips count as unassigned.
@@ -55,11 +59,12 @@ const { tmpdir } = require('node:os');
         for (const entry of Object.values(older.clips)) { delete entry.attributes.role; }
         delete older.roles;
         const merged = await merge(older, c, clip(c, { shot: 'S2', role: 'b-roll' }));
-        assert.deepEqual(merged.roles, { 'a-roll': 0, 'b-roll': 1, establishing: 0, unassigned: 3 });
+        assert.deepEqual(merged.roles, { 'a-roll': 0, 'b-roll': 1, cutaway: 0, establishing: 0, transition: 0, unassigned: 3 });
 
         // Resolve gets a Role column, and a CSV written before it still merges by column name.
         const formatted = resolveFormatter.clip({ ...metadata(a, { role: 'b-roll' }) }, 'mp4');
-        assert.equal(formatted.fields.Role, 'B-roll');
+        assert.equal(formatted.fields.Role, 'B — Illustrative');
+        assert.equal(resolveFormatter.clip({ ...metadata(a, { role: 'establishing' }) }, 'mp4').fields.Role, 'E — Establishing');
         const csv = resolveFormatter.manifest([formatted], '/export');
         const header = csv.split('\r\n')[0].split(',');
         assert.deepEqual(header.slice(-4), ['Rank', 'Role', 'Notes', 'Tags']);
@@ -68,6 +73,6 @@ const { tmpdir } = require('node:os');
         const combined = resolveFormatter.manifest([other], '/export', beforeRole).split('\r\n');
         assert.deepEqual(combined[0].split(','), header);
         assert.equal(combined.length, 4, 'Both rows survive, plus the trailing line break');
-        console.log('PASS: manual Role in clips, take role from the primary angle, role counts, older digests, Resolve Role column and pre-Role CSVs.');
+        console.log('PASS: five Role labels and their definitions, manual Role in clips, take role from the primary angle, role counts, older digests, Resolve Role column and pre-Role CSVs.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exit(1); });
