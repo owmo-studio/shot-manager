@@ -111,6 +111,18 @@ Commit queues the proxy. Once it is published, one Worker claims the shot for An
 
 The shot inspector keeps ten optional fields: Identity, Project, Sequence, Shot, Take, Camera, Rank, Scene, Notes, and Tags. The audio checkbox beside Camera marks a clip as primary audio for its take in the agent digest. Thumbnails show Sequence at top left, Shot and Take together at bottom left, and Camera at bottom right, hiding empty values. Sequence groups related footage; Shot identifies an intended shot within the project/sequence; Take is a positive integer. Camera is an editorial role (A, B, C, S, or W for separately recorded audio) and Rank applies only to the selected clip. Notes are editor direction: they export but do not match shot search. The export digest carries all ten fields and the audio checkbox under each clip’s `attributes`; Resolve CSV keeps the description in Description, the shot code in Scene, the numerical attempt in Take, and editor direction in Comments.
 
+Role says how a clip is meant to be used in the edit. It is set by hand, shows as a letter on each card, and exports to the digest and the Resolve CSV:
+
+| Role | Digest value | Meaning |
+| --- | --- | --- |
+| A — Narrative | `a-roll` | The primary footage carrying the core story, dialogue, or main subject action. |
+| B — Illustrative | `b-roll` | Supplemental shots that directly show or demonstrate what is being discussed in the main narrative. |
+| C — Cutaway | `cutaway` | Tangential shots outside the immediate action that build the broader world, add texture, or pace the edit. |
+| E — Establishing | `establishing` | Wide shots that orient the viewer to the overall location, environment, or time of a scene. |
+| T — Transition | `transition` | Intentional movement or match-cut shots filmed specifically to bridge two separate moments or scenes. |
+
+The digest's `roleLegend` carries these definitions, and `conventions.roles` tells the editing agent how to use each role. The definitions live in `roleLabels` in `shared/organization.ts`.
+
 When moving from RC24, quit Shot Manager on all Macs first. Run the offline `scripts/migrate-shot-metadata.py` once with `--library /path/to/library` and once per existing Mac with `--profile "$HOME/Library/Application Support/shot-manager/Shot Manager Cache"`. The default is a dry run; add `--apply --backup-parent /path/to/scratch` to back up the original JSON and publish the reviewed changes. The packaged app includes the same script in Contents/Resources. Group becomes Shot verbatim, Sequence and Take are initially blank, and no media or Analysis outputs need rebuilding. Existing export folders are not migrated.
 
 Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and checks the picture every half second. The Worker compares small previews in memory and picks the middle frame of each visually similar run. It saves at most one local JPEG per second of footage for Ollama, preferring the longer run when two land in the same second. There is no special opening or closing sample. Whisper aligns spoken dialogue to the picture. YAMNet classifies sound windows. Ollama describes individual frames. The local text model nominates search terms separately from dialogue, sound and visual observations. It then scores each term against the cited evidence on a common scale. Up to ten entries scoring 4 or 5 are selected across all sources. Selection happens before compound entries are split into searchable words and merged into the shot’s tags. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.

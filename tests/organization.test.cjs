@@ -47,6 +47,10 @@ const { tmpdir } = require('node:os');
         assert.equal((await grouping.scanned(a,signal)).rank,null,'Blank rank is optional');
         await grouping.update([a,b],{field:'role',operation:'set',value:'b-roll'},()=>true);
         assert.equal((await new OrganizationStore(groupingFile).scanned(a,signal)).role,'b-roll','Role persists and reloads');
+        for(const role of ['cutaway','transition']){
+            await grouping.update([a,b],{field:'role',operation:'set',value:role},()=>true);
+            assert.equal((await new OrganizationStore(groupingFile).scanned(a,signal)).role,role,'Cutaway and Transition are Roles');
+        }
         await assert.rejects(grouping.update([a,b],{field:'role',operation:'set',value:'insert'},()=>true));
         await grouping.update([a,b],{field:'role',operation:'set',value:''},()=>true);
         assert.equal('role' in JSON.parse(await fs.readFile(groupingFile,'utf8')).drafts[organizationKey(a)].data,false,'A cleared Role is not stored, so older signatures still match');

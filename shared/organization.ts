@@ -9,8 +9,17 @@ export const GROUPING_MAX_LENGTH = 128;
 export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording', W: 'Audio' } as const;
 export const rankLabels = { preferred: 'Preferred', approved: 'Approved', fallback: 'Fallback' } as const;
 export type ClipRank = keyof typeof rankLabels | null;
-// How a shot can be used in the edit. Letters show on cards; the descriptor follows in the drop-down.
-export const roleLabels = { 'a-roll': { letter: 'A', title: 'Story' }, 'b-roll': { letter: 'B', title: 'Overlay' }, establishing: { letter: 'EST', title: 'Setting' } } as const;
+// How a shot can be used in the edit. Letters show on cards; the letter and title show in the drop-down.
+// Keys are the stored and exported values, kept from earlier releases so existing Roles need no migration.
+// Each definition is written for the editing agent and exported in the digest.
+export const roleLabels = {
+    'a-roll': { letter: 'A', title: 'Narrative', definition: 'The primary footage carrying the core story, dialogue, or main subject action.' },
+    'b-roll': { letter: 'B', title: 'Illustrative', definition: 'Supplemental shots that directly show or demonstrate what is being discussed in the main narrative.' },
+    cutaway: { letter: 'C', title: 'Cutaway', definition: 'Tangential shots outside the immediate action that build the broader world, add texture, or pace the edit.' },
+    establishing: { letter: 'E', title: 'Establishing', definition: 'Wide shots that orient the viewer to the overall location, environment, or time of a scene.' },
+    transition: { letter: 'T', title: 'Transition', definition: 'Intentional movement or match-cut shots filmed specifically to bridge two separate moments or scenes.' },
+} as const;
+export const roleName = (role: ClipRole) => `${roleLabels[role].letter} — ${roleLabels[role].title}`;
 export type ClipRole = keyof typeof roleLabels;
 export type ClipCamera = keyof typeof cameraLabels | '';
 export type TagField = typeof TAG_FIELDS[number];
