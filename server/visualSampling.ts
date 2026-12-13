@@ -4,9 +4,12 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-export const visualSamplingMethod = 'adaptive-2hz-1-per-second-v2';
+export const visualSamplingMethod = 'adaptive-2hz-1-per-second-max-15s-v3';
 const width = 160, height = 96, channels = 3;
 const previewBytes = width * height * channels;
+// A view that holds this many half-second checks is sampled again, so a locked-off shot of someone
+// demonstrating something is still described every 15 seconds.
+const maxRunPreviews = 30;
 
 export type SampleSpan = [number, number];
 
@@ -78,7 +81,7 @@ async function previewRuns(input: string, filter: string, count: number, signal:
                 filled += bytes;
                 offset += bytes;
                 if (filled !== previewBytes) continue;
-                if (!anchor || hasChanged(anchor, preview)) {
+                if (!anchor || index - first >= maxRunPreviews || hasChanged(anchor, preview)) {
                     if (anchor) runs.push({first, last:index - 1});
                     first = index;
                     anchor = preview;

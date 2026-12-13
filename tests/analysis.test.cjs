@@ -229,7 +229,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await until(shot=>shot.analysisTasks.shot==='error');
         assert.equal((await refresh()).mediaReadiness.state,'unavailable');
         const priorRC = JSON.parse(await readFile(file('insights.json'),'utf8'));
-        assert.equal(priorRC.visual.result.sampling, 'adaptive-2hz-1-per-second-v2');
+        assert.equal(priorRC.visual.result.sampling, 'adaptive-2hz-1-per-second-max-15s-v3');
         priorRC.visual.result.sampling = 'adaptive-2hz-v1';
         delete priorRC.visual.result.frames[0].framing;
         delete priorRC.visual.result.frames[0].angle;
@@ -378,7 +378,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const reference = join(root, 'reference.jpg');
         await ffmpeg('ffmpeg', ['-v','error','-ss','3','-i',longVideo,'-frames:v','1','-q:v','3',reference]);
         assert.deepEqual(await fs.readFile(join(longScratch, 'frame-000004.jpg')), await fs.readFile(reference));
-        // A static half-hour shot requires 3,600 cheap checks but only one JPEG.
+        // A static half-hour shot requires 3,600 cheap checks but only one JPEG every 15 seconds.
         const staticClip = join(root, 'static.mov');
         const staticScratch = await fs.mkdtemp(join(root,'static-samples-'));
         await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','color=blue:s=32x32:r=2:d=1800',
@@ -386,8 +386,9 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const staticReport = await mod.exports.analyzeShot({input:staticClip,id,identity:await mod.exports.proxyIdentity(staticClip),
             scratch:staticScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
-        assert.deepEqual(staticReport.visual.result.frames,[{timeMs:900000,sampleSpanMs:[0,1799500],description:'Test frame',framing:null,angle:null}]);
-        assert.deepEqual((await fs.readdir(staticScratch)).filter(name => name.endsWith('.jpg')), ['frame-000001.jpg']);
+        assert.deepEqual(staticReport.visual.result.frames,Array.from({length:120}, (_, i) =>
+            ({timeMs:i * 15000 + 7500,sampleSpanMs:[i * 15000,i * 15000 + 14500],description:'Test frame',framing:null,angle:null})));
+        assert.equal((await fs.readdir(staticScratch)).filter(name => name.endsWith('.jpg')).length, 120);
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
         const fakeStore={kind:'proxy',process:async (_location,shot,_signal,_progress,claimed)=>{claimed();order.push(shot.id);return true;}};
