@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Status sits above Device** in the Filter panel, and filters now narrow in the order shown. Choosing a Status limits the Device list to devices with shots in that status, and choosing a Device no longer changes the Status counts above it.
+
 ## 0.10.1 - 2026-12-13
 
 - **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.
