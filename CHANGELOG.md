@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Start Hidden** moves to the menu bar icon, between **Show/Hide Shot Manager** and **Exit**. Choose it to toggle launching with the main window hidden; a checkmark shows when it's on. It saves immediately and is no longer in Configuration.
+
 ## 0.10.1 - 2026-12-13
 
 - **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.

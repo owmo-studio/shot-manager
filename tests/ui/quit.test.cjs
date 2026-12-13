@@ -155,7 +155,13 @@ if (!process.versions.electron) {
             assert.equal(window.isVisible(), !startHidden, 'Startup preference controls initial visibility');
             if (startHidden) trayAction('Show Shot Manager');
             await wait(() => window.isVisible());
-            assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide Shot Manager', 'Exit']);
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide Shot Manager', 'Start Hidden', '', 'Exit']);
+            assert.equal(trayMenu.getMenuItemById('start-hidden').checked, startHidden, 'Start Hidden reflects the saved preference');
+            const savedStartHidden = () => { try { return JSON.parse(fs.readFileSync(join(profile, 'configuration.json'), 'utf8')).startHidden === true; } catch { return undefined; } };
+            trayAction('Start Hidden');
+            await wait(() => trayMenu.getMenuItemById('start-hidden').checked === !startHidden && savedStartHidden() === !startHidden);
+            trayAction('Start Hidden');
+            await wait(() => trayMenu.getMenuItemById('start-hidden').checked === startHidden && savedStartHidden() === startHidden);
             if (closeButton) window.close();
             else if (mode === 'normal') {
                 window.focus();
@@ -165,7 +171,7 @@ if (!process.versions.electron) {
             } else trayAction('Hide Shot Manager');
             await wait(() => !window.isVisible());
             assert.ok(!observedQuit && !window.isDestroyed() && !shutdownRequested);
-            assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Shot Manager', 'Exit']);
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Shot Manager', 'Start Hidden', '', 'Exit']);
             assert.equal((await window.webContents.executeJavaScript('window.desktop.getBackendStatus()')).state, 'connected');
             trayAction('Show Shot Manager');
             await wait(() => window.isVisible());
