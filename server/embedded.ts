@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { extname } from "node:path";
+import { closeReadOnly } from "./fileHandles";
 
 export interface EmbeddedTrack {
     id?: number;
@@ -110,6 +111,6 @@ export async function readEmbeddedContainer(path: string, signal?: AbortSignal):
     } catch (error) {
         signal?.throwIfAborted();
         result.warnings.push(error instanceof Error && !('code' in error) ? error.message : "Some embedded container metadata could not be read.");
-    } finally { await file.close(); }
+    } finally { await closeReadOnly(file); }
     return result;
 }
