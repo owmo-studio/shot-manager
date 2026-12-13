@@ -2,6 +2,15 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Failed clips are named in the digest.** When a clip fails to export, the digest lists it under `failed` with its error and adds a warning, so an agent knows it is missing instead of drafting around a silent gap. Exporting it again clears the entry.
+- **Sequential clips are no longer fake angles.** Clips that share a Shot and Take but have no Camera are angles only when their recordings overlap. Clips recorded one after another become separate takes, keyed `(2)`, `(3)` in recording order, so each keeps its own dialogue. Clips with a Camera group as before.
+- **Source timecode for every sentence and span.** Each dialogue sentence and visual span in the digest gives `startTimecode` and `endTimecode` alongside its milliseconds, so a script can cite timecodes without converting drop-frame itself.
+- **Shot List ranges.** `Context/shot-list.json` entries may name a clip with `startMs`/`endMs`, timecodes and a note, and a clip may appear more than once. Select by Shot List still selects by clip.
+- **Visual descriptions every 15 seconds at most.** Analysis now samples a view again after 15 seconds even when the picture hasn't changed much, so a locked-off demo or talking head isn't one description for minutes. Existing analyses stay valid.
+- `[no speech detected]` markers no longer appear as dialogue in the digest.
+
 ## 0.10.1 - 2026-12-13
 
 - **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.

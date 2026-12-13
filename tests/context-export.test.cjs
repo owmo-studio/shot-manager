@@ -141,6 +141,19 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         choice = await sync.choose(fullFolder);
         await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
         assert.equal((await sync.preview([ids[0]], choice.token, 'full')).contents, 'full');
+        // A clip that fails to export is listed in the digest, so an agent knows it is missing.
+        const failedFolder = join(root, 'failed');
+        await fs.mkdir(failedFolder);
+        choice = await sync.choose(failedFolder);
+        review = await sync.preview([ids[0]], choice.token, 'full');
+        fail = true;
+        await sync.submit(review.token, [ids[0]]); await idle();
+        assert.match(JSON.stringify((await queue.status()).errors), /Synthetic transfer failure/);
+        digest = await readDigest(failedFolder);
+        assert.deepEqual(digest.failed.map(item => [item.clip, item.error]), [[ids[0], 'Synthetic transfer failure']]);
+        assert.ok(digest.failed[0].originalFilename, 'The failed clip is named');
+        assert.deepEqual(digest.clips, {});
+        assert.match(digest.warnings.join('\n'), /^Failed .*: Synthetic transfer failure\. It is not in this export\.$/m);
         for (const [name, bytes] of original) assert.deepEqual(await fs.readFile(join(library, name)), bytes, 'Library remains unchanged');
 
         // Shot List parsing and matching.

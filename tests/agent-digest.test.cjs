@@ -1,0 +1,107 @@
+// Agent digest takes, timecodes, failed clips, silence markers and Shot List ranges, from synthetic entries only.
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+
+(async () => {
+    const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'shot-digest-check-')));
+    try {
+        const entry = join(root, 'fixture.ts');
+        await fs.writeFile(entry, ['server/agentDigest.ts', 'server/transcript.ts', 'server/sourceTimecode.ts', 'shared/shotList.ts']
+            .map(file => `export * from ${JSON.stringify(join(__dirname, '..', file))};`).join('\n'));
+        const { build } = await import('vite');
+        const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
+            rollupOptions: { input: entry, output: { format: 'cjs' } } } });
+        const Module = require('node:module');
+        const loaded = new Module(__filename, module); loaded.paths = module.paths;
+        loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
+        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, parseShotList } = loaded.exports;
+
+        const exportedAt = '2026-12-13T00:00:00Z';
+        const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
+            metadata: { device: { manufacturer: 'Sony', model: 'ZV-E10M2' }, frameRate: { nominal: 29.97, rational: '30000/1001', mode: 'constant' }, resolution: { width: 3840, height: 2160 } },
+            identity: null, project: 'P', scene: 'Bench', notes: '', tags: [], sequence: '', shot: 'S1', take: null, camera: '', rank: null, ...attributes });
+        const insights = { status: 'complete', durationMs: 10000, warnings: [], audio: null, dialogue: { result: { outcome: 'speech' } } };
+        const timing = { timecode: '00:00:59;29', timecodeRate: '30000/1001', unresolvedTimecode: false };
+        const clip = (id, attributes, at = exportedAt) => digestClip({ metadata: metadata(id, attributes), insights, timing, streams: null,
+            paths: { media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null }, exportedAt: at, warnings: [] });
+        const folder = { present: async () => true, readLines: async () => [], frameFiles: async () => new Set(), dropClip: async () => {} };
+        const merge = async (existing, id, entry, content = { lines: [], visual: [] }, failures = [], at = exportedAt) =>
+            JSON.parse((await mergeDigest(existing, id, entry, content, at, [], folder, 'full', failures)).content);
+        const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(64));
+
+        // Without a Camera, clips recorded one after another are separate takes; overlapping ones stay angles.
+        let digest = await merge(undefined, a, clip(a, { recordedAt: '2026-12-07T10:00:00Z' }));
+        digest = await merge(digest, b, clip(b, { recordedAt: '2026-12-07T10:00:30Z' }));
+        digest = await merge(digest, c, clip(c, { recordedAt: '2026-12-07T10:00:35Z' }));
+        assert.deepEqual(Object.keys(digest.takes), ['P//S1/', 'P//S1/ (2)']);
+        assert.deepEqual(Object.values(digest.takes['P//S1/'].angles).map(angle => angle.clip), [a]);
+        assert.deepEqual(Object.values(digest.takes['P//S1/ (2)'].angles).map(angle => angle.clip).sort(), [b, c], 'Overlapping recordings stay angles');
+        assert.equal(digest.clips[b].take, 'P//S1/ (2)');
+        // A clip that ends within 2 s of the next one's start is still sequential.
+        digest = await merge(digest, d, clip(d, { shot: 'S2', recordedAt: '2026-12-07T11:00:00Z' }));
+        digest = await merge(digest, e, clip(e, { shot: 'S2', recordedAt: '2026-12-07T11:00:09Z' }));
+        assert.deepEqual(Object.keys(digest.takes).filter(key => key.includes('S2')), ['P//S2/', 'P//S2/ (2)']);
+        // With a Camera, clips of one Shot and Take are angles however they were recorded.
+        digest = await merge(digest, d, clip(d, { shot: 'S2', camera: 'A', recordedAt: '2026-12-07T11:00:00Z' }));
+        digest = await merge(digest, e, clip(e, { shot: 'S2', camera: 'B', recordedAt: '2026-12-07T11:30:00Z' }));
+        assert.deepEqual(Object.keys(digest.takes['P//S2/'].angles), ['A', 'B']);
+        assert.match(digest.conventions.takes, /recorded one after another form separate takes/);
+
+        // Sentences and spans carry drop-frame source timecode, from the frame nearest each time.
+        assert.equal(offsetTimecode('00:00:59;29', 30000 / 1001, 1), '00:01:00;02', 'Drop-frame skips ;00 and ;01 at the minute');
+        assert.equal(offsetTimecode('00:09:59;29', 30000 / 1001, 1), '00:10:00;00', 'but not at every tenth minute');
+        assert.equal(offsetTimecode('01:00:00:00', 24, 48), '01:00:02:00');
+        assert.equal(offsetTimecode('bad', 24, 1), undefined);
+        const lines = [{ startMs: 1000, endMs: 2000, text: 'Hello there.' }];
+        const visual = [{ startMs: 0, endMs: 10000, frameMs: 5000, description: 'A bench.', framing: null, angle: null, frame: null }];
+        digest = await merge(digest, a, clip(a, { shot: 'S3' }), { lines, visual });
+        const take = digest.takes[digest.clips[a].take];
+        assert.deepEqual(take.dialogue.unassigned[0], { startMs: 1000, endMs: 2000, text: 'Hello there.', startTimecode: '00:01:01;01', endTimecode: '00:01:02;01' });
+        assert.equal(take.visual.unassigned[0].startTimecode, '00:00:59;29');
+        assert.equal(take.visual.unassigned[0].endTimecode, '00:01:10;01');
+        assert.match(digest.conventions.time, /startTimecode and endTimecode/);
+        // Unknown start timecode leaves them null.
+        const untimed = digestClip({ metadata: metadata(b, { shot: 'S4' }), insights, streams: null,
+            paths: { media: `Media/${b}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null }, exportedAt, warnings: [] });
+        digest = await merge(digest, b, untimed, { lines, visual });
+        assert.equal(digest.takes[digest.clips[b].take].dialogue.unassigned[0].startTimecode, null);
+
+        // A failed clip is recorded in the digest, kept by later writes in the session, and cleared by a later export of it.
+        const failure = { clip: c, originalFilename: 'ZVE10_0159.MP4', error: 'EBADF: bad file descriptor, close' };
+        let failed = JSON.parse(recordFailure(undefined, failure, exportedAt, [], 'full'));
+        assert.deepEqual(failed.failed, [failure]);
+        assert.deepEqual(failed.clips, {});
+        assert.match(failed.warnings.join('\n'), /Failed ZVE10_0159\.MP4 \(cccccccc\): EBADF.*not in this export/);
+        assert.match(failed.readingOrder.join('\n'), /If failed lists clips/);
+        failed = JSON.parse(recordFailure(digest, failure, exportedAt, [], 'full') ?? 'null');
+        assert.equal(failed, null, 'A clip this session already published is not recorded as failed');
+        const later = '2026-12-14T00:00:00Z';
+        failed = JSON.parse(recordFailure(digest, failure, later, [], 'full'));
+        assert.equal(Object.keys(failed.takes).length, Object.keys(digest.takes).length, 'Takes are kept as they were');
+        assert.equal(recordFailure(failed, failure, later, [], 'context'), undefined, 'Never written into the other kind of export');
+        let next = await merge(failed, a, clip(a, { shot: 'S3' }, later), undefined, [], later);
+        assert.deepEqual(next.failed, [failure], 'Later clips of the session keep the failure');
+        next = await merge(next, d, clip(d, { shot: 'S2', camera: 'A' }, later), undefined, [failure], later);
+        assert.deepEqual(next.failed, [failure], 'A failure the session holds is listed once');
+        next = await merge(next, c, clip(c, {}, later), undefined, [], later);
+        assert.deepEqual(next.failed, [], 'Exporting the clip again clears it');
+        next = await merge(failed, a, clip(a, { shot: 'S3' }, '2026-12-15T00:00:00Z'), undefined, [], '2026-12-15T00:00:00Z');
+        assert.deepEqual(next.failed, [], 'A new session starts without the old failures');
+
+        // Silence markers such as [no speech detected] are not dialogue; other annotations are.
+        const transcript = { ...emptyTranscript(a, 14000), outcome: 'speech', executableSha256: 'a'.repeat(64), recognition: { transcription: [
+            { text: ' [no speech detected]', offsets: { from: 0, to: 5000 }, tokens: [] },
+            { text: ' [No speech detected]', offsets: { from: 5000, to: 12000 }, tokens: [] },
+            { text: ' [laughs]', offsets: { from: 12000, to: 14000 }, tokens: [] },
+        ] } };
+        assert.deepEqual(dialogueLines(transcript, a), [{ startMs: 12000, endMs: 14000, text: '[laughs]', nonSpeech: true }]);
+
+        // Shot List entries may name a range and a note; selection still uses the clip.
+        const ranged = JSON.stringify({ shots: [{ clip: a.slice(0, 8), startMs: 12000, endMs: 18500, startTimecode: '04:25:05;28', endTimecode: '04:25:12;13', note: 'Opening line' }, b, { clip: a, startMs: 30000, endMs: 32000 }] });
+        assert.deepEqual(parseShotList(ranged), [a.slice(0, 8), b, a]);
+        assert.match(digest.conventions.shotList, /"startTimecode"/);
+        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, ranged Shot Lists.');
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+})().catch(error => { console.error(error); process.exit(1); });

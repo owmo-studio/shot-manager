@@ -101,7 +101,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const take = digest.takes[exported.take];
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
         assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
-        assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello' }] }, 'Dialogue is listed once per take, in sentences');
+        assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello', startTimecode: '00:00:59;29', endTimecode: '00:01:00;04' }] }, 'Dialogue is listed once per take, in sentences, with source timecode');
         assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
