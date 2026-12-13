@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **The "Preparing" spinner is easy to see.** While Export, Export Agent Context or Commit gathers a large selection before its dialog opens, a large blue spinner and the step's name now sit in a panel in the middle of the window, instead of a small grey wheel.
+
 ## 0.10.1 - 2026-12-13
 
 - **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.
