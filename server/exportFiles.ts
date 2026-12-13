@@ -6,6 +6,7 @@ import type { BigIntStats } from 'node:fs';
 import { within } from './library';
 import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
+import { closeReadOnly, closeWritten } from './fileHandles';
 
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
 // Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/. Parents come first.
@@ -65,7 +66,7 @@ export async function exportFileIdentity(path: string, sourceLibrary?: LibraryLo
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
-    } finally { await handle?.close(); }
+    } finally { await closeReadOnly(handle); }
 }
 
 export function checkReviewedMedia(path: string, expected: string, actual: string | null) {
@@ -151,7 +152,7 @@ export async function readExportDocument(root: string, name: string, location?: 
         if (await exportFileIdentity(path, undefined, location) !== identity) throw new Error('Export metadata changed while reading.');
         return { identity, content };
     } catch (cause) { throw new Error('Existing export metadata could not be read. The file has been preserved.', { cause }); }
-    finally { await file.close(); }
+    finally { await closeReadOnly(file); }
 }
 // Digest validation only asks whether a referenced export file is still present.
 // A path outside the export folder never counts as present.
@@ -184,7 +185,7 @@ export async function readExportOwner(path: string, location?: LibraryLocation) 
         if (identity !== await exportFileIdentity(path, undefined, location)) throw new Error('Exported source changed while reading.');
         return hash.digest('hex');
     } catch (cause) { throw new Error('Existing exported source is unreadable. It has been preserved.', { cause }); }
-    finally { await file.close(); }
+    finally { await closeReadOnly(file); }
 }
 export async function publishExportFile(root: string, name: string, content: string | Uint8Array, expected: string | null, signal: AbortSignal,
     guard: () => Promise<void>, location?: LibraryLocation) {
@@ -193,7 +194,9 @@ export async function publishExportFile(root: string, name: string, content: str
     try {
         signal.throwIfAborted(); await guard();
         const file = await open(staging, 'wx', 0o600); created = true;
-        try { await file.writeFile(content); } finally { await file.close(); }
+        // A failed write is the error to report, not a close that follows it.
+        try { await file.writeFile(content); } catch (error) { await file.close().catch(() => undefined); throw error; }
+        await closeWritten(file, name);
         await guard(); signal.throwIfAborted();
         if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
         await rename(staging, path); created = false;
