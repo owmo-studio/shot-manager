@@ -18,7 +18,7 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
         onChange({ ...filters, [field]: current.includes(value) ? current.filter(item => item !== value) : [...current, value] });
     };
     function choices(field: 'devices') {
-        const options = filterOptions(shots, filters, field);
+        const options = filterOptions(shots, filters, field, statusContext);
         const noChoice = options.filter(([, count]) => count > 0).length <= 1;
         return <ul aria-label={`${field === 'devices' ? 'Device' : field === 'projects' ? 'Project' : 'Tag'} filters`} className="max-h-52 space-y-0.5 overflow-y-auto">
             {options.map(([value]) => <li key={value}>
@@ -67,8 +67,8 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
             selected={filters.projects} onToggle={value => toggle('projects', value)} />
         <FilterDropdown key={`tags-${resetRevision}`} label="Tags" options={filterOptions(shots, filters, 'tags')}
             selected={filters.tags} onToggle={value => toggle('tags', value)} />
-        <div className="space-y-2"><h2 className="text-xs text-zinc-400">Device</h2>{choices('devices')}</div>
         {statusContext && <FilterDropdown key={`statuses-${resetRevision}`} label="Status" options={filterOptions(shots, filters, 'statuses', statusContext)}
             selected={filters.statuses} onToggle={value => toggle('statuses', value)} format={value => cardStatusLabels[value as CardStatus] ?? value} showCounts />}
+        <div className="space-y-2"><h2 className="text-xs text-zinc-400">Device</h2>{choices('devices')}</div>
     </section>;
 }
