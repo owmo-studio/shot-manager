@@ -22,9 +22,6 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush, 
         return count ? `${title} (${count})` : title;
     }
     const saved = mixed ? (choices ? 'mixed' : '') : values[0] ?? '';
-    // Analysis can suggest a Role for clips that have none, when every selected clip agrees.
-    const suggestion = field === 'role' && !mixed && !values[0] && shots.length > 0 && shots.every(clip => clip.suggestedRole === shots[0].suggestedRole)
-        ? shots[0].suggestedRole : undefined;
     const [value, setValue] = useState(saved);
     const input = useRef<HTMLInputElement>(null);
     useEffect(() => {
@@ -38,17 +35,12 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush, 
     }
     return <div data-attribute-field={field} data-library-diff={changed} className={'min-w-0 text-xs text-zinc-400' + (changed ? ' rounded-md bg-amber-400/5 ring-1 ring-amber-400/50' : '')}>
         <AttributeLabel onClear={() => edit('')}>{label}</AttributeLabel>
-        {choices ? <div className={children || suggestion ? 'flex' : undefined}><select aria-label={label} value={value}
-            title={suggestion ? `Suggested from analysis: ${roleChoices[suggestion]}. Accept it with ✓, or choose a Role.` : undefined}
-            className={inputStyle + (children || suggestion ? ' rounded-r-none' : '') + (suggestion ? ' border-dashed text-zinc-400' : '')} onChange={e => edit(e.target.value)}>
-            <option value="">{suggestion ? roleChoices[suggestion] : optionLabel('', field === 'rank' ? 'Unranked' : 'Unassigned')}</option>
+        {choices ? <div className={children ? 'flex' : undefined}><select aria-label={label} value={value}
+            className={inputStyle + (children ? ' rounded-r-none' : '')} onChange={e => edit(e.target.value)}>
+            <option value="">{optionLabel('', field === 'rank' ? 'Unranked' : 'Unassigned')}</option>
             {mixed && <option disabled value="mixed">Mixed</option>}
             {Object.entries(choices).map(([key, title]) => <option key={key} value={key}>{optionLabel(key, field === 'camera' ? key + ' — ' + title : title)}</option>)}
-        </select>{children}{suggestion && <button type="button" aria-label={`Accept suggested Role ${roleChoices[suggestion]}`} title={`Accept ${roleChoices[suggestion]}`}
-            onClick={() => edit(suggestion)}
-            className="mt-1.5 flex h-9 shrink-0 items-center rounded-r-lg border border-l-0 border-dashed border-white/10 bg-black/10 px-2 text-zinc-400 hover:text-zinc-100">
-            <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-none stroke-current" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8.5l3 3 7-7" /></svg>
-        </button>}</div> : <input ref={input} type="text" aria-label={label} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
+        </select>{children}</div> : <input ref={input} type="text" aria-label={label} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
             className={inputStyle} maxLength={GROUPING_MAX_LENGTH} placeholder={mixed ? 'Mixed' : ''} value={value}
             onChange={e => edit(e.target.value)} onBlur={() => {
                 if (!failure) setValue(field === 'take' && value ? String(Number(value)) : normalizeGroupingText(value));
@@ -56,6 +48,7 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush, 
             }} />}
     </div>;
 }
+// Always a speaker with sound; a filled blue button when on, half-filled when the selection is mixed.
 // Marks the clip whose dialogue the digest uses for its Take. Joined to the right edge of the Camera drop-down.
 function PrimaryAudioToggle({ shots, submit, onInvalid }: Props) {
     const checked = shots.filter(clip => clip.organization?.primaryAudio).length;
@@ -66,8 +59,8 @@ function PrimaryAudioToggle({ shots, submit, onInvalid }: Props) {
     const on = shots.length > 0 && checked === shots.length;
     const title = "Primary audio: use this clip's audio for the Take's dialogue in the agent digest";
     return <label data-attribute-field="primaryAudio" data-library-diff={changed} title={title}
-        className={'mt-1.5 flex h-9 shrink-0 cursor-pointer items-center rounded-r-lg border border-l-0 border-white/10 px-2 focus-within:border-blue-400/50 ' +
-            (on ? 'bg-blue-500/20 text-blue-200' : mixed ? 'bg-blue-500/10 text-blue-300' : 'bg-black/10 text-zinc-500 hover:text-zinc-300') +
+        className={'mt-1.5 flex h-9 shrink-0 cursor-pointer items-center rounded-r-lg border border-l-0 px-2 focus-within:ring-1 focus-within:ring-blue-400/60 ' +
+            (on ? 'border-blue-400 bg-blue-500 text-white shadow-inner hover:bg-blue-400' : mixed ? 'border-blue-400/60 bg-blue-500/30 text-blue-100' : 'border-white/10 bg-black/10 text-zinc-500 hover:bg-white/5 hover:text-zinc-300') +
             (changed ? ' ring-1 ring-amber-400/50' : '')}>
         <input ref={box} type="checkbox" aria-label="Primary audio" className="sr-only"
             checked={on} onChange={event => {
@@ -75,7 +68,7 @@ function PrimaryAudioToggle({ shots, submit, onInvalid }: Props) {
                 catch (error) { onInvalid((error as Error).message); }
             }} />
         <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 fill-none stroke-current" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2.5 6h2.5l3.5-3v10l-3.5-3h-2.5z" />{(on || mixed) && <><path d="M11 5.5a3.5 3.5 0 0 1 0 5" /><path d="M12.75 3.5a6 6 0 0 1 0 9" /></>}
+            <path d="M2.5 6h2.5l3.5-3v10l-3.5-3h-2.5z" /><path d="M11 5.5a3.5 3.5 0 0 1 0 5" /><path d="M12.75 3.5a6 6 0 0 1 0 9" />
         </svg>
     </label>;
 }

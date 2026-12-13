@@ -9,7 +9,7 @@ import type { LibraryCollection, LibraryMetadata, LibraryDeleteReview, LibraryDe
 import { libraryAssetName, parseLibraryAssetName, processingKinds, type ProcessingKind, type ReprocessProgress, validateLibraryMetadata } from '../shared/library';
 import type { IngestReview } from '../shared/ingestion';
 import { ingestAttributes, withAttributes } from '../shared/ingestion';
-import { organizationKey, speechShare, suggestRole } from '../shared/organization';
+import { organizationKey } from '../shared/organization';
 import type { OrganizationAction } from '../shared/organization';
 import type { ShotDetails, VideoShot } from '../shared/shots';
 import { libraryFileIdentity, listLibrary, readLibraryAsset, readLibraryMetadata, readListedMetadata } from './library';
@@ -41,7 +41,7 @@ interface ReplacementCapture {
     name: string; source: string; sourceIdentity: string; targetIdentity: string | null;
     scratch: Scratch; path: string; identity: string; bytes: number;
 }
-interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty'; speechShare?: number }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
+interface CatalogueEntry { analysisInput?: string; insights?: string; transcript?: { identity: string; outcome: 'speech' | 'empty' }; thumbnailIdentity?: string; metadata: LibraryMetadata; source: string | null; thumbnail: boolean; proxy: boolean; thumbnailRevision?: number; thumbnailDigest?: string }
 interface CatalogueState { path: string | null; refreshedAt?: string; entries: CatalogueEntry[] }
 interface CommitAttempt { publishedProxy?: string; metadataIdentity?: string; thumbnail?: { identity: string | null; transferred: boolean } }
 // Read failures that a later refresh resolves on its own: a record read that timed out, or a
@@ -141,7 +141,7 @@ export class LibraryCatalogue {
         const file = await readLibraryAsset(location, id, 'transcript', 'json', transcriptSizeLimit);
         const data = JSON.parse(file.bytes.toString('utf8'));
         const cues = validateTranscript(data, id);
-        return { identity: file.identity, outcome: cues.length ? 'speech' as const : 'empty' as const, speechShare: speechShare(cues, data.durationMs) };
+        return { identity: file.identity, outcome: cues.length ? 'speech' as const : 'empty' as const };
     }
 
     // A peer can clear or replace a derived result at any point during a scan.
@@ -342,7 +342,6 @@ export class LibraryCatalogue {
                 pendingProxy, proxyState: processingProxy ? 'encoding' : pendingProxy || entry.proxy ? 'ready' : 'missing',
                 libraryProxyReady: entry.proxy,
                 transcriptState: entry.transcript?.outcome ?? 'missing',
-                ...(() => { const role = suggestRole(entry.transcript?.speechShare, m.mediaKind === 'audio'); return role ? { suggestedRole: role } : {}; })(),
                 remoteProxy: processingProxy && !localProxy,
                 proxyPercent: processingProxy ? (localProxy ? current.percent : record?.claim?.percent) : undefined,
                 proxyLocation: pendingProxy ? 'cache' : entry.proxy ? 'library' : undefined,
