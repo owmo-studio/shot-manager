@@ -881,12 +881,17 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault()
     if (quitting) return
     quitting = true
+    const quitStarted = Date.now()
+    const phase = (name: string) => console.info(`Quit: ${name} after ${Date.now() - quitStarted} ms`)
     viewShutdown.abort(new AppError('The app is closing.', 'APP_CLOSING'))
     publishSaveStatus()
     void (async () => {
       await textWrites.flush().catch(() => undefined)
+      phase('text writes flushed')
       await Promise.allSettled([...pendingIPC])
+      phase('pending requests settled')
       await organizationWrites.drain()
+      phase('organization writes drained')
       while (draftWrites.status().failed) {
         const choice = await dialog.showMessageBox({
           type: 'warning', title: 'Unsaved changes',
@@ -904,7 +909,9 @@ if (!app.requestSingleInstanceLock()) {
       publishSaveStatus()
       if (!backend) { shutdownComplete = true; mainWindow?.destroy(); app.quit(); return }
       backend.postMessage('shutdown')
+      backend.once('exit', () => phase('backend exited'))
       setTimeout(() => {
+        phase('backend shutdown timed out')
         backend?.kill()
         shutdownComplete = true
         app.exit(0)

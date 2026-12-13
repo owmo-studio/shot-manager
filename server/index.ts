@@ -16,12 +16,14 @@ let stopping = false
 async function shutdown() {
   if (stopping) return
   stopping = true
+  const started = Date.now()
   // A request in flight at shutdown can finish after the HTTP server's idle
   // connection sweep, leaving Clear Cache waiting for the keep-alive timeout.
   const drain = setInterval(() => server.server.closeIdleConnections(), 250)
   drain.unref()
   try { await server.close() }
   finally { clearInterval(drain) }
+  server.log.info({ ms: Date.now() - started }, 'Backend shutdown finished')
   process.exit(0)
 }
 
