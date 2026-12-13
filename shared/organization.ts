@@ -12,22 +12,6 @@ export type ClipRank = keyof typeof rankLabels | null;
 // How a shot can be used in the edit. Letters show on cards; the descriptor follows in the drop-down.
 export const roleLabels = { 'a-roll': { letter: 'A', title: 'Story' }, 'b-roll': { letter: 'B', title: 'Overlay' }, establishing: { letter: 'EST', title: 'Setting' } } as const;
 export type ClipRole = keyof typeof roleLabels;
-// Speech covering at least this share of a picture clip suggests A-roll; under the lower share, B-roll.
-export const ROLE_SPEECH_SHARE = { aRoll: 0.3, bRoll: 0.08 } as const;
-// A suggestion only: a Role someone set always wins, and an audio-only clip or one in between gets none.
-// Establishing is never suggested, because speech alone cannot tell a wide opener from other cover.
-export function suggestRole(speechShare: number | null | undefined, audioOnly = false): ClipRole | null {
-    if (audioOnly || speechShare === null || speechShare === undefined || !Number.isFinite(speechShare)) return null;
-    if (speechShare >= ROLE_SPEECH_SHARE.aRoll) return 'a-roll';
-    if (speechShare < ROLE_SPEECH_SHARE.bRoll) return 'b-roll';
-    return null;
-}
-// The share of the clip's duration covered by recognized speech cues, from 0 to 1.
-export function speechShare(cues: { start: number; end: number }[], durationMs: number) {
-    if (!(durationMs > 0)) return 0;
-    const spoken = cues.reduce((total, cue) => total + Math.max(0, Math.min(cue.end, durationMs) - Math.max(cue.start, 0)), 0);
-    return Math.min(1, spoken / durationMs);
-}
 export type ClipCamera = keyof typeof cameraLabels | '';
 export type TagField = typeof TAG_FIELDS[number];
 export interface ClipAttributes {

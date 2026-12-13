@@ -89,8 +89,6 @@ export interface VideoShot {
     analysisStage?: string;
     analysisPercent?: number;
     transcriptState?: 'missing' | 'processing' | 'speech' | 'empty';
-    // From analysis, shown until someone sets the clip's Role.
-    suggestedRole?: import('./organization').ClipRole;
     mediaReadiness?: MediaReadiness;
 }
 

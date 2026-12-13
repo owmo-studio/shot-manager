@@ -105,10 +105,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
-        // The fixture transcript covers 100 ms and "Hello" fills most of it, so the clip reads as mostly speech.
-        assert.equal(exported.attributes.role, 'a-roll'); assert.equal(exported.attributes.roleSource, 'suggested', 'Mostly speech suggests A-roll when no Role is set');
-        assert.equal(take.role, 'a-roll'); assert.equal(take.angles.unassigned.role, 'a-roll');
-        assert.deepEqual(digest.roles, { 'a-roll': 1, 'b-roll': 0, establishing: 0, unassigned: 0 }); assert.match(digest.conventions.roles, /a-roll carries the story/);
+        // Role is never inferred: a clip nobody gave a Role stays unassigned, however much of it is speech.
+        assert.equal(exported.attributes.role, null, 'Role stays empty until someone sets it'); assert.equal('roleSource' in exported.attributes, false);
+        assert.equal(take.role, null); assert.equal(take.angles.unassigned.role, null);
+        assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 0, establishing: 0, unassigned: 1 }); assert.match(digest.conventions.roles, /a-roll carries the story/);
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
         assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');

@@ -19,7 +19,6 @@ import { completedInsights } from './libraryInsights';
 import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
-import { speechShare } from '../shared/organization';
 import { exportFrameImages } from './visualSampling';
 import { rsyncFile } from './rsync';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
@@ -438,7 +437,7 @@ export class LibrarySync {
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
                         if (full && cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
                         if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
-                        const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings, speechShare: speechShare(cues, transcript.durationMs),
+                        const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
                             paths: { media: full ? plan.source : null, proxy: full ? plan.proxy : null, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail } });
                         const lines = dialogueLines(transcript, capture.id);
                         // Other angles of a take are read from the transcripts already in this export folder.

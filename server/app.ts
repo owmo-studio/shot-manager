@@ -384,15 +384,26 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   })
   server.addHook('onClose', async () => {
     const activeClipIds = new Set(workspace.scanner.snapshot().shots.map(shot => shot.id))
-    await ingestion.close(); await proxies.close(); await catalogue.close(); await workspace.close()
-    if (cacheRoot) {
+    // Each shutdown step is timed so a slow quit names the step that held it.
+    const timed = async (step: string, run: () => Promise<unknown>) => {
+      const started = Date.now()
+      try { await run() } finally {
+        const ms = Date.now() - started
+        server.log.info({ step, ms }, 'Shutdown step finished')
+        // The desktop app keeps these so a slow quit can be reported in Session diagnostics on the next launch.
+        process.parentPort?.postMessage({ type: 'shutdown-step', step, ms })
+      }
+    }
+    await timed('ingestion', () => ingestion.close()); await timed('proxies', () => proxies.close())
+    await timed('catalogue', () => catalogue.close()); await timed('workspace', () => workspace.close())
+    if (cacheRoot) await timed('cache retention', async () => {
       try {
         await assertWritable?.()
         const result = await pruneManagedCache(cacheRoot, 90, Date.now(), activeClipIds)
         if (result.removed) server.log.info({ removed: result.removed }, 'Expired Cache files removed')
         if (result.failed) server.log.warn({ failed: result.failed }, 'Some expired Cache files could not be removed')
       } catch (error) { server.log.warn({ err: error }, 'Cache retention cleanup failed') }
-    }
+    })
   })
   server.post<{ Body: { path: string } }>('/api/workspace/discover', {
     schema: { body: { type: 'object', required: ['path'], additionalProperties: false, properties: { path: { type: 'string', pattern: '^/', minLength: 1, maxLength: 32768 } } } }

@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import { suggestRole, type ClipAttributes, type ClipRole } from '../shared/organization';
+import type { ClipAttributes, ClipRole } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
@@ -30,7 +30,7 @@ export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
 }
-export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role'> & { primaryAudio: boolean; role: ClipRole | null; roleSource: 'set' | 'suggested' | null };
+export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role'> & { primaryAudio: boolean; role: ClipRole | null };
 export interface DigestClip {
     originalFilename: string;
     exportedAt: string;
@@ -73,7 +73,7 @@ export interface Digest {
     readingOrder: string[];
     conventions: Record<string, string>;
     scope: { identities: string[]; projects: string[] };
-    // How many clips have each role, set or suggested. Absent in digests written before roles.
+    // How many clips have each role. Absent in digests written before roles.
     roles?: Record<ClipRole | 'unassigned', number>;
     takes: Record<string, DigestTake>;
     clips: Record<string, DigestClip>;
@@ -109,14 +109,13 @@ const conventions = {
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
-    roles: "attributes.role says how a clip can be used in the edit. a-roll carries the story: its dialogue drives the structure and timing, so build the script from it first. b-roll is laid over A-roll dialogue, bridges between beats, or is cut in briefly to show the exact thing being said; match it to the dialogue by its Scene, Notes and visual spans. establishing opens a scene or section and sets the place. attributes.roleSource is set when a person chose the role and suggested when Shot Manager inferred it from how much of the clip is speech; treat a suggested role as a hint. A null role means none was set or suggested. take.role is the primary angle's role, and roles counts clips by role.",
+    roles: "attributes.role says how a clip can be used in the edit. a-roll carries the story: its dialogue drives the structure and timing, so build the script from it first. b-roll is laid over A-roll dialogue, bridges between beats, or is cut in briefly to show the exact thing being said; match it to the dialogue by its Scene, Notes and visual spans. establishing opens a scene or section and sets the place. A person sets each role by hand; a null role means none was set. take.role is the primary angle's role, and roles counts clips by role.",
     shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). In Shot Manager, Advanced → Select by Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
 };
 
-function attributes(metadata: ClipAttributes, suggested: ClipRole | null): DigestAttributes {
-    const role = metadata.role ?? suggested;
+function attributes(metadata: ClipAttributes): DigestAttributes {
     return { identity: metadata.identity, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
-        take: metadata.take, camera: metadata.camera, rank: metadata.rank, role, roleSource: metadata.role ? 'set' : role ? 'suggested' : null,
+        take: metadata.take, camera: metadata.camera, rank: metadata.rank, role: metadata.role ?? null,
         primaryAudio: metadata.primaryAudio === true,
         scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
 }
@@ -206,7 +205,7 @@ export function visualSpans(frames: Frame[], durationMs: number): DigestSpan[] {
 }
 
 export function digestClip(input: { metadata: LibraryMetadata; insights: Insights; timing?: SourceTiming; streams: DigestAudioStream[] | null;
-    paths: DigestPaths; exportedAt: string; warnings: string[]; speechShare?: number | null }): DigestClip {
+    paths: DigestPaths; exportedAt: string; warnings: string[] }): DigestClip {
     const { metadata, insights, timing } = input, video = metadata.metadata;
     const startTimecode = timing && !timing.unresolvedTimecode && timing.timecode ? timing.timecode : null;
     const device = [video.device.manufacturer, video.device.model].filter(Boolean).join(' ');
@@ -214,7 +213,7 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
         originalFilename: metadata.originalFilename,
         exportedAt: input.exportedAt,
         take: '',
-        attributes: attributes(metadata, suggestRole(input.speechShare, metadata.mediaKind === 'audio')),
+        attributes: attributes(metadata),
         recorded: { at: metadata.recordedAt, source: metadata.dateSource, confidence: metadata.dateConfidence },
         technical: {
             device: device || null, durationMs: insights.durationMs, media: metadata.mediaKind === 'audio' ? 'audio' : 'video',
