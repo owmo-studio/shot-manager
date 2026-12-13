@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { VideoShot } from '../../shared/shots';
-import { cameraLabels, GROUPING_MAX_LENGTH, normalizeGroupingText, rankLabels, roleLabels, validateOrganizationAction, type OrganizationAction } from '../../shared/organization';
+import { cameraLabels, GROUPING_MAX_LENGTH, normalizeGroupingText, rankLabels, roleLabels, roleName, validateOrganizationAction, type OrganizationAction } from '../../shared/organization';
 import { AttributeLabel } from './AttributeLabel';
 import { libraryAttributeChanged } from './libraryDiff';
 
 const inputStyle = 'mt-1.5 block h-9 w-full min-w-0 rounded-lg border border-white/10 bg-black/10 px-3 text-xs text-zinc-200 outline-none focus:border-blue-400/50 placeholder:text-zinc-600';
 type Field = 'sequence' | 'shot' | 'take' | 'camera' | 'rank' | 'role';
-const roleChoices = Object.fromEntries(Object.entries(roleLabels).map(([key, role]) => [key, `${role.letter} — ${role.title}`]));
+const roleChoices = Object.fromEntries(Object.keys(roleLabels).map(key => [key, roleName(key as keyof typeof roleLabels)]));
 interface Props {
     shots: VideoShot[]; pending: number; failure: string | null;
     submit: (action: OrganizationAction) => void; onInvalid: (message: string) => void; flush: () => void;

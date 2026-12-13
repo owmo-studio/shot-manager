@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Five Shot Roles.** The Role drop-down now offers **A — Narrative**, **B — Illustrative**, **C — Cutaway**, **E — Establishing** and **T — Transition**, and cards show the letter. Existing A, B and establishing Roles keep their meaning and need no changes (establishing now shows E instead of EST). The digest adds a `roleLegend` with each role's letter, name and definition, `conventions.roles` tells the agent how to use each one in the edit, and the Resolve CSV's Role column uses the same labels, such as `B — Illustrative`.
+
 ## 0.10.1 - 2026-12-13
 
 - **Role is manual.** Analysis no longer suggests a Role, so a clip's Role stays blank until you set it, usually at import. Cards and the drop-down show only a Role someone chose, and the digest drops `roleSource`.

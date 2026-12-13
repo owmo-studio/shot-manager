@@ -1,14 +1,13 @@
 import { readResolveTimecode } from './resolveTimecode';
 import { basename, dirname, extname, join } from 'node:path';
 import type { ExportFormatter } from './exportPlan';
-import type { ClipRole } from '../shared/organization';
+import { roleName } from '../shared/organization';
 
 // Columns use Shot Manager's own field labels, so a Resolve import template maps each one directly.
 // "Rating" is Resolve's built-in star field; Rank stays in its own column.
 const names = ['File Name', 'Clip Directory', 'Clip Name'];
 const attributes = ['Identity', 'Project', 'Scene', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank', 'Role', 'Notes', 'Tags'];
 const columns = [...names, 'Start TC', 'End TC', ...attributes];
-const roleNames: Record<ClipRole, string> = { 'a-roll': 'A-roll', 'b-roll': 'B-roll', establishing: 'Establishing' };
 // Earlier layouts used Resolve's built-in fields. Rows from them are carried over by column name.
 const previousAttributes = ['Description', 'Scene', 'Camera #', 'Good Take', 'Comments', 'Keywords',
     'Identity', 'Project', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank'];
@@ -68,7 +67,7 @@ export const resolveFormatter: ExportFormatter = {
         return { id: metadata.id, source, proxy,
             fields: { 'Clip Name': clipName, Identity: metadata.identity ?? '', Project: metadata.project ?? '', Scene: metadata.scene,
                 Sequence: metadata.sequence, Shot: metadata.shot, Take: metadata.take?.toString() ?? '', Camera: metadata.camera,
-                Rank: metadata.rank ?? '', Role: metadata.role ? roleNames[metadata.role] : '', Notes: metadata.notes, Tags: metadata.tags.join(', ') } };
+                Rank: metadata.rank ?? '', Role: metadata.role ? roleName(metadata.role) : '', Notes: metadata.notes, Tags: metadata.tags.join(', ') } };
     },
     manifest(clips, destination, existing, dropped = []) {
         const rows = new Map((existing === undefined ? [] : readRows(existing)).map(row => [row[0], row]));
