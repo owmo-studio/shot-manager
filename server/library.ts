@@ -7,6 +7,7 @@ import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { validateClipAttributes } from '../shared/organization';
 import { libraryAssetName, parseLibraryAssetName, validateLibraryMetadata } from '../shared/library';
+import { closeReadOnly } from './fileHandles';
 
 export { libraryAssetName } from '../shared/library';
 
@@ -116,7 +117,7 @@ export async function libraryFileIdentity(path: string): Promise<string | null> 
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         if ((error as NodeJS.ErrnoException).code === 'ELOOP') throw new Error(`Library asset is not a regular file: ${path}`);
         throw error;
-    } finally { await handle?.close(); }
+    } finally { await closeReadOnly(handle); }
 }
 
 // Selected Revert assets only; never read source videos or enumerate Library contents.
@@ -142,7 +143,7 @@ export async function readLibraryAsset(location: LibraryLocation, id: string, ro
         if ([current.dev, current.ino, current.size, current.mtimeMs, current.ctimeMs].join(':') !== identity ||
             await libraryFileIdentity(path) !== identity) throw new Error(`Library ${label} changed while reading. Try Revert again.`);
         return { bytes: buffer.subarray(0, length), identity, path };
-    } finally { await file.close(); }
+    } finally { await closeReadOnly(file); }
 }
 
 export async function readLibraryAttributes(location: LibraryLocation, id: string) {
