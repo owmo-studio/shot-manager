@@ -2,19 +2,25 @@ import { app, dialog, Menu, nativeImage, shell, Tray } from 'electron';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () => void, hideWindow: () => void) {
+export interface StartHiddenSetting { get: () => boolean; toggle: () => void }
+
+export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () => void, hideWindow: () => void, startHidden: StartHiddenSetting) {
     const image = nativeImage.createFromPath(join(__dirname, '../../resources/icon/menuBarTemplate.png'));
     if (image.isEmpty()) throw new Error('Could not load the Shot Manager menu bar icon.');
     image.setTemplateImage(true);
     const tray = new Tray(image);
     tray.setToolTip('Shot Manager');
-    let lastVisible: boolean | undefined;
+    let lastState: string | undefined;
     function refresh() {
         const visible = windowVisible();
-        if (tray.isDestroyed() || lastVisible === visible) return;
-        lastVisible = visible;
+        const hiddenAtLaunch = startHidden.get();
+        const state = `${visible}:${hiddenAtLaunch}`;
+        if (tray.isDestroyed() || lastState === state) return;
+        lastState = state;
         tray.setContextMenu(Menu.buildFromTemplate([
             { label: visible ? 'Hide Shot Manager' : 'Show Shot Manager', click: visible ? hideWindow : showWindow },
+            { id: 'start-hidden', label: 'Start Hidden', type: 'checkbox', checked: hiddenAtLaunch, click: startHidden.toggle },
+            { type: 'separator' },
             { label: 'Exit', click: () => app.quit() },
         ]));
     }

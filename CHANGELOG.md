@@ -5,6 +5,7 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 ## Unreleased
 
 - **Export no longer fails on `EBADF: bad file descriptor, close`.** A file that was already read and checked is no longer treated as failed when closing it reports an error, which macOS can do on a NAS after a reconnect. A failed close after writing an export file still fails, and now names the file.
+- **Start Hidden** moves to the menu bar icon, between **Show/Hide Shot Manager** and **Exit**. Choose it to toggle launching with the main window hidden; a checkmark shows when it's on. It saves immediately and is no longer in Configuration.
 - **Failed clips are named in the digest.** When a clip fails to export, the digest lists it under `failed` with its error and adds a warning, so an agent knows it is missing instead of drafting around a silent gap. Exporting it again clears the entry.
 - **Sequential clips are no longer fake angles.** Clips that share a Shot and Take but have no Camera are angles only when their recordings overlap. Clips recorded one after another become separate takes, keyed `(2)`, `(3)` in recording order, so each keeps its own dialogue. Clips with a Camera group as before.
 - **Source timecode for every sentence and span.** Each dialogue sentence and visual span in the digest gives `startTimecode` and `endTimecode` alongside its milliseconds, so a script can cite timecodes without converting drop-frame itself.

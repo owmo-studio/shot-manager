@@ -686,15 +686,11 @@ if (!app.requestSingleInstanceLock()) {
     handle('configuration:save-locations', async (event, changes: unknown) => {
       requireMainWindow(event)
       if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
-        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library' && key !== 'workerMode' && key !== 'startHidden')) throw new Error('Invalid configuration changes.')
+        !Object.keys(changes).length || Object.keys(changes).some(key => key !== 'library' && key !== 'workerMode')) throw new Error('Invalid configuration changes.')
       await flushDrafts()
       return organizationWrites.run(async () => {
         const current = await readConfiguration(configurationPath)
         const next = { ...current }
-        if ('startHidden' in changes) {
-          if (typeof changes.startHidden !== 'boolean') throw new Error('Invalid startup preference.')
-          next.startHidden = changes.startHidden
-        }
         if ('workerMode' in changes) {
           if (typeof changes.workerMode !== 'boolean') throw new Error('Invalid Worker Mode setting.')
           next.workerMode = changes.workerMode
@@ -880,7 +876,7 @@ if (!app.requestSingleInstanceLock()) {
         return { state: 'unavailable', message: 'Backend is not responding.' }
       }
     })
-    const startHidden = await readConfiguration(configurationPath).then(value => value.startHidden === true, error => {
+    let startHidden = await readConfiguration(configurationPath).then(value => value.startHidden === true, error => {
       diagnostics.record('Configuration', error instanceof Error ? error.message : String(error))
       return false
     })
@@ -891,7 +887,24 @@ if (!app.requestSingleInstanceLock()) {
       console.error('Backend could not start.', error)
     })
     createWindow(!startHidden)
-    menuBar = createMenuBarIcon(() => !!mainWindow?.isVisible() && !mainWindow.isMinimized() && !app.isHidden(), showMainWindow, hideMainWindow)
+    // The menu bar icon owns the startup preference: toggling it saves immediately and takes effect on the next launch.
+    const toggleStartHidden = () => {
+      const wanted = !startHidden
+      startHidden = wanted
+      menuBar?.refresh()
+      void organizationWrites.run(async () => {
+        const current = await readConfiguration(configurationPath)
+        await saveConfiguration(configurationPath, { ...current, startHidden: wanted })
+      }).catch(error => {
+        if (startHidden === wanted) startHidden = !wanted
+        menuBar?.refresh()
+        const message = error instanceof Error ? error.message : String(error)
+        diagnostics.record('Configuration', message)
+        dialog.showErrorBox('Could not save Start Hidden', message)
+      })
+    }
+    menuBar = createMenuBarIcon(() => !!mainWindow?.isVisible() && !mainWindow.isMinimized() && !app.isHidden(), showMainWindow, hideMainWindow,
+      { get: () => startHidden, toggle: toggleStartHidden })
     app.on('did-become-active', () => menuBar?.refresh())
     app.on('did-resign-active', () => menuBar?.refresh())
     app.on('activate', showMainWindow)
