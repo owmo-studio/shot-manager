@@ -10,6 +10,7 @@ import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeA
     type TranscriptResult } from './transcript';
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
 import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
+import { closeReadOnly } from './fileHandles';
 
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
@@ -56,7 +57,7 @@ export interface Insights {
 
 export async function proxyIdentity(path: string) {
     const file = await open(path, constants.O_NOFOLLOW | constants.O_RDONLY | constants.O_NONBLOCK);
-    const info = await file.stat({bigint: true}).finally(() => file.close());
+    const info = await file.stat({bigint: true}).finally(() => closeReadOnly(file));
     if (!info.isFile() || !info.size) throw new Error('Verified Library proxy required.');
     // Device numbers are local to the mounting Mac. The server file ID, size and modification time identify the published generation.
     return [BigInt.asUintN(64, info.ino), info.size, info.mtimeNs].join(':');
