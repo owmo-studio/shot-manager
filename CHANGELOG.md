@@ -4,8 +4,10 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 
 ## Unreleased
 
+- **Status sits above Device** in the Filter panel, and filters now narrow in the order shown. Choosing a Status limits the Device list to devices with shots in that status, and choosing a Device no longer changes the Status counts above it.
 - **Export no longer fails on `EBADF: bad file descriptor, close`.** A file that was already read and checked is no longer treated as failed when closing it reports an error, which macOS can do on a NAS after a reconnect. A failed close after writing an export file still fails, and now names the file.
 - **Start Hidden** moves to the menu bar icon, between **Show/Hide Shot Manager** and **Exit**. Choose it to toggle launching with the main window hidden; a checkmark shows when it's on. It saves immediately and is no longer in Configuration.
+- **The "Preparing" spinner is easy to see.** While Export, Export Agent Context or Commit gathers a large selection before its dialog opens, a large blue spinner and the step's name now sit in a panel in the middle of the window, instead of a small grey wheel.
 - **Five Shot Roles.** The Role drop-down now offers **A — Narrative**, **B — Illustrative**, **C — Cutaway**, **E — Establishing** and **T — Transition**, and cards show the letter. Existing A, B and establishing Roles keep their meaning and need no changes (establishing now shows E instead of EST). The digest adds a `roleLegend` with each role's letter, name and definition, `conventions.roles` tells the agent how to use each one in the edit, and the Resolve CSV's Role column uses the same labels, such as `B — Illustrative`.
 
 ## 0.10.1 - 2026-12-13
