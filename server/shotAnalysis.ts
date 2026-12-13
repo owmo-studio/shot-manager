@@ -26,7 +26,7 @@ interface VisualResult { sampling?: string; frames: Frame[] }
 
 // A completed denser adaptive pass remains valid evidence when resuming a shot.
 function isAdaptiveSampling(method?: string) {
-    return method === visualSamplingMethod || method === 'adaptive-2hz-1-per-second-v1' || method === 'adaptive-2hz-v1';
+    return method === visualSamplingMethod || method === 'adaptive-2hz-1-per-second-v2' || method === 'adaptive-2hz-1-per-second-v1' || method === 'adaptive-2hz-v1';
 }
 // Audio-only clips have black-video proxies, so vision is skipped and records no frames.
 export const audioOnlySampling = 'audio-only-v1';

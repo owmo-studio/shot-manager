@@ -8,7 +8,9 @@ import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
+import { offsetTimecode } from './sourceTimecode';
 import { isBracketOnly, transcriptWords, validateTranscript, type TranscriptResult } from './transcript';
+import { rational } from './videoMetadata';
 
 export const digestSchema = 'shot-manager/agent-digest';
 export const digestSchemaVersion = 1;
@@ -19,12 +21,18 @@ const sentencePauseMs = 2000;
 const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
 // An angle's line matches the primary when this share of its words appears in the primary's wording.
 const matchThreshold = 0.6;
-const silenceMarker = /^(?:blank[_ ]?audio|silen(?:ce|t)|no (?:speech|audio)|pause|quiet)$/i;
+const silenceMarker = /^(?:blank[_ ]?audio|silen(?:ce|t)|no (?:speech|audio)(?: detected)?|pause|quiet)$/i;
 const cameraOrder = ['A', 'B', 'C', 'S', 'W'];
+// Clips of one Shot and Take without a Camera are angles only when their recordings overlap by more than this.
+const overlapToleranceMs = 2000;
 
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
-export interface DigestLine { startMs: number; endMs: number; text: string; nonSpeech?: true }
-export interface DigestSpan { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
+// Source timecode of startMs and endMs, filled in from the clip's time. Absent in digests written before timecodes.
+interface SourceTimes { startTimecode?: string | null; endTimecode?: string | null }
+export interface DigestLine extends SourceTimes { startMs: number; endMs: number; text: string; nonSpeech?: true }
+export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
+// A clip this export session tried and could not export.
+export interface DigestFailure { clip: string; originalFilename: string; error: string }
 export interface DigestPaths { media: string | null; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null }
 export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
@@ -79,6 +87,8 @@ export interface Digest {
     roleLegend?: Record<ClipRole, { letter: string; name: string; definition: string }>;
     takes: Record<string, DigestTake>;
     clips: Record<string, DigestClip>;
+    // Clips the most recent export session could not export. Absent in digests written before it was recorded.
+    failed?: DigestFailure[];
     warnings: string[];
 }
 // What the export job knows about the clip it just exported, beyond its digest entry.
@@ -89,27 +99,30 @@ const readingOrders: Record<ExportContents, string[]> = {
         "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
         "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
         'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
+        'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
     context: [
         "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each clip.",
         "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
         `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so Select by Shot List can choose only those for an Export with media.`,
+        'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
 };
 const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Context/Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
     clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
-    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
-    time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
+    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips without a Camera are angles of one take only when their recordings overlap; clips recorded one after another form separate takes, keyed in recording order with (2), (3) and so on after the first. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
+    time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more, and each end includes up to 400 ms after the last word. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
-    visual: 'visual lists spans by angle. Each description runs from its sampled view to the next description or the clip end. A long span means the picture did not change noticeably, not that it went unsampled. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
+    visual: 'visual lists spans by angle. Each description runs from its sampled view to the next description or the clip end. A view is described again at least every 15 s. A longer span comes from an analysis made before that: the picture did not change noticeably, but action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
-    warnings: 'Top-level warnings come from the most recent export session. Each take and clip keeps its own warnings.',
+    warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
+    failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
     roles: 'attributes.role is how the person who shot the footage intends a clip to be used in the edit. roleLegend gives each value its letter, name and definition, as Shot Manager shows them. ' +
         'a-roll (A — Narrative) carries the story: build the structure and timing of the script from its dialogue and action first. ' +
@@ -118,7 +131,7 @@ const conventions = {
         'establishing (E — Establishing) orients the viewer: open a scene or section, or mark a change of location or time, with it. ' +
         'transition (T — Transition) was filmed to bridge two moments or scenes: place it at the boundary between them and let its movement or match cut carry the change. ' +
         'A person sets each role by hand; a null role means none was set, so judge that clip from its dialogue, Notes and visual spans. take.role is the primary angle\'s role, and roles counts clips by role.',
-    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": ["<fingerprint>", ...]}, in script order, using the keys of clips (an 8-character prefix is enough). In Shot Manager, Advanced → Select by Shot List selects those clips for an Export with media. Shot Manager never writes or removes this file.`,
+    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": [...]}, in script order. Each entry is a fingerprint from the keys of clips (an 8-character prefix is enough), or an object such as {"clip": "<fingerprint>", "startMs": 12000, "endMs": 18500, "startTimecode": "04:25:05;28", "endTimecode": "04:25:12;13", "note": "why this pick"} that names the part of the clip the script uses, in that clip's digest times and timecodes. A clip may appear more than once. In Shot Manager, Advanced → Select by Shot List selects the clips it names for an Export with media; the ranges and notes are for the editor. Shot Manager never writes or removes this file.`,
 };
 
 const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { letter, title, definition }]) =>
@@ -359,12 +372,14 @@ export interface DigestMerge { content: string; dropped: { id: string; media: st
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
-    sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full'): Promise<DigestMerge> {
+    sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full', sessionFailures: DigestFailure[] = []): Promise<DigestMerge> {
     if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents));
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
     notices.push(...sessionNotices);
+    const failed = sessionFailed(existing, exportedAt, sessionFailures).filter(failure => failure.clip !== id);
+    notices.push(...failed.map(failureNotice));
     const dropped: DigestMerge['dropped'] = [];
     const clips = new Map<string, DigestClip>(), changed = new Set([id]);
     for (const [key, entry] of Object.entries(existing?.clips ?? {})) {
@@ -397,16 +412,30 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
 
     // Group by Project, Sequence, Shot and Take. A clip without a Shot is related to no other clip.
     const ordered = [...clips].sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
-    const groups = new Map<string, { label: string; values: TakeGroup; members: [string, DigestClip][] }>();
+    type Group = { label: string; values: TakeGroup; members: [string, DigestClip][] };
+    const grouped = new Map<string, Group>();
     for (const [key, entry] of ordered) {
         const { project, sequence, shot, take } = entry.attributes;
         const identity = shot ? JSON.stringify([project ?? '', sequence, shot, take ?? '']) : 'clip:' + key;
-        if (!groups.has(identity)) groups.set(identity, { label: `${project ?? ''}/${sequence}/${shot || '#' + key.slice(0, 8)}/${take ?? ''}`,
+        if (!grouped.has(identity)) grouped.set(identity, { label: `${project ?? ''}/${sequence}/${shot || '#' + key.slice(0, 8)}/${take ?? ''}`,
             values: { project, sequence, shot, take }, members: [] });
-        groups.get(identity)!.members.push([key, entry]);
+        grouped.get(identity)!.members.push([key, entry]);
+    }
+    // Without a Camera, only overlapping recordings are angles. One camera's clips never overlap, so its
+    // clips recorded one after another become takes of their own, labelled in recording order below.
+    const groups: Group[] = [];
+    for (const group of grouped.values()) {
+        if (group.members.some(([, entry]) => entry.attributes.camera)) { groups.push(group); continue; }
+        let current: Group | undefined, end = -Infinity;
+        for (const member of group.members) {
+            const start = time(member[1]);
+            if (!current || start > end - overlapToleranceMs) groups.push(current = { ...group, members: [] });
+            current.members.push(member);
+            end = Math.max(end, start + Math.max(0, member[1].technical?.durationMs || 0));
+        }
     }
     const labels = new Set<string>();
-    for (const group of groups.values()) {
+    for (const group of groups) {
         let label = group.label;
         for (let count = 2; labels.has(label); count++) label = `${group.label} (${count})`;
         labels.add(label); group.label = label;
@@ -418,7 +447,7 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     for (const take of previous.values()) for (const [label, angle] of Object.entries(take?.angles ?? {}))
         if (typeof angle?.clip === 'string' && Array.isArray(take.visual?.[label])) previousVisual.set(angle.clip, take.visual[label]);
     const takes: [string, DigestTake][] = [];
-    for (const group of groups.values()) {
+    for (const group of groups) {
         const members = group.members.map(([key]) => key).sort();
         const before = previous.get(group.label);
         let take = before && !members.some(key => changed.has(key)) &&
@@ -434,6 +463,7 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         for (const [, entry] of group.members) entry.take = group.label;
         takes.push([group.label, take]);
     }
+    for (const [, take] of takes) addTimecodes(take, clips);
     // Other clips' frame links must still resolve. One folder listing per clip.
     for (const [, take] of takes) for (const [label, angle] of Object.entries(take.angles)) {
         if (angle.clip === id || !take.visual[label]?.some(span => span.frame)) continue;
@@ -442,6 +472,11 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         for (const span of take.visual[label]) if (span.frame && !files?.has(span.frame)) { span.frame = null; missing++; }
         if (missing) notices.push(`${name(angle.clip, clips.get(angle.clip)!)}: ${missing} frame ${missing === 1 ? 'image is' : 'images are'} no longer in the export folder.`);
     }
+    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed), dropped };
+}
+
+function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
+    notices: string[], failed: DigestFailure[]) {
     const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const digest: Digest = {
@@ -450,7 +485,48 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         roles: ordered.reduce((counts, [, entry]) => { counts[entry.attributes.role ?? 'unassigned']++; return counts; },
             Object.fromEntries([...Object.keys(roleLabels), 'unassigned'].map(key => [key, 0])) as Record<ClipRole | 'unassigned', number>),
         roleLegend,
-        takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), warnings: [...new Set(notices)],
+        takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), failed, warnings: [...new Set(notices)],
     };
-    return { content: JSON.stringify(digest, null, 2) + '\n', dropped };
+    return JSON.stringify(digest, null, 2) + '\n';
+}
+
+const failureNotice = (failure: DigestFailure) =>
+    `Failed ${failure.originalFilename} (${failure.clip.slice(0, 8)}): ${failure.error}${/[.!?]$/.test(failure.error) ? '' : '.'} It is not in this export.`;
+// This session's failures: those already recorded in the digest and those the session still holds, one per clip, latest last.
+function sessionFailed(existing: Digest | undefined, exportedAt: string, session: DigestFailure[]) {
+    const recorded = existing?.exportedAt === exportedAt && Array.isArray(existing.failed) ? existing.failed.filter(failure =>
+        typeof failure?.clip === 'string' && typeof failure.originalFilename === 'string' && typeof failure.error === 'string') : [];
+    const byClip = new Map<string, DigestFailure>();
+    for (const failure of [...recorded, ...session]) { byClip.delete(failure.clip); byClip.set(failure.clip, failure); }
+    return [...byClip.values()];
+}
+
+// Record a clip that failed to export, without touching the clips and takes already in the digest.
+// Returns undefined when there is nothing to write: the folder holds the other kind of export, or this
+// session already published the clip, so the error came after its digest entry was written.
+export function recordFailure(existing: Digest | undefined, failure: DigestFailure, exportedAt: string,
+    sessionFailures: DigestFailure[], contents: ExportContents): string | undefined {
+    if (existing && digestContents(existing) !== contents) return;
+    if (existing?.clips?.[failure.clip]?.exportedAt === exportedAt) return;
+    const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
+    const failed = sessionFailed(existing, exportedAt, [...sessionFailures, failure]);
+    notices.push(...failed.map(failureNotice));
+    const ordered = Object.entries(existing?.clips ?? {}).filter(([, entry]) => entry?.attributes && entry.technical)
+        .sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
+    return assemble(contents, exportedAt, Object.entries(existing?.takes ?? {}), ordered, notices, failed);
+}
+
+// Source timecode for each sentence and span, from its clip's start timecode and rate.
+function addTimecodes(take: DigestTake, clips: Map<string, DigestClip>) {
+    const at = (key: string | undefined) => {
+        const timing = key ? clips.get(key)?.time : undefined, rate = rational(timing?.timecodeRate);
+        const start = timing?.startTimecode;
+        return (ms: number) => start && rate && Number.isFinite(ms) ? offsetTimecode(start, rate, Math.round(ms * rate / 1000)) ?? null : null;
+    };
+    const mark = (item: DigestLine | DigestSpan, timecode: (ms: number) => string | null) => {
+        item.startTimecode = timecode(item.startMs); item.endTimecode = timecode(item.endMs);
+    };
+    for (const [label, lines] of Object.entries(take.dialogue ?? {})) { const timecode = at(take.angles?.[label]?.clip); for (const line of lines ?? []) mark(line, timecode); }
+    for (const [label, spans] of Object.entries(take.visual ?? {})) { const timecode = at(take.angles?.[label]?.clip); for (const span of spans ?? []) mark(span, timecode); }
+    for (const line of take.angleDifferences ?? []) mark(line, at(take.angles?.[line.angle]?.clip));
 }

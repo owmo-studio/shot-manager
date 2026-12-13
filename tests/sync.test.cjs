@@ -101,14 +101,14 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const take = digest.takes[exported.take];
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
         assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
-        assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello' }] }, 'Dialogue is listed once per take, in sentences');
+        assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello', startTimecode: '00:00:59;29', endTimecode: '00:01:00;04' }] }, 'Dialogue is listed once per take, in sentences, with source timecode');
         assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         // Role is never inferred: a clip nobody gave a Role stays unassigned, however much of it is speech.
         assert.equal(exported.attributes.role, null, 'Role stays empty until someone sets it'); assert.equal('roleSource' in exported.attributes, false);
         assert.equal(take.role, null); assert.equal(take.angles.unassigned.role, null);
-        assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 0, establishing: 0, unassigned: 1 }); assert.match(digest.conventions.roles, /a-roll carries the story/);
+        assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 0, cutaway: 0, establishing: 0, transition: 0, unassigned: 1 }); assert.match(digest.conventions.roles, /a-roll \(A — Narrative\) carries the story/); assert.equal(digest.roleLegend.cutaway.letter, 'C');
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
         assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
@@ -279,7 +279,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
         assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B-roll');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B — Illustrative');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],

@@ -16,7 +16,7 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, visualSpans, type DigestClip } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
@@ -324,6 +324,22 @@ export class LibrarySync {
                 await this.locations(review.library, review.destination, signal, storageWait);
                 await checkExportDirectories(review.destination.path, directories, false, undefined, false, full);
             };
+            // Clips this session could not export. Each later digest write in the session lists them too.
+            const failures: DigestFailure[] = [];
+            // Note a failed clip in the digest so an agent knows it is missing. The digest is only written
+            // after the same checks as a successful clip, and a failure to note it leaves the original error.
+            const noteFailure = async (capture: Capture, error: unknown) => {
+                const failure = { clip: capture.id, originalFilename: capture.filename, error: error instanceof Error ? error.message : String(error) };
+                failures.push(failure);
+                try {
+                    const signal = AbortSignal.timeout(60000);
+                    await guard(signal);
+                    const digest = await readExportDocument(review.destination.path, exportDigestFilename, review.destination);
+                    if (!full && digest.content === undefined && (await readExportDocument(review.destination.path, exportMetadataFilename, review.destination)).content !== undefined) return;
+                    const content = recordFailure(parseDigest(digest.content), failure, exportedAt, failures, review.contents);
+                    if (content) await publishExportFile(review.destination.path, exportDigestFilename, content, digest.identity, signal, () => guard(signal), review.destination);
+                } catch { /* The failure itself is reported by the queue. */ }
+            };
             for (const capture of captures as Capture[]) {
                 if (capture.waiting) waits.set(capture.id, await this.waitForMedia(capture, review.library));
             }
@@ -332,9 +348,9 @@ export class LibrarySync {
             if (captures.some(c => { const shot = afterWait.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Review Export again.');
             const result = this.queue.enqueueLibrary((captures as Capture[]).map(capture => ({ id: capture.id, filename: capture.filename, kind: 'sync',
                 ready: waits.get(capture.id)?.ready, finished: waits.get(capture.id)?.finished,
-                execute: async (transferSignal, progress) => {
+                execute: async (transferSignal, progress) => { try {
                     await this.locations(review.library, review.destination, transferSignal, storageWait);
-                    return withSourceInUse(review.library, capture.id, basename(capture.files[0].from), transferSignal, async signal => {
+                    return await withSourceInUse(review.library, capture.id, basename(capture.files[0].from), transferSignal, async signal => {
                         await checkExportDirectories(review.destination.path, directories, true, () => this.locations(review.library, review.destination, signal, storageWait), false, full);
                         waits.get(capture.id)?.validate();
                         await this.validate(capture, review.library, review.destination);
@@ -457,7 +473,7 @@ export class LibrarySync {
                                     await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
                                 await removeExportFrames(review.destination.path, id, frameGuard, review.destination);
                             },
-                        }, review.contents);
+                        }, review.contents, failures);
                         // The CSV keeps other rows, except those of clips the digest dropped.
                         const droppedNames = merged.dropped.flatMap(clip => clip.media ? [basename(clip.media)] : []);
                         const content = !full ? '' : this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);
@@ -466,7 +482,10 @@ export class LibrarySync {
                         if (full) await publishExportFile(review.destination.path, exportMetadataFilename,
                             content, document.identity, signal, publicationGuard, review.destination);
                     });
-                }
+                } catch (error) {
+                    if (!transferSignal.aborted) await noteFailure(capture, error);
+                    throw error;
+                } },
             })), token);
             this.reviews.delete(token);
             if (waits.size) void this.catalogue.refresh(true).catch(() => undefined);
