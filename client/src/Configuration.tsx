@@ -19,7 +19,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const [configuration, setConfiguration] = useState<AppConfiguration | null>(null);
     const [cacheCleared, setCacheCleared] = useState(false);
     const [libraryChoice, setLibraryChoice] = useState<LocationChoice | null>(null);
-    const [startHiddenEdit, setStartHiddenEdit] = useState<boolean | null>(null);
     const [clearLibrary, setClearLibrary] = useState(false);
     const [open, setOpen] = useState(false);
     const [libraryError, setLibraryError] = useState<string | null>(null);
@@ -35,8 +34,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const mutation = useRef(false);
     const requestVersion = useRef(0);
     const hasOptionChanges = OPTION_FIELDS.some((field) => removals[field].length > 0);
-    const startupChanged = startHiddenEdit !== null && startHiddenEdit !== !!configuration?.startHidden;
-    const hasChanges = startupChanged || cacheCleared || hasOptionChanges || !!libraryChoice || clearLibrary;
+    const hasChanges = cacheCleared || hasOptionChanges || !!libraryChoice || clearLibrary;
 
     function closeConfiguration() {
         setOpen(false);
@@ -44,7 +42,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     }
 
     function showConfiguration() {
-        setStartHiddenEdit(null);
         setLibraryChoice(null);
         setClearLibrary(false);
         setLibraryError(null);
@@ -172,9 +169,8 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             }
             let warning: string | undefined;
             let workspaceReset = false;
-            if (startupChanged || libraryChoice || clearLibrary) {
+            if (libraryChoice || clearLibrary) {
                 const result = await window.desktop.saveConfigurationLocations({
-                    ...(startupChanged ? { startHidden: startHiddenEdit } : {}),
                     ...(clearLibrary ? { library: null } : libraryChoice ? { library: libraryChoice.token } : {}),
                 });
                 setConfiguration(result.configuration);
@@ -316,12 +312,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                             )}
                         </div>
                     </div>
-                    <label className="mt-5 flex items-center gap-2 text-sm text-zinc-300">
-                        <input type="checkbox" className="accent-blue-500" disabled={!!busy || !configuration}
-                            checked={startHiddenEdit ?? !!configuration?.startHidden}
-                            onChange={event => setStartHiddenEdit(event.target.checked)} />
-                        Start with main window hidden
-                    </label>
                     <div className="mt-6 grid grid-cols-2 gap-4">
                         {OPTION_FIELDS.map((field) => (
                             <section key={field} aria-labelledby={`options-${field}-title`} className="min-w-0">

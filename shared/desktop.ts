@@ -35,7 +35,7 @@ export interface AppConfiguration {
 
 // Opaque capability for a directory selected by the native picker; not yet saved.
 export interface LocationChoice { token: string; path: string }
-export interface LocationChanges { startHidden?: boolean; workerMode?: boolean; library?: string | null }
+export interface LocationChanges { workerMode?: boolean; library?: string | null }
 export interface CacheSelection { metadata: boolean; thumbnails: boolean; fingerprints: boolean; proxies: boolean; catalogue?: boolean }
 
 export interface CacheSummary {

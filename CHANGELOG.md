@@ -5,6 +5,7 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 ## Unreleased
 
 - **Export no longer fails on `EBADF: bad file descriptor, close`.** A file that was already read and checked is no longer treated as failed when closing it reports an error, which macOS can do on a NAS after a reconnect. A failed close after writing an export file still fails, and now names the file.
+- **Start Hidden** moves to the menu bar icon, between **Show/Hide Shot Manager** and **Exit**. Choose it to toggle launching with the main window hidden; a checkmark shows when it's on. It saves immediately and is no longer in Configuration.
 - **The "Preparing" spinner is easy to see.** While Export, Export Agent Context or Commit gathers a large selection before its dialog opens, a large blue spinner and the step's name now sit in a panel in the middle of the window, instead of a small grey wheel.
 
 ## 0.10.1 - 2026-12-13

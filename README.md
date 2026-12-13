@@ -99,7 +99,7 @@ The second command inspects only originals missing a snapshot. Existing snapshot
 
 ### Menu bar
 
-Close the main window or press **Command–Q** to hide it. Processing, Commits, and Exports continue in the background. Use the Shot Manager menu bar icon to show or hide the window. To quit, choose **Exit** from the icon or **Quit Shot Manager** from the application menu. Enable **Start with main window hidden** in Configuration to open directly in the menu bar on future launches.
+Close the main window or press **Command–Q** to hide it. Processing, Commits, and Exports continue in the background. Use the Shot Manager menu bar icon to show or hide the window. To quit, choose **Exit** from the icon or **Quit Shot Manager** from the application menu. Check **Start Hidden** in the icon's menu to open directly in the menu bar on future launches.
 
 ### Worker Mode
 
