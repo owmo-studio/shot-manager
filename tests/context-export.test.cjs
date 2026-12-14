@@ -26,7 +26,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             return { path, fingerprint: await fingerprints.identify(path, new AbortController().signal) };
         }));
         const ids = fixtureSources.map(source => source.fingerprint.value);
-        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',framing:'Full-screen interface.',angle:null};
+        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',shotType:'screen'};
         for (const id of ids) {
             const metadata = { id, fingerprint: fixtureSources[ids.indexOf(id)].fingerprint, originalFilename: `Camera-${id[0]}.MP4`, bytes: (await fs.stat(fixtureSources[ids.indexOf(id)].path)).size,
                 recordedAt: '2026-11-01T10:00:00Z', dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1,

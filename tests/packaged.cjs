@@ -285,10 +285,8 @@ if (!process.versions.electron) {
                 const observed = take.visual[angle][0];
                 assert.ok(observed.frame && fs.existsSync(join(root,'export',observed.frame)), 'The span links its exported frame image');
                 assert.ok(typeof observed.description === 'string' && observed.description.trim());
-                for (const field of ['framing','angle']) {
-                    assert.ok(observed[field] === null || (typeof observed[field] === 'string' && observed[field].trim()),
-                        'Exported frame includes ' + field + ' as prose or null');
-                }
+                assert.ok(['talking','action','person','overhead','pov','detail','screen','unusable'].includes(observed.shotType),
+                    'Exported frame includes one of the shot types');
                 assert.ok(!Object.hasOwn(observed, 'movement') && !Object.hasOwn(observed, 'motion'));
                 assert.equal(exported.analysis.dialogue, 'speech');
                 assert.ok(take.dialogue[angle].some(sentence => /camera/i.test(sentence.text)));

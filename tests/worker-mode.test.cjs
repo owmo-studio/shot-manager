@@ -35,7 +35,7 @@ async function until(read, label) {
         if (!speech) {
             const {ProxyQueue, TranscriptAnalyzer} = moduleFile.exports;
             ProxyQueue.prototype.inspectCapabilities = async () => ({python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'}, missing:[]});
-            TranscriptAnalyzer.prototype.describeFrame = async () => ({description:'A colored test frame.',framing:null,angle:null});
+            TranscriptAnalyzer.prototype.describeFrame = async () => ({description:'A colored test frame.',shotType:'detail'});
             TranscriptAnalyzer.prototype.summarize = async () => ({tags:[],findings:[]});
         }
         const library = join(root, 'Library'), source = join(root, 'Source'), destination = join(root, 'Export');

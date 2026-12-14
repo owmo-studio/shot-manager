@@ -55,7 +55,7 @@ const { tmpdir } = require('node:os');
         assert.equal(offsetTimecode('01:00:00:00', 24, 48), '01:00:02:00');
         assert.equal(offsetTimecode('bad', 24, 1), undefined);
         const lines = [{ startMs: 1000, endMs: 2000, text: 'Hello there.' }];
-        const visual = [{ startMs: 0, endMs: 10000, frameMs: 5000, description: 'A bench.', framing: null, angle: null, frame: null }];
+        const visual = [{ startMs: 0, endMs: 10000, frameMs: 5000, description: 'A bench.', shotType: 'detail', frame: null }];
         digest = await merge(digest, a, clip(a, { shot: 'S3' }), { lines });
         const take = digest.takes[digest.clips[a].take];
         assert.deepEqual(take.dialogue.unassigned[0], { startMs: 1000, endMs: 2000, text: 'Hello there.', startTimecode: '00:01:01;01', endTimecode: '00:01:02;01' });
@@ -73,20 +73,29 @@ const { tmpdir } = require('node:os');
         assert.equal(JSON.parse(visualDocument(b, untimed, visual)).spans[0].startTimecode, null);
         assert.equal(digest.takes[digest.clips[b].take].dialogue.unassigned[0].startTimecode, null);
 
-        // Handheld samples of the same view merge into one span; a change of shot size, angle or subject starts a new one.
-        const guitars = (timeMs, description, framing = 'Medium shot of the wall', angle = 'Eye level') => ({ timeMs, description, framing, angle });
+        // Handheld samples of the same view merge into one span; a change of shot type or subject starts a new one.
+        const guitars = (timeMs, description, shotType = 'detail') => ({ timeMs, description, shotType });
         const sampled = visualSpans([
             guitars(0, 'Several guitars hang on a green wall in a music shop.'),
             guitars(1000, 'Guitars hanging on a green wall of a music shop.'),
-            guitars(2000, 'Several electric guitars hang on the green wall in a music shop.', 'Medium shot, handheld'),
-            guitars(3000, 'Several guitars hang on a green wall in a music shop.', 'Close-up of one guitar'),
-            guitars(4000, 'A hand strums a red guitar near the counter.', 'Close-up of one guitar'),
-            guitars(5000, 'A hand strums a red guitar near the counter.', 'Close-up of one guitar', 'High angle, looking down'),
+            guitars(2000, 'Several electric guitars hang on the green wall in a music shop.'),
+            guitars(3000, 'Several guitars hang on a green wall in a music shop.', 'person'),
+            guitars(4000, 'A hand strums a red guitar near the counter.', 'person'),
+            guitars(5000, 'A hand strums a red guitar near the counter.', 'action'),
+            guitars(6000, 'A blurred shop interior.', 'unusable'),
+            guitars(7000, 'Dark streaks of colour.', 'unusable'),
         ], 8000);
-        assert.deepEqual(sampled.map(span => [span.startMs, span.endMs, span.frameMs]), [[0, 3000, 0], [3000, 4000, 3000], [4000, 5000, 4000], [5000, 8000, 5000]]);
+        assert.deepEqual(sampled.map(span => [span.startMs, span.endMs, span.frameMs, span.shotType]),
+            [[0, 3000, 0, 'detail'], [3000, 4000, 3000, 'person'], [4000, 5000, 4000, 'person'], [5000, 6000, 5000, 'action'], [6000, 8000, 6000, 'unusable']]);
         assert.equal(sampled[0].description, 'Several guitars hang on a green wall in a music shop.', 'A merged span keeps the first description');
-        assert.equal(sameView({ description: 'Two hands open a cardboard box on a wooden table.', framing: 'Top-down view', angle: 'Overhead' },
-            { description: 'A hand holds a black LED panel over a cluttered table.', framing: 'Top-down view', angle: 'Overhead' }), false, 'Different action stays separate');
+        assert.equal(sameView({ description: 'Two hands open a cardboard box on a wooden table.', shotType: 'overhead' },
+            { description: 'A hand holds a black LED panel over a cluttered table.', shotType: 'overhead' }), false, 'Different action stays separate');
+        // Analyses from 0.13.0 and earlier have free-text framing and angle, which export as no shot type.
+        const older = visualSpans([{ timeMs: 0, description: 'A bench.', framing: 'Wide shot', angle: 'Eye level' }, { timeMs: 1000, description: 'A bench.', framing: 'Close-up', angle: 'High angle' }], 2000);
+        assert.deepEqual(older.map(span => [span.startMs, span.endMs, span.shotType]), [[0, 2000, null]]);
+        assert.ok(!('framing' in older[0]) && !('angle' in older[0]));
+        assert.equal(JSON.parse(visualDocument(a, clip(a, { shot: 'S3' }), older)).schemaVersion, 2);
+        assert.match(digest.conventions.visual, /talking \(someone speaking to camera, looking into the lens/);
 
         // A version 1 digest's spans move to Context/Visual/ files, keeping frame links that still resolve.
         const legacy = JSON.parse(JSON.stringify(digest));

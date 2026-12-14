@@ -6,6 +6,7 @@ import { roleLabels, type ClipAttributes, type ClipRole } from '../shared/organi
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
+import { isShotType, shotTypeCues, shotTypes, type ShotType } from '../shared/shotTypes';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
 import { offsetTimecode } from './sourceTimecode';
@@ -16,7 +17,8 @@ export const digestSchema = 'shot-manager/agent-digest';
 // Version 2 moved visual spans out of takes into one Context/Visual/ file per clip.
 export const digestSchemaVersion = 2;
 export const visualSchema = 'shot-manager/visual-spans';
-export const visualSchemaVersion = 1;
+// Version 2 replaced free-text framing and angle with shotType.
+export const visualSchemaVersion = 2;
 export const visualFileName = (id: string) => `Context/Visual/${id}.json`;
 // Discovery stores the original's FFprobe output under this snapshot label.
 const containerSection = 'Container and stream metadata';
@@ -34,7 +36,7 @@ type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][nu
 // Source timecode of startMs and endMs, filled in from the clip's time. Absent in digests written before timecodes.
 interface SourceTimes { startTimecode?: string | null; endTimecode?: string | null }
 export interface DigestLine extends SourceTimes { startMs: number; endMs: number; text: string; nonSpeech?: true }
-export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
+export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; shotType: ShotType | null; frame: string | null }
 // A clip this export session tried and could not export.
 export interface DigestFailure { clip: string; originalFilename: string; error: string }
 // visual is absent in digests written before Context/Visual/.
@@ -133,8 +135,9 @@ const conventions = {
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more, and each end includes up to 400 ms after the last word. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
-    visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, framing, angle and frame. ' +
-        'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shot size and angle are merged into one span, keeping the first description and frame. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shot size or angle changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
+    visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, shotType and frame. ' +
+        'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
+        'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
@@ -244,7 +247,7 @@ export function visualSpans(frames: Frame[], durationMs: number): DigestSpan[] {
     const ordered = [...frames].sort((a, b) => a.timeMs - b.timeMs);
     const starts = ordered.map(frame => frame.sampleSpanMs?.[0] ?? frame.timeMs);
     const spans: DigestSpan[] = ordered.map((frame, index) => ({ startMs: starts[index], endMs: Math.max(starts[index], Math.min(starts[index + 1] ?? durationMs, durationMs)),
-        frameMs: frame.timeMs, description: frame.description, framing: frame.framing ?? null, angle: frame.angle ?? null, frame: null }));
+        frameMs: frame.timeMs, description: frame.description, shotType: isShotType(frame.shotType) ? frame.shotType : null, frame: null }));
     const merged: DigestSpan[] = [];
     for (const span of spans) {
         const last = merged.at(-1);
@@ -255,10 +258,9 @@ export function visualSpans(frames: Frame[], durationMs: number): DigestSpan[] {
 }
 
 // Handheld footage is sampled often and described again in nearly the same words. A description
-// repeats the span it follows when most of its content words match that span's first description,
-// and its framing and angle fall in the same category. A change of shot size or angle always breaks.
+// repeats the span it follows when its shot type is the same and most of its content words match
+// that span's first description. A change of shot type always breaks; unusable frames always merge.
 const descriptionMatch = 0.6;
-const framingMatch = 0.5;
 const stopWords = new Set(('a an the and or of in on at to with by from for into onto over under above below its it is are was were be ' +
     'this that these those their his her there while as who which one two some each other another his them they he she s').split(' '));
 const contentWords = (text: string | null) => new Set(words(text ?? '').filter(word => !stopWords.has(word))
@@ -269,23 +271,9 @@ function overlap(a: Set<string>, b: Set<string>) {
     for (const word of a) if (b.has(word)) shared++;
     return shared / (a.size + b.size - shared);
 }
-// Shot size and camera angle words, most specific first. A text with none is compared by its words instead.
-const shotSizes: [string, RegExp][] = [['extreme close-up', /\b(?:extreme|macro)[\s-]+close|\becu\b|\bmacro\b/i], ['medium close-up', /\bmedium[\s-]+close|\bmcu\b/i],
-    ['close-up', /\bclose[\s-]*up|\bclose shot|\bcloseup|\bcu\b|\bdetail\b|\binsert\b/i], ['medium wide', /\bmedium[\s-]+(?:wide|long|full)|\bfull[\s-]+shot|\bcowboy\b/i],
-    ['medium', /\bmedium\b|\bmid[\s-]+shot|\bwaist\b/i], ['extreme wide', /\b(?:extreme|very)[\s-]+(?:wide|long)|\bestablishing\b|\baerial\b/i],
-    ['wide', /\bwide\b|\blong[\s-]+shot|\bfull[\s-]+view\b/i]];
-const cameraAngles: [string, RegExp][] = [['over-the-shoulder', /over[\s-]+the[\s-]+shoulder|\bots\b/i], ['selfie', /\bselfie\b/i], ['point of view', /\bpoint[\s-]+of[\s-]+view|\bpov\b|first[\s-]+person/i],
-    ['overhead', /\boverhead\b|\btop[\s-]*down\b|bird'?s[\s-]+eye|directly (?:above|down)/i], ['high', /\bhigh[\s-]+angle|looking down\b/i], ['low', /\blow[\s-]+angle|looking up\b/i],
-    ['dutch', /\bdutch\b|\bcanted\b|\btilted\b/i], ['profile', /\bprofile\b|\bside[\s-]+(?:on|view)\b/i], ['eye level', /\beye[\s-]+level\b|\bstraight[\s-]+on\b|\bfrontal\b/i]];
-const category = (text: string | null, list: [string, RegExp][]) => text ? list.find(([, pattern]) => pattern.test(text))?.[0] : undefined;
-function sameKind(a: string | null, b: string | null, list: [string, RegExp][]) {
-    const left = category(a, list), right = category(b, list);
-    if (left || right) return left === right;
-    return overlap(contentWords(a), contentWords(b)) >= framingMatch;
-}
-export function sameView(a: Pick<DigestSpan, 'description' | 'framing' | 'angle'>, b: Pick<DigestSpan, 'description' | 'framing' | 'angle'>) {
-    return sameKind(a.framing, b.framing, shotSizes) && sameKind(a.angle, b.angle, cameraAngles) &&
-        overlap(contentWords(a.description), contentWords(b.description)) >= descriptionMatch;
+export function sameView(a: Pick<DigestSpan, 'description' | 'shotType'>, b: Pick<DigestSpan, 'description' | 'shotType'>) {
+    if ((a.shotType ?? null) !== (b.shotType ?? null)) return false;
+    return a.shotType === 'unusable' || overlap(contentWords(a.description), contentWords(b.description)) >= descriptionMatch;
 }
 
 // A clip's spans with source timecode, for Context/Visual/<fingerprint>.json.
@@ -293,8 +281,8 @@ export function visualDocument(id: string, clip: DigestClip, spans: DigestSpan[]
     const timecode = timecodeAt(clip.time);
     const document: VisualDocument = { schema: visualSchema, schemaVersion: visualSchemaVersion, clip: id, originalFilename: clip.originalFilename,
         durationMs: clip.technical.durationMs, time: clip.time,
-        spans: spans.map(({ startMs, endMs, frameMs, description, framing, angle, frame }) =>
-            ({ startMs, endMs, startTimecode: timecode(startMs), endTimecode: timecode(endMs), frameMs, description, framing, angle, frame })) };
+        spans: spans.map(({ startMs, endMs, frameMs, description, shotType, frame }) =>
+            ({ startMs, endMs, startTimecode: timecode(startMs), endTimecode: timecode(endMs), frameMs, description, shotType: isShotType(shotType) ? shotType : null, frame })) };
     return JSON.stringify(document, null, 1) + '\n';
 }
 
