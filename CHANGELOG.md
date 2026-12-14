@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.14.0 - 2026-12-14
+
+- **Each frame gets a shot type instead of free-text framing and angle.** Analysis now labels every sampled frame as one of eight types, judged from the picture alone: **talking** (speaking to camera, looking into the lens, selfies included), **action** (doing something, not addressing camera), **person** (in the scene, looking away, not clearly doing a task), **overhead** (straight down at a surface), **pov** (what the person sees, hands in frame from the bottom), **detail** (no person: an object, animal or the space), **screen** (a monitor, phone or display fills the frame) and **unusable** (blurry, mid-whip, lens covered or badly exposed). The vision prompt gives each type a one-line cue. Shot size (close, medium, wide) is no longer asked for, because the model answered "medium" for most frames.
+- **Visual spans carry `shotType`.** `Context/Visual/<fingerprint>.json` files are now `schemaVersion` 2, with `shotType` in place of `framing` and `angle`. A new span starts whenever the shot type changes, and consecutive unusable frames merge into one span. The digest's conventions list the eight types and their cues. Shots analysed by 0.13.0 or earlier still export, with a `null` shot type; rebuild their **Analysis** to label them.
+
 ## 0.13.0 - 2026-12-14
 
 - **The digest is a short first read again.** Visual descriptions move out of `Context/digest.json` into one `Context/Visual/<fingerprint>.json` per clip, which each clip names in `paths.visual`. On a 73-clip export this takes the digest from about 400k tokens to about 90k, while it still holds every take, all dialogue and the conventions. The reading order tells the agent to open a clip's visual file only when choosing between shots. The digest's `schemaVersion` is now 2. Exporting into a folder written by 0.12.0 or earlier moves its existing spans into the new files, so nothing needs re-exporting.
