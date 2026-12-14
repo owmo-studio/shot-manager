@@ -633,6 +633,7 @@ export class LibraryCatalogue {
         let checked = 0, cleared = 0, stopped: string | undefined;
         const report = () => onProgress?.({ token, total: entries.length, checked, cleared });
         const busy = (error: unknown) => /source is busy|Shot is in use/i.test(text(error));
+        const locked = new Set(ids);
         log(`Rebuild started: ${label} (${kinds.map(kind => kind === 'proxy' ? 'Proxy' : 'Analysis').join(', ')})`);
         for (const item of skipped) log(`Skipped ${item.filename}: ${item.reason}`);
         const clear = (entry: ReprocessEntry) => this.serialize(async () => {
@@ -641,6 +642,13 @@ export class LibraryCatalogue {
             if (await readExportOwner(entry.path) !== entry.id) throw new Error('The Library source does not match this shot.');
             const snapshot = await reviewProcessingReset(review.location, entry.id, entry.source);
             await clearProcessingResults(review.location, entry.id, entry.source, snapshot, kinds);
+            // Show the cleared outputs and release this shot now instead of after the whole batch.
+            // If its records cannot be read, it stays locked until the final refresh observes it.
+            if (await this.observeCleared(review.location, entry.id, kinds).catch(() => false)) {
+                locked.delete(entry.id);
+                this.scanner.unlockIngest([entry.id]);
+                this.changed();
+            }
         });
         const queue = entries.map(entry => ({ entry, retried: false }));
         try {
@@ -669,11 +677,26 @@ export class LibraryCatalogue {
             log(`Rebuild ${stopped ? 'stopped' : 'finished'}: ${cleared} of ${label} cleared and queued${skipped.length ? `, ${skipped.length} skipped` : ''}${stopped ? `. ${stopped}` : ''}`);
             return { cleared, skipped };
         } finally {
-            // Keep the shots locked until the refresh has observed the cleared outputs. The inspector
-            // shows the preview again as soon as a shot unlocks.
+            // Shots not released above stay locked until the refresh has observed their outputs. The
+            // inspector shows the preview again as soon as a shot unlocks. Released shots may already
+            // be locked by newer work, so only the remaining ones are unlocked here.
             try { if (cleared) await this.refresh(true).catch(error => log(`Library refresh failed: ${text(error)}`)); }
-            finally { this.scanner.unlockIngest(ids); this.changed(); }
+            finally { if (locked.size) this.scanner.unlockIngest([...locked]); this.changed(); }
         }
+    }
+
+    // Applies a completed reset to the catalogue's view of one shot, as the next refresh would.
+    // Runs inside the serialized clear so an older observation cannot restore a cleared result.
+    private async observeCleared(location: LibraryLocation, id: string, kinds: readonly ProcessingKind[]) {
+        const entry = this.state.path === location.path ? this.state.entries.find(item => item.metadata.id === id) : undefined;
+        if (!entry) return false;
+        const [proxy, analysis] = await Promise.all([readProcessing(location, id, 'proxy'), readProcessing(location, id, 'analysis')]);
+        if (kinds.includes('proxy')) entry.proxy = false;
+        if (kinds.includes('analysis')) { entry.transcript = undefined; entry.insights = undefined; entry.analysisInput = undefined; }
+        if (proxy && !entry.proxy) this.records.set(id, proxy); else this.records.delete(id);
+        if (analysis) this.analysisRecords.set(id, analysis); else this.analysisRecords.delete(id);
+        this.updateProcessingCount();
+        return true;
     }
     private async captureReplacement(shot: VideoShot, location: LibraryLocation): Promise<ReplacementCapture | undefined> {
         const staged = this.staged.get(shot.id);

@@ -272,9 +272,15 @@ async function until(test, message) {
         assert.equal((await catalogue.refresh()).shots.find(clip => clip.id === id).mediaReadiness.state, 'empty');
         const both = await catalogue.previewReprocess(ids);
         progress.length = 0;
-        await catalogue.submitReprocess(both.token, ids, ['proxy','analysis'], update => progress.push(update));
+        const locks = [];
+        await catalogue.submitReprocess(both.token, ids, ['proxy','analysis'], update => {
+            progress.push(update); locks.push(ids.map(shotId => !!scanner.commitLock(shotId)));
+        });
         assert.deepEqual(progress, [[1,1],[2,2]].map(([checked, cleared]) =>
             ({token:both.token, total:2, checked, cleared})));
+        // Each shot unlocks once its own outputs are cleared, not when the whole batch ends.
+        assert.deepEqual(locks, [[false, true], [false, false]]);
+        assert.ok(ids.every(shotId => !scanner.commitLock(shotId)));
         console.log('PASS: reviewed subset, stale inputs, peer transfers and claims, offline reset, local edits and legacy staged proxy recovery.');
     } finally { await close(); await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
