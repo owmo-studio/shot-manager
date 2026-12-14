@@ -27,7 +27,7 @@ const { tmpdir } = require('node:os');
         const paths = id => ({ media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null });
         const clip = (id, attributes) => digestClip({ metadata: metadata(id, attributes), insights, streams: null, paths: paths(id), exportedAt: '2026-12-12T00:00:00Z', warnings: [] });
         const folder = { present: async () => true, readLines: async () => [], frameFiles: async () => new Set(), dropClip: async () => {} };
-        const merge = async (existing, id, entry) => JSON.parse((await mergeDigest(existing, id, entry, { lines: [], visual: [] }, '2026-12-12T00:00:00Z', [], folder)).content);
+        const merge = async (existing, id, entry) => JSON.parse((await mergeDigest(existing, id, entry, { lines: [] }, '2026-12-12T00:00:00Z', [], folder)).content);
 
         const a = 'a'.repeat(64), b = 'b'.repeat(64), c = 'c'.repeat(64), w = 'd'.repeat(64);
         const unset = clip(a, {});

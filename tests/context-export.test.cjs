@@ -92,7 +92,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.match(digest.conventions.shotList, /Select by Shot List/, 'The digest names the menu item that reads the Shot List');
         assert.doesNotMatch(JSON.stringify(digest), /Import Shot List/);
         assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort());
-        assert.deepEqual(digest.clips[ids[0]].paths, { media: null, proxy: null, subtitles: null, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
+        assert.deepEqual(digest.clips[ids[0]].paths, { media: null, proxy: null, subtitles: null, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg`, visual: `Context/Visual/${ids[0]}.json` });
         assert.deepEqual(await fs.readFile(join(contextFolder, 'Context', 'Transcripts', `${ids[0]}.json`)), original.get(`${ids[0]}.transcript.json`));
         assert.deepEqual(await fs.readdir(join(contextFolder, 'Context', 'Frames', ids[0])), ['000000000.jpg', 'thumb.jpg'], 'Frames come from the Library proxy');
         assert.equal(digest.clips[ids[0]].time.startTimecode, '00:00:59;29', 'Timing is read from the Library source');

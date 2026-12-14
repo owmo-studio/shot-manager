@@ -13,7 +13,11 @@ import { isBracketOnly, transcriptWords, validateTranscript, type TranscriptResu
 import { rational } from './videoMetadata';
 
 export const digestSchema = 'shot-manager/agent-digest';
-export const digestSchemaVersion = 1;
+// Version 2 moved visual spans out of takes into one Context/Visual/ file per clip.
+export const digestSchemaVersion = 2;
+export const visualSchema = 'shot-manager/visual-spans';
+export const visualSchemaVersion = 1;
+export const visualFileName = (id: string) => `Context/Visual/${id}.json`;
 // Discovery stores the original's FFprobe output under this snapshot label.
 const containerSection = 'Container and stream metadata';
 // A pause this long ends a sentence even without closing punctuation.
@@ -33,7 +37,8 @@ export interface DigestLine extends SourceTimes { startMs: number; endMs: number
 export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; framing: string | null; angle: string | null; frame: string | null }
 // A clip this export session tried and could not export.
 export interface DigestFailure { clip: string; originalFilename: string; error: string }
-export interface DigestPaths { media: string | null; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null }
+// visual is absent in digests written before Context/Visual/.
+export interface DigestPaths { media: string | null; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null; visual?: string | null }
 export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
@@ -68,8 +73,17 @@ export interface DigestTake extends TakeGroup {
     notes: string[];
     dialogue: Record<string, DigestLine[]>;
     angleDifferences: (DigestLine & { angle: string })[];
-    visual: Record<string, DigestSpan[]>;
     warnings: string[];
+}
+// Context/Visual/<fingerprint>.json: what the picture shows over time, for choosing shots and moments.
+export interface VisualDocument {
+    schema: typeof visualSchema;
+    schemaVersion: typeof visualSchemaVersion;
+    clip: string;
+    originalFilename: string;
+    durationMs: number;
+    time: DigestClip['time'];
+    spans: DigestSpan[];
 }
 export interface Digest {
     schema: typeof digestSchema;
@@ -92,18 +106,21 @@ export interface Digest {
     warnings: string[];
 }
 // What the export job knows about the clip it just exported, beyond its digest entry.
-export interface ExportedContent { lines: DigestLine[] | null; visual: DigestSpan[] }
+export interface ExportedContent { lines: DigestLine[] | null }
 
+const visualStep = "When choosing shots, cutaways or the moment to cut, open the paths.visual file of the clips you are considering, not every clip: it lists what the picture shows over time. Open a span's frame image only to check a description, compare similar shots or read a screen.";
 const readingOrders: Record<ExportContents, string[]> = {
     full: [
-        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each exported file.",
-        "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
+        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes and dialogue once; clips holds the facts for each exported file. Plan the script's structure from these.",
+        visualStep,
+        "Open a clip's Context/Transcripts/ file only when you need word timing.",
         'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
     context: [
-        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes, dialogue and visual spans once; clips holds the facts for each clip.",
-        "Open a clip's Context/Transcripts/ file, or a span's frame image, only when the script needs it. Frame images are small JPEGs for checking what a description says, choosing cutaways or reading a screen.",
+        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes and dialogue once; clips holds the facts for each clip. Plan the script's structure from these.",
+        visualStep,
+        "Open a clip's Context/Transcripts/ file only when you need word timing.",
         `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so Select by Shot List can choose only those for an Export with media.`,
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
@@ -116,7 +133,8 @@ const conventions = {
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more, and each end includes up to 400 ms after the last word. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
-    visual: 'visual lists spans by angle. Each description runs from its sampled view to the next description or the clip end. A view is described again at least every 15 s. A longer span comes from an analysis made before that: the picture did not change noticeably, but action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
+    visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, framing, angle and frame. ' +
+        'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shot size and angle are merged into one span, keeping the first description and frame. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shot size or angle changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
@@ -126,7 +144,7 @@ const conventions = {
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
     roles: 'attributes.role is how the person who shot the footage intends a clip to be used in the edit. roleLegend gives each value its letter, name and definition, as Shot Manager shows them. ' +
         'a-roll (A — Narrative) carries the story: build the structure and timing of the script from its dialogue and action first. ' +
-        'b-roll (B — Illustrative) shows or demonstrates what the narrative is talking about: cut it in over or between A-roll lines at the moment the dialogue mentions what it shows, matching by its Scene, Notes and visual spans. ' +
+        'b-roll (B — Illustrative) shows or demonstrates what the narrative is talking about: cut it in over or between A-roll lines at the moment the dialogue mentions what it shows, matching by its Scene and Notes, then its visual spans. ' +
         'cutaway (C — Cutaway) sits outside the immediate action: use it for texture, breathing room, a sense of the wider world and pacing, not to illustrate a specific line. ' +
         'establishing (E — Establishing) orients the viewer: open a scene or section, or mark a change of location or time, with it. ' +
         'transition (T — Transition) was filmed to bridge two moments or scenes: place it at the boundary between them and let its movement or match cut carry the change. ' +
@@ -220,12 +238,64 @@ export function transcriptLines(transcript: TranscriptResult, id: string): Trans
     });
 }
 
-// Each description runs from its sampled view to the next description or the clip end.
+// Each description runs from its sampled view to the next description or the clip end. Consecutive
+// descriptions of the same view merge into the first one's span, which then runs to the end of the last.
 export function visualSpans(frames: Frame[], durationMs: number): DigestSpan[] {
     const ordered = [...frames].sort((a, b) => a.timeMs - b.timeMs);
     const starts = ordered.map(frame => frame.sampleSpanMs?.[0] ?? frame.timeMs);
-    return ordered.map((frame, index) => ({ startMs: starts[index], endMs: Math.max(starts[index], Math.min(starts[index + 1] ?? durationMs, durationMs)),
+    const spans: DigestSpan[] = ordered.map((frame, index) => ({ startMs: starts[index], endMs: Math.max(starts[index], Math.min(starts[index + 1] ?? durationMs, durationMs)),
         frameMs: frame.timeMs, description: frame.description, framing: frame.framing ?? null, angle: frame.angle ?? null, frame: null }));
+    const merged: DigestSpan[] = [];
+    for (const span of spans) {
+        const last = merged.at(-1);
+        if (last && sameView(last, span)) last.endMs = Math.max(last.endMs, span.endMs);
+        else merged.push(span);
+    }
+    return merged;
+}
+
+// Handheld footage is sampled often and described again in nearly the same words. A description
+// repeats the span it follows when most of its content words match that span's first description,
+// and its framing and angle fall in the same category. A change of shot size or angle always breaks.
+const descriptionMatch = 0.6;
+const framingMatch = 0.5;
+const stopWords = new Set(('a an the and or of in on at to with by from for into onto over under above below its it is are was were be ' +
+    'this that these those their his her there while as who which one two some each other another his them they he she s').split(' '));
+const contentWords = (text: string | null) => new Set(words(text ?? '').filter(word => !stopWords.has(word))
+    .map(word => word.length > 4 ? word.replace(/(?:ing|es|s)$/u, '') : word));
+function overlap(a: Set<string>, b: Set<string>) {
+    if (!a.size && !b.size) return 1;
+    let shared = 0;
+    for (const word of a) if (b.has(word)) shared++;
+    return shared / (a.size + b.size - shared);
+}
+// Shot size and camera angle words, most specific first. A text with none is compared by its words instead.
+const shotSizes: [string, RegExp][] = [['extreme close-up', /\b(?:extreme|macro)[\s-]+close|\becu\b|\bmacro\b/i], ['medium close-up', /\bmedium[\s-]+close|\bmcu\b/i],
+    ['close-up', /\bclose[\s-]*up|\bclose shot|\bcloseup|\bcu\b|\bdetail\b|\binsert\b/i], ['medium wide', /\bmedium[\s-]+(?:wide|long|full)|\bfull[\s-]+shot|\bcowboy\b/i],
+    ['medium', /\bmedium\b|\bmid[\s-]+shot|\bwaist\b/i], ['extreme wide', /\b(?:extreme|very)[\s-]+(?:wide|long)|\bestablishing\b|\baerial\b/i],
+    ['wide', /\bwide\b|\blong[\s-]+shot|\bfull[\s-]+view\b/i]];
+const cameraAngles: [string, RegExp][] = [['over-the-shoulder', /over[\s-]+the[\s-]+shoulder|\bots\b/i], ['selfie', /\bselfie\b/i], ['point of view', /\bpoint[\s-]+of[\s-]+view|\bpov\b|first[\s-]+person/i],
+    ['overhead', /\boverhead\b|\btop[\s-]*down\b|bird'?s[\s-]+eye|directly (?:above|down)/i], ['high', /\bhigh[\s-]+angle|looking down\b/i], ['low', /\blow[\s-]+angle|looking up\b/i],
+    ['dutch', /\bdutch\b|\bcanted\b|\btilted\b/i], ['profile', /\bprofile\b|\bside[\s-]+(?:on|view)\b/i], ['eye level', /\beye[\s-]+level\b|\bstraight[\s-]+on\b|\bfrontal\b/i]];
+const category = (text: string | null, list: [string, RegExp][]) => text ? list.find(([, pattern]) => pattern.test(text))?.[0] : undefined;
+function sameKind(a: string | null, b: string | null, list: [string, RegExp][]) {
+    const left = category(a, list), right = category(b, list);
+    if (left || right) return left === right;
+    return overlap(contentWords(a), contentWords(b)) >= framingMatch;
+}
+export function sameView(a: Pick<DigestSpan, 'description' | 'framing' | 'angle'>, b: Pick<DigestSpan, 'description' | 'framing' | 'angle'>) {
+    return sameKind(a.framing, b.framing, shotSizes) && sameKind(a.angle, b.angle, cameraAngles) &&
+        overlap(contentWords(a.description), contentWords(b.description)) >= descriptionMatch;
+}
+
+// A clip's spans with source timecode, for Context/Visual/<fingerprint>.json.
+export function visualDocument(id: string, clip: DigestClip, spans: DigestSpan[]): string {
+    const timecode = timecodeAt(clip.time);
+    const document: VisualDocument = { schema: visualSchema, schemaVersion: visualSchemaVersion, clip: id, originalFilename: clip.originalFilename,
+        durationMs: clip.technical.durationMs, time: clip.time,
+        spans: spans.map(({ startMs, endMs, frameMs, description, framing, angle, frame }) =>
+            ({ startMs, endMs, startTimecode: timecode(startMs), endTimecode: timecode(endMs), frameMs, description, framing, angle, frame })) };
+    return JSON.stringify(document, null, 1) + '\n';
 }
 
 export function digestClip(input: { metadata: LibraryMetadata; insights: Insights; timing?: SourceTiming; streams: DigestAudioStream[] | null;
@@ -269,7 +339,7 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (digest?.schema !== digestSchema || digest.schemaVersion !== digestSchemaVersion || !record(digest.clips) ||
+    if (digest?.schema !== digestSchema || (digest.schemaVersion !== digestSchemaVersion && digest.schemaVersion !== 1) || !record(digest.clips) ||
         (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
         throw new Error(invalid);
     return digest;
@@ -299,7 +369,7 @@ function matcher(primary: DigestLine[]) {
     };
 }
 
-function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map<string, DigestLine[] | null>, visual: Map<string, DigestSpan[] | null>): DigestTake {
+function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map<string, DigestLine[] | null>): DigestTake {
     const position = (camera: string) => { const index = cameraOrder.indexOf(camera); return index >= 0 ? index : camera ? cameraOrder.length : cameraOrder.length + 1; };
     const ordered = [...members].sort(([a, left], [b, right]) => position(left.attributes.camera) - position(right.attributes.camera) ||
         byText(left.attributes.camera, right.attributes.camera) || time(left) - time(right) || byText(a, b));
@@ -344,19 +414,13 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
     const scenes = [...new Set(byPrimary.map(entry => entry.attributes.scene).filter(Boolean))];
     if (!scenes.length) warnings.push('No clip in this take has a Scene.');
     else if (scenes.length > 1) warnings.push(`Angles have different Scenes; scene uses the first: ${scenes.map(scene => JSON.stringify(scene)).join(', ')}.`);
-    const spans: Record<string, DigestSpan[]> = {};
-    for (const [key] of ordered) {
-        const own = visual.get(key);
-        spans[label(key)] = own ?? [];
-        if (!own) warnings.push(`${label(key)}: visual spans are unavailable. Export this clip again to restore them.`);
-    }
     // A note every angle shares reads as written. Otherwise it names its angles, so a W clip's "music bed" stays with that clip.
     const noteAngles = new Map<string, string[]>();
     for (const [key, entry] of [[primary, primaryEntry] as const, ...ordered.filter(([key]) => key !== primary)]) if (entry.attributes.notes)
         noteAngles.set(entry.attributes.notes, [...noteAngles.get(entry.attributes.notes) ?? [], label(key)]);
     return { ...group, angles, primary, role: primaryEntry.attributes.role ?? null, primaryAudio, scene: scenes[0] ?? null,
         notes: [...noteAngles].map(([note, labels]) => labels.length === ordered.length ? note : labels.join(', ') + ': ' + note),
-        dialogue, angleDifferences, visual: spans, warnings };
+        dialogue, angleDifferences, warnings };
 }
 
 export interface DigestFolder {
@@ -368,7 +432,8 @@ export interface DigestFolder {
     // Remove a dropped clip's Frames folder and the files this app wrote for it.
     dropClip: (id: string) => Promise<void>;
 }
-export interface DigestMerge { content: string; dropped: { id: string; media: string | null }[] }
+// visual lists the Context/Visual/ files to write before the digest: spans that a version 1 digest kept in its takes.
+export interface DigestMerge { content: string; dropped: { id: string; media: string | null }[]; visual: { id: string; name: string; content: string }[] }
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
@@ -396,8 +461,10 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
             continue;
         }
         delete (entry.paths as unknown as Record<string, unknown>).frames;
-        for (const role of ['proxy', 'subtitles', 'transcript', 'thumbnail'] as const) {
+        for (const role of ['proxy', 'subtitles', 'transcript', 'thumbnail', 'visual'] as const) {
             const path: unknown = entry.paths[role];
+            // A version 1 digest has no paths.visual: its spans are still in the takes, moved below.
+            if (role === 'visual' && path === undefined) continue;
             if (path === null || path === undefined) { entry.paths[role] = null; continue; }
             if (typeof path !== 'string' || !await present(path)) {
                 entry.paths[role] = null; changed.add(key);
@@ -440,12 +507,27 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         for (let count = 2; labels.has(label); count++) label = `${group.label} (${count})`;
         labels.add(label); group.label = label;
     }
-    // Takes are rebuilt from their members. Only takes whose members changed are rebuilt now;
-    // other angles' dialogue comes from their exported transcripts and their spans from the previous take.
+    // A version 1 digest kept spans in its takes. They move to their clip's Context/Visual/ file,
+    // without the frame links that are no longer in the export folder.
     const previous = new Map<string, DigestTake>(Object.entries(existing?.takes ?? {}));
-    const previousVisual = new Map<string, DigestSpan[]>();
-    for (const take of previous.values()) for (const [label, angle] of Object.entries(take?.angles ?? {}))
-        if (typeof angle?.clip === 'string' && Array.isArray(take.visual?.[label])) previousVisual.set(angle.clip, take.visual[label]);
+    const visual: DigestMerge['visual'] = [];
+    for (const take of previous.values()) {
+        const legacy = (take as { visual?: Record<string, DigestSpan[]> })?.visual;
+        if (legacy && typeof legacy === 'object') for (const [label, angle] of Object.entries(take.angles ?? {})) {
+            const entry = typeof angle?.clip === 'string' && angle.clip !== id ? clips.get(angle.clip) : undefined;
+            const spans = legacy[label];
+            if (!entry || entry.paths.visual !== undefined || !Array.isArray(spans) || !spans.length) continue;
+            const files = spans.some(span => span?.frame) ? await folder.frameFiles(angle.clip) : null;
+            const kept = spans.filter(span => span && typeof span.description === 'string')
+                .map(span => ({ ...span, frame: span.frame && files?.has(span.frame) ? span.frame : null }));
+            entry.paths.visual = visualFileName(angle.clip);
+            visual.push({ id: angle.clip, name: entry.paths.visual, content: visualDocument(angle.clip, entry, kept) });
+        }
+        delete (take as { visual?: unknown })?.visual;
+    }
+    for (const entry of clips.values()) entry.paths.visual ??= null;
+    // Takes are rebuilt from their members. Only takes whose members changed are rebuilt now;
+    // other angles' dialogue comes from their exported transcripts.
     const takes: [string, DigestTake][] = [];
     for (const group of groups) {
         const members = group.members.map(([key]) => key).sort();
@@ -453,30 +535,19 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         let take = before && !members.some(key => changed.has(key)) &&
             JSON.stringify(Object.values(before.angles ?? {}).map(angle => angle?.clip).sort()) === JSON.stringify(members) ? before : undefined;
         if (!take) {
-            const lines = new Map<string, DigestLine[] | null>(), visual = new Map<string, DigestSpan[] | null>();
-            for (const [key, entry] of group.members) {
-                lines.set(key, key === id ? content.lines : await readLines(key, entry));
-                visual.set(key, key === id ? content.visual : previousVisual.get(key) ?? null);
-            }
-            take = buildTake(group.values, group.members, lines, visual);
+            const lines = new Map<string, DigestLine[] | null>();
+            for (const [key, entry] of group.members) lines.set(key, key === id ? content.lines : await readLines(key, entry));
+            take = buildTake(group.values, group.members, lines);
         }
         for (const [, entry] of group.members) entry.take = group.label;
         takes.push([group.label, take]);
     }
     for (const [, take] of takes) addTimecodes(take, clips);
-    // Other clips' frame links must still resolve. One folder listing per clip.
-    for (const [, take] of takes) for (const [label, angle] of Object.entries(take.angles)) {
-        if (angle.clip === id || !take.visual[label]?.some(span => span.frame)) continue;
-        const files = await folder.frameFiles(angle.clip);
-        let missing = 0;
-        for (const span of take.visual[label]) if (span.frame && !files?.has(span.frame)) { span.frame = null; missing++; }
-        if (missing) notices.push(`${name(angle.clip, clips.get(angle.clip)!)}: ${missing} frame ${missing === 1 ? 'image is' : 'images are'} no longer in the export folder.`);
-    }
-    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed), dropped };
+    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed), dropped, visual };
 }
 
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
-    notices: string[], failed: DigestFailure[]) {
+    notices: string[], failed: DigestFailure[], legacyVersion?: 1) {
     const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const digest: Digest = {
@@ -487,6 +558,7 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
         roleLegend,
         takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), failed, warnings: [...new Set(notices)],
     };
+    if (legacyVersion) return JSON.stringify({ ...digest, schemaVersion: legacyVersion }, null, 2) + '\n';
     return JSON.stringify(digest, null, 2) + '\n';
 }
 
@@ -513,20 +585,20 @@ export function recordFailure(existing: Digest | undefined, failure: DigestFailu
     notices.push(...failed.map(failureNotice));
     const ordered = Object.entries(existing?.clips ?? {}).filter(([, entry]) => entry?.attributes && entry.technical)
         .sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
-    return assemble(contents, exportedAt, Object.entries(existing?.takes ?? {}), ordered, notices, failed);
+    // A version 1 digest keeps its schema version, and its spans, until a clip is exported into it.
+    return assemble(contents, exportedAt, Object.entries(existing?.takes ?? {}), ordered, notices, failed, (existing?.schemaVersion as number | undefined) === 1 ? 1 : undefined);
 }
 
-// Source timecode for each sentence and span, from its clip's start timecode and rate.
+function timecodeAt(timing: Partial<DigestClip['time']> | undefined) {
+    const rate = rational(timing?.timecodeRate), start = timing?.startTimecode;
+    return (ms: number) => start && rate && Number.isFinite(ms) ? offsetTimecode(start, rate, Math.round(ms * rate / 1000)) ?? null : null;
+}
+// Source timecode for each sentence, from its clip's start timecode and rate.
 function addTimecodes(take: DigestTake, clips: Map<string, DigestClip>) {
-    const at = (key: string | undefined) => {
-        const timing = key ? clips.get(key)?.time : undefined, rate = rational(timing?.timecodeRate);
-        const start = timing?.startTimecode;
-        return (ms: number) => start && rate && Number.isFinite(ms) ? offsetTimecode(start, rate, Math.round(ms * rate / 1000)) ?? null : null;
-    };
-    const mark = (item: DigestLine | DigestSpan, timecode: (ms: number) => string | null) => {
+    const at = (key: string | undefined) => timecodeAt(key ? clips.get(key)?.time : undefined);
+    const mark = (item: DigestLine, timecode: (ms: number) => string | null) => {
         item.startTimecode = timecode(item.startMs); item.endTimecode = timecode(item.endMs);
     };
     for (const [label, lines] of Object.entries(take.dialogue ?? {})) { const timecode = at(take.angles?.[label]?.clip); for (const line of lines ?? []) mark(line, timecode); }
-    for (const [label, spans] of Object.entries(take.visual ?? {})) { const timecode = at(take.angles?.[label]?.clip); for (const span of spans ?? []) mark(span, timecode); }
     for (const line of take.angleDifferences ?? []) mark(line, at(take.angles?.[line.angle]?.clip));
 }
