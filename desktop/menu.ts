@@ -59,8 +59,8 @@ export function installApplicationMenu(lutDirectory: string, hideWindow: () => v
             { id: 'reprocess-shots', label: 'Rebuild Shot Outputs', enabled: false, click: actions.openReprocess },
             { type: 'separator' },
             // Both act on the Library tab, so the renderer enables them as its selection changes.
-            { id: 'select-by-shot-list', label: 'Select by Shot List', enabled: false, click: actions.selectByShotList },
             { id: 'export-agent-context', label: 'Export Agent Context', enabled: false, click: actions.exportAgentContext },
+            { id: 'select-by-shot-list', label: 'Select by Shot List', enabled: false, click: actions.selectByShotList },
         ] },
         { role: 'windowMenu' },
     ]));
