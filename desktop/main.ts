@@ -363,7 +363,7 @@ if (!app.requestSingleInstanceLock()) {
     handle('library:list', event => { requireMainWindow(event); return viewRequest('/api/library') })
     handle('sync:choose-destination', async event => {
       const owner = requireMainWindow(event)
-      const result = await dialog.showOpenDialog(owner, { title: 'Choose Export Destination', buttonLabel: 'Choose Destination', properties: ['openDirectory'] })
+      const result = await dialog.showOpenDialog(owner, { title: 'Choose Export Destination', buttonLabel: 'Choose Destination', properties: ['openDirectory', 'createDirectory'] })
       if (result.canceled || !result.filePaths[0]) return null
       return backendRequest('/api/sync/destinations', { method: 'POST', body: JSON.stringify({ path: await realpath(result.filePaths[0]) }) })
     })
@@ -674,7 +674,7 @@ if (!app.requestSingleInstanceLock()) {
         const result = await dialog.showOpenDialog(owner, {
           title: 'Set Library Location',
           buttonLabel: 'Set Library',
-          ...(currentPath ? { defaultPath: currentPath } : {}), properties: ['openDirectory']
+          ...(currentPath ? { defaultPath: currentPath } : {}), properties: ['openDirectory', 'createDirectory']
         })
         if (result.canceled || !result.filePaths[0]) return null
         const location = await inspectLibrary(await realpath(result.filePaths[0]))
