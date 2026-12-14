@@ -16,7 +16,7 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualFileName, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
@@ -454,7 +454,13 @@ export class LibrarySync {
                         if (full && cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
                         if (!streams) warnings.push('Audio stream details are unknown because the Library has no readable embedded metadata snapshot for this clip.');
                         const clip = digestClip({ metadata, insights: insights.report, timing, streams, exportedAt, warnings,
-                            paths: { media: full ? plan.source : null, proxy: full ? plan.proxy : null, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail } });
+                            paths: { media: full ? plan.source : null, proxy: full ? plan.proxy : null, subtitles: srt ? subtitle.name : null, transcript: transcriptCopy.name, thumbnail,
+                                visual: visual.length ? visualFileName(capture.id) : null } });
+                        // The clip's spans live beside the digest, so the digest stays a short first read. A clip without spans has no file.
+                        const visualName = visualFileName(capture.id);
+                        const visualTarget = await exportFileIdentity(exportPath(review.destination.path, visualName), undefined, review.destination);
+                        if (visual.length) await publishExportFile(review.destination.path, visualName, visualDocument(capture.id, clip, visual), visualTarget, signal, publicationGuard, review.destination);
+                        else if (visualTarget) await removeExportFile(review.destination.path, visualName, visualTarget, frameGuard, review.destination);
                         const lines = dialogueLines(transcript, capture.id);
                         // Other angles of a take are read from the transcripts already in this export folder.
                         const exportedLines = async (id: string, entry: DigestClip) => {
@@ -464,12 +470,12 @@ export class LibrarySync {
                                 return copy.content === undefined ? null : dialogueLines(JSON.parse(copy.content), id);
                             } catch { signal.throwIfAborted(); return null; }
                         };
-                        const merged = await mergeDigest(existingDigest, capture.id, clip, { lines, visual }, exportedAt, skipped, {
+                        const merged = await mergeDigest(existingDigest, capture.id, clip, { lines }, exportedAt, skipped, {
                             present: name => exportFilePresent(review.destination.path, name), readLines: exportedLines,
                             frameFiles: async id => { try { return await exportFrameNames(review.destination.path, id); } catch { signal.throwIfAborted(); return null; } },
                             dropClip: async id => {
                                 // Only the files this app writes for a clip, at their exact paths.
-                                for (const name of [`${exportTranscriptsDirectory}/${id}.json`, `Media/Proxy/${id}.mov`, `Media/Subtitles/${id}.srt`])
+                                for (const name of [`${exportTranscriptsDirectory}/${id}.json`, visualFileName(id), `Media/Proxy/${id}.mov`, `Media/Subtitles/${id}.srt`])
                                     await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
                                 await removeExportFrames(review.destination.path, id, frameGuard, review.destination);
                             },
@@ -477,6 +483,11 @@ export class LibrarySync {
                         // The CSV keeps other rows, except those of clips the digest dropped.
                         const droppedNames = merged.dropped.flatMap(clip => clip.media ? [basename(clip.media)] : []);
                         const content = !full ? '' : this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);
+                        // Spans an older digest kept in its takes move to their clips' files before the digest stops listing them.
+                        for (const file of merged.visual) {
+                            const target = await exportFileIdentity(exportPath(review.destination.path, file.name), undefined, review.destination);
+                            await publishExportFile(review.destination.path, file.name, file.content, target, signal, publicationGuard, review.destination);
+                        }
                         // Publish the digest and the row only after this clip's media has succeeded.
                         await publishExportFile(review.destination.path, exportDigestFilename, merged.content, digest.identity, signal, publicationGuard, review.destination);
                         if (full) await publishExportFile(review.destination.path, exportMetadataFilename,

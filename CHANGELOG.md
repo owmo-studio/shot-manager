@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **The digest is a short first read again.** Visual descriptions move out of `Context/digest.json` into one `Context/Visual/<fingerprint>.json` per clip, which each clip names in `paths.visual`. On a 73-clip export this takes the digest from about 400k tokens to about 90k, while it still holds every take, all dialogue and the conventions. The reading order tells the agent to open a clip's visual file only when choosing between shots. The digest's `schemaVersion` is now 2. Exporting into a folder written by 0.12.0 or earlier moves its existing spans into the new files, so nothing needs re-exporting.
+- **Handheld clips no longer repeat themselves.** Consecutive samples that describe the same view with the same shot size and angle merge into one span covering the whole time, so 20 one-second descriptions of the same guitars on a wall become one. A change of shot size or angle, or a different subject, still starts a new span. Fewer frame images are exported as a result.
+
 ## 0.12.0 - 2026-12-14
 
 - **Analysis no longer runs a sound classifier.** It only suggested tags, often wrong ones like "gunshot", and the agent context never used it. Workers no longer need `libtensorflow`, and a full Worker setup removes the old YAMNet model files. Existing analyses stay valid and need no rebuild.

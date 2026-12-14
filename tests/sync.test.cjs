@@ -89,20 +89,22 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readdir(join(destination,'Context','Frames',ids[0])), ['000000000.jpg', 'thumb.jpg'], 'One frame per visual description and the thumbnail');
         assert.deepEqual(await fs.readFile(join(destination,'Context','Frames',ids[0],'thumb.jpg')), original.get(`${ids[0]}.thumb.jpg`));
         assert.deepEqual((await fs.readFile(join(destination,'Context','Frames',ids[0],'000000000.jpg'))).subarray(0, 2), Buffer.from([255, 216]), 'Frames are JPEG images');
-        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['Frames', 'Transcripts', 'digest.json']);
+        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json']);
         assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Metadata', 'Proxy', 'Subtitles'].sort());
         assert.deepEqual(await fs.readFile(join(destination,'Media',`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.deepEqual(await fs.readFile(join(destination,'Context','Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
         let digest = await readDigest();
-        assert.equal(digest.schemaVersion, 1);
+        assert.equal(digest.schemaVersion, 2);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
         const exported = digest.clips[ids[0]];
         const take = digest.takes[exported.take];
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
         assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
         assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello', startTimecode: '00:00:59;29', endTimecode: '00:01:00;04' }] }, 'Dialogue is listed once per take, in sentences, with source timecode');
-        assert.deepEqual(take.visual.unassigned.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`]], 'A visual span runs to the clip end and links its frame');
+        assert.equal('visual' in take, false, 'Visual spans stay out of the digest');
+        const spanFile = JSON.parse(await fs.readFile(join(destination, exported.paths.visual), 'utf8'));
+        assert.deepEqual(spanFile.spans.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame, span.startTimecode]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`, '00:00:59;29']], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         // Role is never inferred: a clip nobody gave a Role stays unassigned, however much of it is speech.
@@ -110,7 +112,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(take.role, null); assert.equal(take.angles.unassigned.role, null);
         assert.deepEqual(digest.roles, { 'a-roll': 0, 'b-roll': 0, cutaway: 0, establishing: 0, transition: 0, unassigned: 1 }); assert.match(digest.conventions.roles, /a-roll \(A — Narrative\) carries the story/); assert.equal(digest.roleLegend.cutaway.letter, 'C');
         assert.equal(exported.time.startTimecode, '00:00:59;29'); assert.equal(exported.time.dropFrame, true);
-        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg` });
+        assert.deepEqual(exported.paths, { media: `Media/${ids[0]}.mp4`, proxy: `Media/Proxy/${ids[0]}.mov`, subtitles: `Media/Subtitles/${ids[0]}.srt`, transcript: `Context/Transcripts/${ids[0]}.json`, thumbnail: `Context/Frames/${ids[0]}/thumb.jpg`, visual: `Context/Visual/${ids[0]}.json` });
         for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok((await fs.stat(join(destination, path))).isFile(), 'Every digest path resolves inside the export folder');
         assert.equal(JSON.stringify(digest).includes('findings'), false, 'Tag-selection internals stay in the Library');
         const subtitleFile = join(destination, 'Media', 'Subtitles', ids[0] + '.srt');
@@ -128,7 +130,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const before = await fs.stat(destinationFile);
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'rsync quick check avoids recopying');
-        assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Transcripts','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
+        assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Transcripts','Visual','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
         assert.deepEqual(await fs.readFile(metadataFile),firstManifest,'Re-export updates the same row without duplicates');
         assert.deepEqual(Object.keys((await readDigest()).clips), [ids[0]], 'Re-export never duplicates a digest clip');
         r = await review([ids[0]]);

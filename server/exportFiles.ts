@@ -10,7 +10,7 @@ import { closeReadOnly, closeWritten } from './fileHandles';
 
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
 // Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/. Parents come first.
-const exportDirectories = ['Context', 'Context/Transcripts', 'Context/Frames', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'] as const;
+const exportDirectories = ['Context', 'Context/Transcripts', 'Context/Frames', 'Context/Visual', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'] as const;
 export const exportTranscriptsDirectory = 'Context/Transcripts';
 export const exportMetadataFilename = 'Media/Metadata/resolve-import.csv';
 export const exportDigestFilename = 'Context/digest.json';

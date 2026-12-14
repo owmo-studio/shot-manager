@@ -1,11 +1,12 @@
 # Reading framing and angle in Insights
 
-For the editing workflow in [#12](https://github.com/owmo-studio/shot-manager/issues/12), use Scene and Tags to shortlist clips. To choose moments within a clip, read its take’s `visual` spans for that angle in the export’s `Context/digest.json`. The digest builds each span from one observation in the clip’s Library Insights:
+For the editing workflow in [#12](https://github.com/owmo-studio/shot-manager/issues/12), use Scene and Tags to shortlist clips. To choose moments within a clip, read the `spans` in its `Context/Visual/<fingerprint>.json`, the file the digest names in the clip’s `paths.visual`. Export builds each span from one observation in the clip’s Library Insights, merging consecutive observations that describe the same view with the same shot size and angle:
 
 | Field | What it tells the editor |
 | --- | --- |
 | `frameMs` | The representative frame to inspect, in milliseconds from the first playable picture. |
-| `startMs`, `endMs` | From the start of the visually stable run this frame represents to the next description or the clip end. A long span means the picture did not change noticeably. These are not edit points. |
+| `startMs`, `endMs` | From the start of the visually stable run this frame represents to the next description or the clip end. A long span means the view held, either because the picture did not change noticeably or because later samples described the same view. These are not edit points. |
+| `startTimecode`, `endTimecode` | The same times as source timecode, or `null` when the clip’s start timecode is unknown. |
 | `description` | The subjects, setting and visible action. |
 | `framing` | A short free-text description of how tight or wide the view is **and what it frames**. |
 | `angle` | A short free-text description of the viewpoint. |

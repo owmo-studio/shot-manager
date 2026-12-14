@@ -16,7 +16,7 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, parseShotList } = loaded.exports;
+        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, parseShotList, visualSpans, visualDocument, sameView } = loaded.exports;
 
         const exportedAt = '2026-12-13T00:00:00Z';
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
@@ -27,7 +27,7 @@ const { tmpdir } = require('node:os');
         const clip = (id, attributes, at = exportedAt) => digestClip({ metadata: metadata(id, attributes), insights, timing, streams: null,
             paths: { media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null }, exportedAt: at, warnings: [] });
         const folder = { present: async () => true, readLines: async () => [], frameFiles: async () => new Set(), dropClip: async () => {} };
-        const merge = async (existing, id, entry, content = { lines: [], visual: [] }, failures = [], at = exportedAt) =>
+        const merge = async (existing, id, entry, content = { lines: [] }, failures = [], at = exportedAt) =>
             JSON.parse((await mergeDigest(existing, id, entry, content, at, [], folder, 'full', failures)).content);
         const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(64));
 
@@ -56,17 +56,53 @@ const { tmpdir } = require('node:os');
         assert.equal(offsetTimecode('bad', 24, 1), undefined);
         const lines = [{ startMs: 1000, endMs: 2000, text: 'Hello there.' }];
         const visual = [{ startMs: 0, endMs: 10000, frameMs: 5000, description: 'A bench.', framing: null, angle: null, frame: null }];
-        digest = await merge(digest, a, clip(a, { shot: 'S3' }), { lines, visual });
+        digest = await merge(digest, a, clip(a, { shot: 'S3' }), { lines });
         const take = digest.takes[digest.clips[a].take];
         assert.deepEqual(take.dialogue.unassigned[0], { startMs: 1000, endMs: 2000, text: 'Hello there.', startTimecode: '00:01:01;01', endTimecode: '00:01:02;01' });
-        assert.equal(take.visual.unassigned[0].startTimecode, '00:00:59;29');
-        assert.equal(take.visual.unassigned[0].endTimecode, '00:01:10;01');
+        assert.equal('visual' in take, false, 'Visual spans are not in the digest');
+        const spanFile = JSON.parse(visualDocument(a, clip(a, { shot: 'S3' }), visual));
+        assert.equal(spanFile.schema, 'shot-manager/visual-spans');
+        assert.equal(spanFile.spans[0].startTimecode, '00:00:59;29');
+        assert.equal(spanFile.spans[0].endTimecode, '00:01:10;01');
+        assert.match(digest.readingOrder.join('\n'), /paths\.visual file of the clips you are considering/);
         assert.match(digest.conventions.time, /startTimecode and endTimecode/);
         // Unknown start timecode leaves them null.
         const untimed = digestClip({ metadata: metadata(b, { shot: 'S4' }), insights, streams: null,
             paths: { media: `Media/${b}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null }, exportedAt, warnings: [] });
-        digest = await merge(digest, b, untimed, { lines, visual });
+        digest = await merge(digest, b, untimed, { lines });
+        assert.equal(JSON.parse(visualDocument(b, untimed, visual)).spans[0].startTimecode, null);
         assert.equal(digest.takes[digest.clips[b].take].dialogue.unassigned[0].startTimecode, null);
+
+        // Handheld samples of the same view merge into one span; a change of shot size, angle or subject starts a new one.
+        const guitars = (timeMs, description, framing = 'Medium shot of the wall', angle = 'Eye level') => ({ timeMs, description, framing, angle });
+        const sampled = visualSpans([
+            guitars(0, 'Several guitars hang on a green wall in a music shop.'),
+            guitars(1000, 'Guitars hanging on a green wall of a music shop.'),
+            guitars(2000, 'Several electric guitars hang on the green wall in a music shop.', 'Medium shot, handheld'),
+            guitars(3000, 'Several guitars hang on a green wall in a music shop.', 'Close-up of one guitar'),
+            guitars(4000, 'A hand strums a red guitar near the counter.', 'Close-up of one guitar'),
+            guitars(5000, 'A hand strums a red guitar near the counter.', 'Close-up of one guitar', 'High angle, looking down'),
+        ], 8000);
+        assert.deepEqual(sampled.map(span => [span.startMs, span.endMs, span.frameMs]), [[0, 3000, 0], [3000, 4000, 3000], [4000, 5000, 4000], [5000, 8000, 5000]]);
+        assert.equal(sampled[0].description, 'Several guitars hang on a green wall in a music shop.', 'A merged span keeps the first description');
+        assert.equal(sameView({ description: 'Two hands open a cardboard box on a wooden table.', framing: 'Top-down view', angle: 'Overhead' },
+            { description: 'A hand holds a black LED panel over a cluttered table.', framing: 'Top-down view', angle: 'Overhead' }), false, 'Different action stays separate');
+
+        // A version 1 digest's spans move to Context/Visual/ files, keeping frame links that still resolve.
+        const legacy = JSON.parse(JSON.stringify(digest));
+        legacy.schemaVersion = 1;
+        for (const entry of Object.values(legacy.clips)) delete entry.paths.visual;
+        const legacyTake = legacy.takes[legacy.clips[d].take];
+        legacyTake.visual = { A: [{ ...visual[0], frame: `Context/Frames/${d}/000005000.jpg` }, { ...visual[0], startMs: 10000, frame: `Context/Frames/${d}/000009000.jpg` }] };
+        const frameFolder = { ...folder, frameFiles: async () => new Set([`Context/Frames/${d}/000005000.jpg`]) };
+        const migrated = await mergeDigest(legacy, a, clip(a, { shot: 'S3' }), { lines: [] }, exportedAt, [], frameFolder);
+        assert.deepEqual(migrated.visual.map(file => file.name), [`Context/Visual/${d}.json`]);
+        assert.deepEqual(JSON.parse(migrated.visual[0].content).spans.map(span => span.frame), [`Context/Frames/${d}/000005000.jpg`, null]);
+        const upgraded = JSON.parse(migrated.content);
+        assert.equal(upgraded.schemaVersion, 2);
+        assert.equal(upgraded.clips[d].paths.visual, `Context/Visual/${d}.json`);
+        assert.equal(upgraded.clips[e].paths.visual, null, 'A clip without spans has no visual file');
+        assert.equal(Object.values(upgraded.takes).some(item => 'visual' in item), false);
 
         // A failed clip is recorded in the digest, kept by later writes in the session, and cleared by a later export of it.
         const failure = { clip: c, originalFilename: 'ZVE10_0159.MP4', error: 'EBADF: bad file descriptor, close' };
