@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.11.1 - 2026-12-13
+
+- **Frame angles no longer call handheld selfie shots over-the-shoulder.** Analysis now uses "over-the-shoulder" only when a foreground head or shoulder is in frame, and describes a handheld vlog view where your arm reaches toward the lens as a handheld selfie. Shots analysed by 0.11.0 or earlier keep their old angles until you rebuild their Analysis.
+
 ## 0.11.0 - 2026-12-13
 
 - **Status sits above Device** in the Filter panel, and filters now narrow in the order shown. Choosing a Status limits the Device list to devices with shots in that status, and choosing a Device no longer changes the Status counts above it.
