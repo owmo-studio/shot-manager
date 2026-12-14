@@ -29,7 +29,7 @@ export interface WorkerSetupInstructions {
 
 export function workerSetupInstructions(setupArgs = 'scripts/setup-resources.py worker', pythonCheckFailed = false): WorkerSetupInstructions {
     return {
-        commands: ['brew install ffmpeg whisper.cpp ollama libtensorflow', 'python3 ' + setupArgs],
+        commands: ['brew install ffmpeg whisper.cpp ollama', 'python3 ' + setupArgs],
         pythonFallback: pythonCheckFailed ? ['brew install python', '"$(brew --prefix python)/bin/python3" ' + setupArgs] : undefined,
     };
 }

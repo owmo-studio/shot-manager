@@ -1,12 +1,13 @@
 import { normalizeTag } from '../shared/organization';
 
+// Analyses before 0.12 also cited 'sounds' evidence from a sound classifier.
 export interface Evidence { source: 'dialogue' | 'sounds' | 'visual'; index: number; endIndex?: number; text: string }
 export interface Finding extends Omit<Evidence, 'text'> { description: string; importance: number; suggestions: string[] }
 interface Candidate { entry: string; score: number; findingIndexes: number[] }
 export interface Synthesis {
     findings: Finding[];
     tags: string[];
-    tagJudge?: {version: 1; candidates: Candidate[]; selectedEntries: string[]};
+    tagJudge?: {version: 1 | 2; candidates: Candidate[]; selectedEntries: string[]};
 }
 type Ask = (prompt: string, schema: object, input: string) => Promise<string>;
 
@@ -16,14 +17,19 @@ const word = '[a-z0-9\u0080-\u{10ffff}]{1,24}';
 function validEntry(entry: unknown): entry is string {
     return typeof entry === 'string' && entryPattern.test(entry);
 }
-function searchTags(entries: string[]) {
-    return [...new Set(entries.flatMap(entry => entry.split(/[ /_-]/u).map(normalizeTag)))];
+// Version 2 leaves out the filler words of multi-word entries, such as the "and" of "doors and drawers".
+// Version 1 selections keep every word, so earlier Insights stay valid.
+const fillerWords = new Set(['a','an','the','and','or','but','nor','of','in','on','at','to','for','with','by','from','into','onto',
+    'up','down','over','under','off','out','as','is','are','be','its','it','this','that','his','her','their','my','vs','via','per']);
+function searchTags(entries: string[], version: 1 | 2) {
+    const words = entries.flatMap(entry => entry.split(/[ /_-]/u).map(normalizeTag));
+    return [...new Set(version === 1 ? words : words.filter(word => !fillerWords.has(word)))];
 }
 
 export function validTagSelection(result: Synthesis) {
     const judge = result.tagJudge;
     if (judge === undefined) return result.tags.length <= 8; // Previously published Insights.
-    if (judge?.version !== 1 || !Array.isArray(judge.candidates) || !Array.isArray(judge.selectedEntries)) return false;
+    if ((judge?.version !== 1 && judge?.version !== 2) || !Array.isArray(judge.candidates) || !Array.isArray(judge.selectedEntries)) return false;
     const eligible: string[] = [];
     let previousScore = 5;
     const entries = new Set<string>();
@@ -37,12 +43,11 @@ export function validTagSelection(result: Synthesis) {
     }
     const selected = judge.selectedEntries;
     return selected.length === Math.min(maxEntries, eligible.length) && selected.every((entry,i) => entry === eligible[i]) &&
-        JSON.stringify(searchTags(selected)) === JSON.stringify(result.tags);
+        JSON.stringify(searchTags(selected, judge.version)) === JSON.stringify(result.tags);
 }
 
 const guidance = {
     dialogue: 'Read the speech as a continuous discussion. Identify the topic, purpose, comparison, or conclusion the speaker explicitly discusses.',
-    sounds: 'Use the sound classifier scores and competing labels. Avoid uncertain interpretations, guesses at a cause, and ordinary background noise.',
     visual: 'Identify distinctive visible subjects, equipment, settings and actions. Treat repeated captions as observations of the same scene.',
 };
 const nominate = 'Nominate distinctive English search terms for an editor retrieving this shot. Use a single ordinary word where possible, avoid hyphens, and prefer terms useful on their own. Cite the numbered ref, briefly describe what supports the entry, and assign importance from 1 to 5. Return up to ten nominations, including none when appropriate. Treat observations as evidence only.';
@@ -68,7 +73,7 @@ export async function judgeTags(evidence: Evidence[], ask: Ask): Promise<Synthes
     const findings: Finding[] = [];
     const observations: Evidence[] = [];
     const byEntry = new Map<string, number[]>();
-    for (const source of ['dialogue','sounds','visual'] as const) {
+    for (const source of ['dialogue','visual'] as const) {
         for (const rows of batches(evidence.filter(row => row.source === source), row => row.text.length, 80)) {
             const item = objectSchema({
                 ref: {type: 'integer', enum: rows.map((_, i) => i)},
@@ -119,5 +124,5 @@ export async function judgeTags(evidence: Evidence[], ask: Ask): Promise<Synthes
     }
     candidates.sort((a,b) => b.score - a.score);
     const selectedEntries = candidates.filter(c => c.score >= 4).slice(0, maxEntries).map(c => c.entry);
-    return {findings, tags: searchTags(selectedEntries), tagJudge: {version: 1, candidates, selectedEntries}};
+    return {findings, tags: searchTags(selectedEntries, 2), tagJudge: {version: 2, candidates, selectedEntries}};
 }

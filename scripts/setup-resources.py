@@ -31,9 +31,8 @@ import time
 import os
 import shutil
 import subprocess
-import tarfile
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 import urllib.request
 import zipfile
 
@@ -47,7 +46,6 @@ def sha256(path):
 
 
 WHISPER_FILENAME = 'ggml-small.en.bin'
-YAMNET_VERSION = '1'
 
 
 def install_small_en(folder):
@@ -137,54 +135,13 @@ def private_ollama(folder):
                 server.wait()
 
 
+# Sound classification was retired in 0.12. A full install removes these known files of the former YAMNet model.
 YAMNET_FILES = {
     'saved_model.pb': '672af6e1e34fe15a42d45d70217fd39f97e10aef9b0effbf9b0bf7826fccd462',
     'assets/yamnet_class_map.csv': 'cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2',
     'variables/variables.index': '0bc2ca10e56e8a71b96a2cad26adbbabff927e9344fbd2df8ae7275ddf76ae1e',
     'variables/variables.data-00000-of-00001': 'd6753f22f173b2a8b1ce78918eaae79bf0a41ca61f4cfe9a1b948c97ff094ddc',
 }
-
-
-def install_yamnet(folder):
-    target = folder / YAMNET_VERSION
-    files = YAMNET_FILES
-
-    def verify(directory):
-        for name, digest in files.items():
-            path = directory / name
-            if not path.is_file() or sha256(path) != digest:
-                raise SystemExit(f'Missing or unexpected YAMNet file: {path}')
-
-    if target.exists() or target.is_symlink():
-        verify(target)
-        print(f'Already installed: {target}')
-        return
-
-    folder.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=folder) as tmp:
-        archive = Path(tmp) / 'download.tar.gz'
-        subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', str(archive),
-                        f'https://tfhub.dev/google/yamnet/{YAMNET_VERSION}?tf-hub-format=compressed'], check=True)
-        if sha256(archive) != 'b80da2a1a56926fb0767205051a200dd7b3beaf3ea1ea126c42a53943996e5e0':
-            raise SystemExit('YAMNet archive checksum verification failed.')
-        staged = Path(tmp) / 'model'
-        with tarfile.open(archive, 'r:gz') as model:
-            for name in files:
-                entry = model.getmember(name)
-                if not entry.isfile():
-                    raise SystemExit(f'Unexpected YAMNet archive entry: {name}')
-                path = staged / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with model.extractfile(entry) as source, path.open('xb') as output:
-                    shutil.copyfileobj(source, output)
-        verify(staged)
-        try:
-            staged.rename(target)
-        except OSError:
-            if not target.is_dir():
-                raise
-            verify(target)
-    print(f'Installed: {target}')
 
 
 def install_sony_lut(folder):
@@ -214,7 +171,7 @@ def install_sony_lut(folder):
 
 
 def prune_worker_models(resources):
-    for name in set(worker_models.values()):
+    for name in {*worker_models.values(), 'YAMNet'}:
         folder = resources / name
         if resources.is_symlink() or folder.is_symlink() or any(path.is_symlink() for path in folder.rglob('*')):
             print(f'Skipped model cleanup because {folder} uses linked storage.')
@@ -225,8 +182,9 @@ def prune_worker_models(resources):
             path.unlink()
             print(f'Removed obsolete Whisper model: {path}')
 
-    for version in sorted((resources / 'YAMNet').iterdir()):
-        if version.name == YAMNET_VERSION or not re.fullmatch(r'[0-9]+', version.name) or not version.is_dir():
+    yamnet = resources / 'YAMNet'
+    for version in sorted(yamnet.iterdir()) if yamnet.is_dir() else []:
+        if not re.fullmatch(r'[0-9]+', version.name) or not version.is_dir():
             continue
         for name in YAMNET_FILES:
             path = version / name
@@ -239,6 +197,11 @@ def prune_worker_models(resources):
             except OSError as error:
                 if error.errno not in (errno.ENOENT, errno.ENOTEMPTY):
                     raise
+    try:
+        yamnet.rmdir()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+            raise
 
     # Only the public library namespace is used by the installer. Let Ollama
     # remove models so it retains blobs still referenced by another tag.
@@ -268,7 +231,7 @@ def prune_worker_models(resources):
                 print(f'Removed obsolete Ollama model: {model}')
 
 
-worker_models = {'small.en': 'Whisper', 'yamnet': 'YAMNet', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
+worker_models = {'small.en': 'Whisper', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
 
 
 def setup_worker(resources):
@@ -296,8 +259,6 @@ def setup_worker(resources):
 def install_resource(folder, resource):
     if resource == 'small.en':
         install_small_en(folder)
-    elif resource == 'yamnet':
-        install_yamnet(folder)
     elif resource == 'sony-lut':
         install_sony_lut(folder)
     else:
