@@ -27,7 +27,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             return { path, fingerprint: await fingerprints.identify(path, new AbortController().signal) };
         }));
         const ids = fixtureSources.map(source => source.fingerprint.value);
-        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',framing:'Full-screen interface.',angle:null};
+        const detailFrame = {timeMs:0,sampleSpanMs:[0,0],description:'Blue frame.',shotType:'screen'};
         for (const id of ids) {
             const metadata = { id, fingerprint: fixtureSources[ids.indexOf(id)].fingerprint, originalFilename: `Camera-${id[0]}.MP4`, bytes: (await fs.stat(fixtureSources[ids.indexOf(id)].path)).size,
                 recordedAt: '2026-11-01T10:00:00Z', dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1,
@@ -104,7 +104,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello', startTimecode: '00:00:59;29', endTimecode: '00:01:00;04' }] }, 'Dialogue is listed once per take, in sentences, with source timecode');
         assert.equal('visual' in take, false, 'Visual spans stay out of the digest');
         const spanFile = JSON.parse(await fs.readFile(join(destination, exported.paths.visual), 'utf8'));
-        assert.deepEqual(spanFile.spans.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.framing, span.frame, span.startTimecode]), [[0, 1000, 0, detailFrame.description, detailFrame.framing, `Context/Frames/${ids[0]}/000000000.jpg`, '00:00:59;29']], 'A visual span runs to the clip end and links its frame');
+        assert.deepEqual(spanFile.spans.map(span => [span.startMs, span.endMs, span.frameMs, span.description, span.shotType, span.frame, span.startTimecode]), [[0, 1000, 0, detailFrame.description, detailFrame.shotType, `Context/Frames/${ids[0]}/000000000.jpg`, '00:00:59;29']], 'A visual span runs to the clip end and links its frame');
         assert.match(take.warnings.join('\n'), /No clip in this take has a Scene/);
         assert.deepEqual(exported.attributes.tags, []);
         // Role is never inferred: a clip nobody gave a Role stays unassigned, however much of it is speech.

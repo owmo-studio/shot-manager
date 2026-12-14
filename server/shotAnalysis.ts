@@ -10,6 +10,7 @@ import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeA
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
 import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 import { closeReadOnly } from './fileHandles';
+import { isShotType, type ShotType } from '../shared/shotTypes';
 
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
@@ -19,6 +20,8 @@ interface Frame {
     timeMs: number;
     sampleSpanMs?: SampleSpan;
     description: string;
+    shotType?: ShotType;
+    // Analyses before 0.14 described framing and angle in free text instead of a shot type.
     framing?: string | null;
     angle?: string | null;
 }
@@ -37,8 +40,9 @@ function validVisualFrames(result: VisualResult | undefined, durationMs: number,
     const descriptor = (value: unknown) => value === null || (typeof value === 'string' && value.trim().length > 0);
     return result.frames.every(frame => {
         if (!frame || !frameTime(frame.timeMs) || typeof frame.description !== 'string' || !frame.description.trim()) return false;
-        const legacy = allowLegacy && frame.framing === undefined && frame.angle === undefined;
-        if (!legacy && !(descriptor(frame.framing) && descriptor(frame.angle))) return false;
+        // Earlier analyses stay readable for Export. Resuming analysis redoes frames without a shot type.
+        if (frame.shotType !== undefined || !allowLegacy) { if (!isShotType(frame.shotType)) return false; }
+        else if (!(frame.framing === undefined && frame.angle === undefined) && !(descriptor(frame.framing) && descriptor(frame.angle))) return false;
         const span = frame.sampleSpanMs;
         if (span === undefined) return !isAdaptiveSampling(result.sampling);
         return Array.isArray(span) && span.length === 2 && span.every(frameTime) && span[0] <= frame.timeMs && frame.timeMs <= span[1];
@@ -111,7 +115,7 @@ export async function analyzeShot(options: {
     const visualRecipe = analyzer.modelIdentity(visionModel);
     const textRecipe = analyzer.modelIdentity('qwen3:4b-instruct');
     // An already finished legacy shot remains exportable. When actually resuming
-    // analysis, don't reuse a pre-framing visual checkpoint as a new observation.
+    // analysis, don't reuse a visual checkpoint without shot types as a new observation.
     if (report.visual && report.visual.result?.sampling !== audioOnlySampling && (report.visual.model !== visualRecipe || !isAdaptiveSampling(report.visual.result?.sampling) ||
         report.visual.status !== 'complete' || !validVisualFrames(report.visual.result, durationMs, false))) {
         delete report.visual;

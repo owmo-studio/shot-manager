@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isShotType, shotTypeCues, shotTypes } from '../shared/shotTypes';
 import { judgeTags, type Evidence } from './tagJudge';
 import { findWorkerTool } from './transcript';
 
@@ -82,21 +83,20 @@ export class TranscriptAnalyzer {
     }
 
     async describeFrame(path: string, signal: AbortSignal) {
-        const optionalText = { type: ['string', 'null'] };
+        // The shot type comes from the picture only, never from the camera or other metadata.
         const content = await this.generate(visionModel,
             'Describe only what is visible in this single image for a video editor. Description: one concise sentence naming the subject, setting and visible action. ' +
-            'Framing: a short cinematography-style phrase describing how tight or wide the view is and what it frames. Angle: a short phrase describing where the camera is relative to the subject, ' +
-            'such as front-facing at eye level, from a low angle, from the side, from above, or from behind. ' +
-            'Say over-the-shoulder only when the back of a foreground person\'s head or shoulder is visible in the image; a person facing the lens with nobody in front of them is front-facing, even when looking away. ' +
-            'When the subject\'s own arm reaches toward the lens, they are holding the camera: say it is a handheld selfie view. ' +
-            'Use natural wording, not codes. For a software capture describe the screen layout; leave angle null if there is no physical viewpoint. If you cannot tell, use null. Do not infer camera movement.',
-            { type: 'object', required: ['description', 'framing', 'angle'], additionalProperties: false,
-                properties: { description: { type: 'string' }, framing: optionalText, angle: optionalText } },
+            'Shot type: choose the one type that best fits the image.\n' +
+            shotTypes.map(type => `- ${type}: ${shotTypeCues[type]}.`).join('\n') +
+            '\nJudge only what is in the image. Do not infer camera movement.',
+            { type: 'object', required: ['description', 'shotType'], additionalProperties: false,
+                properties: { description: { type: 'string' }, shotType: { type: 'string', enum: [...shotTypes] } } },
             'Inspect this frame.', signal, [(await readFile(path)).toString('base64')]);
         const frame = JSON.parse(content);
         if (typeof frame?.description !== 'string' || !frame.description.trim()) throw new Error('Vision model returned no description.');
-        const descriptor = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
-        return { description: frame.description.trim() as string, framing: descriptor(frame.framing), angle: descriptor(frame.angle) };
+        const shotType = typeof frame.shotType === 'string' ? frame.shotType.trim().toLowerCase() : frame.shotType;
+        if (!isShotType(shotType)) throw new Error('Vision model returned no shot type.');
+        return { description: frame.description.trim() as string, shotType };
     }
 
     async summarize(evidence: Evidence[], signal: AbortSignal) {

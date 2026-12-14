@@ -81,15 +81,14 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             const frame = join(root, 'vision-test.jpg');
             await fs.writeFile(frame, 'fixture');
             reasons = ['length','stop']; budgets.length = 0;
-            answer = '{"description":"A keyboard.","framing":" Close detail of the keys. ","angle":null}';
+            answer = '{"description":"A keyboard.","shotType":" Detail "}';
             assert.deepEqual(await analyzer.describeFrame(frame, new AbortController().signal),
-                {description:'A keyboard.',framing:'Close detail of the keys.',angle:null});
+                {description:'A keyboard.',shotType:'detail'});
             assert.deepEqual(budgets, [1400,4096]);
             reasons = ['stop']; budgets.length = 0;
-            answer = '{"description":"A software window.","angle":" "}';
-            assert.deepEqual(await analyzer.describeFrame(frame, new AbortController().signal),
-                {description:'A software window.',framing:null,angle:null});
-            assert.deepEqual(budgets,[1400], 'Unclear descriptors do not need a second model call');
+            answer = '{"description":"A software window.","shotType":"wide"}';
+            await assert.rejects(analyzer.describeFrame(frame, new AbortController().signal), /no shot type/);
+            assert.deepEqual(budgets,[1400], 'A shot type outside the list fails the frame');
             reasons = ['length','length']; budgets.length = 0;
             await assert.rejects(analyzer.describeFrame(frame, new AbortController().signal), /4096-token output limit/);
             assert.deepEqual(budgets, [1400,4096]);
@@ -209,7 +208,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal((await refresh()).analysisTasks.shot,'pending');
         await assert.rejects(fs.stat(dirname(framePath)),{code:'ENOENT'});
         assert.equal(JSON.parse(await fs.readFile(file('insights.json'),'utf8')).dialogue.status,'complete');
-        worker.analyzer.describeFrame = async () => {frames++;return {description:'A blue audio interface.',framing:'Tight detail of the controls.',angle:'From above.'};};
+        worker.analyzer.describeFrame = async () => {frames++;return {description:'A blue audio interface.',shotType:'overhead'};};
         await worker.setWorkerEnabled(true);
         await until(()=>finish);
         assert.equal((await fs.stat(file('transcript.json'),{bigint:true})).ino,transcriptionBefore.ino);
@@ -218,7 +217,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const partial=JSON.parse(await readFile(file('insights.json'),'utf8'));
         assert.equal(partial.dialogue.result.outcome,'no-audio-stream');
         assert.deepEqual(partial.visual.result.frames[0],{timeMs:500,sampleSpanMs:[0,500],
-            description:'A blue audio interface.',framing:'Tight detail of the controls.',angle:'From above.'});
+            description:'A blue audio interface.',shotType:'overhead'});
         assert.ok(!Object.hasOwn(partial,'sounds'),'Analysis no longer runs a sound classifier');
         assert.equal(partial.status,'partial');
         const token=randomUUID();
@@ -229,8 +228,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const priorRC = JSON.parse(await readFile(file('insights.json'),'utf8'));
         assert.equal(priorRC.visual.result.sampling, 'adaptive-2hz-1-per-second-max-15s-v3');
         priorRC.visual.result.sampling = 'adaptive-2hz-v1';
-        delete priorRC.visual.result.frames[0].framing;
-        delete priorRC.visual.result.frames[0].angle;
+        delete priorRC.visual.result.frames[0].shotType;
         await fs.writeFile(file('insights.json'), JSON.stringify(priorRC));
         fail=false; await catalogue.refresh(false, id);
         await until(()=>finish);
@@ -239,7 +237,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await writeMeta({...await readMeta(),tags:['manual','audio']});
         finish();finish=undefined;
         const done=await until(shot=>shot.analysisTasks.shot==='complete');
-        assert.equal(done.mediaReadiness.state,'filled'); assert.equal(frames,2,'Retry replaces a pre-framing visual checkpoint');
+        assert.equal(done.mediaReadiness.state,'filled'); assert.equal(frames,2,'Retry replaces a visual checkpoint without shot types');
         assert.deepEqual((await readMeta()).tags,['manual','audio','interface']);
         assert.equal((await readMeta()).metadata.frameRate.average,metadata.metadata.frameRate.average);
         assert.deepEqual((await readMeta()).extra,{keep:true});
@@ -247,7 +245,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const completeReport = JSON.parse(await fs.readFile(file('insights.json'), 'utf8'));
         assert.deepEqual(completeReport.visual.result.frames,partial.visual.result.frames);
         for (const corrupt of [
-            report => { report.visual.result.frames[0].angle = ['overhead']; },
+            report => { report.visual.result.frames[0].shotType = 'wide'; },
             report => { report.visual.result.frames[0].timeMs = report.durationMs + 1; },
             report => { report.visual.result.frames[0].sampleSpanMs = [500,0]; },
             report => { report.synthesis.result.findings = [{source:'visual', index:10, description:'Interface', importance:5, suggestions:['interface']}]; },
@@ -266,6 +264,10 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal((await refresh()).mediaReadiness.state, 'filled', 'Completed shots analysed with sound evidence stay ready');
         await fs.writeFile(file('insights.json'), JSON.stringify(completeReport));
         assert.equal((await refresh()).mediaReadiness.state, 'filled');
+        const doneOn013 = structuredClone(completeReport);
+        doneOn013.visual.result.frames = doneOn013.visual.result.frames.map(({shotType, ...frame}) => ({...frame, framing:'Tight detail of the controls.', angle:null}));
+        await fs.writeFile(file('insights.json'), JSON.stringify(doneOn013));
+        assert.equal((await refresh()).mediaReadiness.state, 'filled', 'Completed shots with free-text framing and angle stay ready');
         const doneOnRC26 = structuredClone(completeReport);
         doneOnRC26.visual.result.sampling = 'adaptive-2hz-1-per-second-v1';
         await fs.writeFile(file('insights.json'), JSON.stringify(doneOnRC26));
@@ -310,14 +312,14 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             ['-v','error','-f','lavfi','-i','color=c=white:s=32x32:r=2','-vf',
                 "drawbox=c=black:t=fill:enable='lt(t,3)'",'-t','6',video]);
         const vision = new mod.exports.TranscriptAnalyzer();
-        vision.describeFrame = async path => { if(path.endsWith('000001.jpg')) throw Error('Unreadable sample'); return {description:'White field',framing:null,angle:null}; };
+        vision.describeFrame = async path => { if(path.endsWith('000001.jpg')) throw Error('Unreadable sample'); return {description:'White field',shotType:'detail'}; };
         vision.summarize = async () => ({findings:[],tags:[]});
         const warningsOnly = await mod.exports.analyzeShot({input:video,id,identity:await mod.exports.proxyIdentity(video),
             scratch:samples,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.equal(warningsOnly.status,'complete-with-warnings');
         assert.match(warningsOnly.warnings[0],/1500 ms: Unreadable sample/);
-        assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:4500,sampleSpanMs:[3000,5500],description:'White field',framing:null,angle:null}]);
+        assert.deepEqual(warningsOnly.visual.result.frames,[{timeMs:4500,sampleSpanMs:[3000,5500],description:'White field',shotType:'detail'}]);
         const rc26 = structuredClone(warningsOnly);
         rc26.status = 'partial';
         rc26.visual.result.sampling = 'adaptive-2hz-1-per-second-v1';
@@ -351,7 +353,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             '-c:v','libx264',exposureVideo]);
         const exposureReport = await mod.exports.analyzeShot({input:exposureVideo,id,identity:await mod.exports.proxyIdentity(exposureVideo),
             scratch:await fs.mkdtemp(join(root,'exposure-')),analyzer:{modelIdentity:()=> 'fixture',
-                describeFrame:async()=>({description:'Grey field',framing:null,angle:null}),summarize:async()=>({findings:[],tags:[]})},
+                describeFrame:async()=>({description:'Grey field',shotType:'detail'}),summarize:async()=>({findings:[],tags:[]})},
             whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
         assert.deepEqual(exposureReport.visual.result.frames.map(frame=>frame.sampleSpanMs), [[0,1500],[2000,2500]]);
         // A pan begins between whole seconds, then changes on every half-second check.
@@ -359,7 +361,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i',
             "nullsrc=s=256x64:r=2:d=4,geq=lum='X':cb=128:cr=128,crop=64:64:x='min(192,max(0,(t-1)*96))':y=0",
             '-c:v','libx264',panVideo]);
-        vision.describeFrame = async () => ({description:'Pan fixture',framing:null,angle:null});
+        vision.describeFrame = async () => ({description:'Pan fixture',shotType:'detail'});
         const panReport = await mod.exports.analyzeShot({input:panVideo,id,identity:await mod.exports.proxyIdentity(panVideo),
             scratch:panScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
@@ -370,7 +372,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             '-vf',"drawbox=c=black:t=fill:enable='mod(n,2)',select='not(between(n,4,5))'",'-fps_mode','vfr','-c:v','libx264','-bf','0',longVideo]);
         vision.describeFrame = async path => {
             assert.ok((await fs.stat(path)).size > 0);
-            return {description:'Test frame',framing:null,angle:null};
+            return {description:'Test frame',shotType:'detail'};
         };
         const longReport = await mod.exports.analyzeShot({input:longVideo,id,identity:await mod.exports.proxyIdentity(longVideo),
             scratch:longScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
@@ -391,7 +393,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             scratch:staticScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.deepEqual(staticReport.visual.result.frames,Array.from({length:120}, (_, i) =>
-            ({timeMs:i * 15000 + 7500,sampleSpanMs:[i * 15000,i * 15000 + 14500],description:'Test frame',framing:null,angle:null})));
+            ({timeMs:i * 15000 + 7500,sampleSpanMs:[i * 15000,i * 15000 + 14500],description:'Test frame',shotType:'detail'})));
         assert.equal((await fs.readdir(staticScratch)).filter(name => name.endsWith('.jpg')).length, 120);
         const order=[];
         const fifo = new ProxyQueue(scanner,async()=>({}));
