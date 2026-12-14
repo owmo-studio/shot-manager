@@ -189,7 +189,7 @@ if (!process.versions.electron) {
             await until(() => js(`!!document.querySelector('${setupDialog}[open]')`), 'Missing requirements show the Worker setup dialog');
             const commands = await js(`Array.from(document.querySelectorAll('${setupDialog} pre code'), node => node.textContent)`);
             assert.equal(commands.length, 2);
-            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama libtensorflow');
+            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama');
             assert.ok(!await js(`document.querySelector('${setupDialog}').textContent.includes('ggml-small.en.bin')`));
             // Capture writes inside the isolated renderer so the test preserves the user's clipboard.
             await js(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async text=>{window.copiedCommand=text}}})`);
@@ -254,7 +254,6 @@ if (!process.versions.electron) {
             const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
             if (testSpeech) {
                 fs.symlinkSync(process.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
-                if (!process.env.SHOT_MANAGER_YAMNET_MODEL) throw new Error('Set SHOT_MANAGER_YAMNET_MODEL to the installed SavedModel');
                 fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
                 fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
                 await setWorker(true);
@@ -294,14 +293,11 @@ if (!process.versions.electron) {
                 assert.equal(exported.analysis.dialogue, 'speech');
                 assert.ok(take.dialogue[angle].some(sentence => /camera/i.test(sentence.text)));
                 assert.deepEqual(exported.audio.analysed, {stream: '0:a:0', channel: 'left'});
-                const windows = insights.sounds.result.windows;
-                assert.ok(windows.some(w => w.startMs <= 1000 && w.endMs > 200 &&
-                    w.labels.some(item => item.label === 'Ding' && item.score >= 0.35)), 'The exported sound evidence locates the left-channel chime');
-                assert.ok(windows.every(w => w.startMs < 6000), 'The right-only safety chime contributes no sound evidence');
+                assert.ok(!Object.hasOwn(insights, 'sounds'), 'New analyses run no sound classifier');
                 assert.equal(insights.audio.sampleRateHz, Number(execFileSync('ffprobe', ['-v','error','-select_streams','a:0',
                     '-show_entries','stream=sample_rate','-of','csv=p=0',target], {env:{...process.env,PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin'}})));
                 const judge = insights.synthesis.result.tagJudge;
-                assert.equal(judge.version,1);
+                assert.equal(judge.version,2);
                 assert.ok(judge.candidates.length && judge.candidates.every(c => c.findingIndexes.length &&
                     c.findingIndexes.every(i => insights.synthesis.result.findings[i].suggestions.includes(c.entry))));
                 assert.ok(judge.selectedEntries.length <= 10);

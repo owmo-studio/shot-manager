@@ -20,14 +20,11 @@ Development resources live in the checkout’s `resources/` folder. The standard
 | Model target | Location under Resources | Purpose |
 | --- | --- | --- |
 | `small.en` | `Whisper/ggml-small.en.bin` | Timed English dialogue |
-| `yamnet` | `YAMNet/1/` | TensorFlow SavedModel with its weights and sound class map |
 | `qwen3:4b-instruct` | `Ollama/` | Text analysis and tag suggestions |
 | `qwen3-vl:4b-instruct` | `Ollama/` | Sampled frame descriptions |
 
-The script verifies the Whisper checkpoint, the pinned YAMNet v1 archive and its extracted files, and the blobs for each Ollama manifest. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
+The script verifies the Whisper checkpoint and the blobs for each Ollama manifest. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
 
-After the full `worker` install verifies every required model, it removes obsolete `ggml-*.bin` Whisper checkpoints, model files in older or unused numbered YAMNet versions, and superseded Ollama library tags in Shot Manager’s model store. Ollama retains weights shared with current models. Setup prints what it removes. Optional LUTs and the personal Ollama store are outside the cleanup scope. Single-resource installs skip cleanup.
-
-Google publishes YAMNet under Apache 2.0. Its class names come from Google’s AudioSet ontology, available under CC BY-SA 4.0. [YAMNet model](https://www.kaggle.com/models/google/yamnet) · [AudioSet attribution and license](https://research.google.com/audioset/download.html)
+After the full `worker` install verifies every required model, it removes obsolete `ggml-*.bin` Whisper checkpoints, the known model files of the retired YAMNet sound classifier, and superseded Ollama library tags in Shot Manager’s model store. Ollama retains weights shared with current models. Setup prints what it removes. Optional LUTs and the personal Ollama store are outside the cleanup scope. Single-resource installs skip cleanup.
 
 For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Restart Shot Manager after installing the file. Development builds also look in the active profile’s installed `Resources/LUT/` folder if the checkout has no usable LUT for that profile.

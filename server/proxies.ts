@@ -10,7 +10,7 @@ import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
 import { verifyModel, workerRequirements } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
-import { analyzeSound, checkWorkerPython } from './soundAnalysis';
+import { checkWorkerPython } from './workerPython';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
 import type { WorkerTask } from '../shared/library';
 import { audioDuration, inspectProxySource, verifyAudioProxy, verifyProxy } from './proxyMedia';
@@ -144,11 +144,9 @@ export class ProxyQueue {
         try { python = await checkWorkerPython(AbortSignal.timeout(16000)); }
         catch (error) { missing.push('Worker Python: ' + (error instanceof Error ? error.message : String(error))); }
         if (generation !== this.enableGeneration) return {requirements, missing, python, pythonCheckFailed: !python};
-        const [ollama, sound, whisper] = await Promise.allSettled([this.analyzer.available(),
-            python ? analyzeSound(undefined, AbortSignal.timeout(95000), python) : Promise.resolve(),
+        const [ollama, whisper] = await Promise.allSettled([this.analyzer.available(),
             missing.includes('ggml-small.en.bin') ? Promise.resolve() : verifyModel(requirements.model, AbortSignal.timeout(60000))]);
         if (ollama.status === 'rejected' || !ollama.value) missing.push(this.analyzer.lastWarning ?? 'Ollama text and vision models');
-        if (sound.status === 'rejected') missing.push('YAMNet / TensorFlow: ' + String(sound.reason).slice(0, 400));
         if (whisper.status === 'rejected') missing.push('Whisper model checksum');
         return {requirements, missing, python, pythonCheckFailed: !python};
     }

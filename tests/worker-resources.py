@@ -27,7 +27,7 @@ class ModelCleanup(unittest.TestCase):
         self.lut = self.write('LUT/sony-s709.cube', b'optional')
         self.notes = self.write('YAMNet/0/notes', b'keep')
         self.old_sound = self.write('YAMNet/0/saved_model.pb', b'old graph')
-        self.write('YAMNet/1/saved_model.pb', b'current graph')
+        self.retired_sound = self.write('YAMNet/1/saved_model.pb', b'retired graph')
         self.store = self.resources / 'Ollama'
         self.store.mkdir()
         self.env = patch.dict(os.environ, {'HOME': str(self.root)})
@@ -53,7 +53,7 @@ class ModelCleanup(unittest.TestCase):
 
     def run_installer(self, which='worker'):
         # Stand in for the two pinned large downloads. Ollama uses real digests and manifests.
-        with patch.object(setup, 'install_small_en'), patch.object(setup, 'install_yamnet'), \
+        with patch.object(setup, 'install_small_en'), \
              patch.object(sys, 'argv', [str(script), which, '--destination', str(self.resources)]):
             setup.main()
 
@@ -64,6 +64,7 @@ class ModelCleanup(unittest.TestCase):
                 self.run_installer()
         self.assertTrue(self.old.exists())
         self.assertTrue(self.old_sound.exists())
+        self.assertTrue(self.retired_sound.exists())
 
     def test_linked_storage_preserved(self):
         outside = self.root / 'elsewhere'
@@ -85,11 +86,20 @@ class ModelCleanup(unittest.TestCase):
         other_blob.write_bytes(b'personal')
         self.run_installer()
         self.run_installer()  # verifies both retained Ollama models again
-        for path in [self.old, self.old_sound, alias, obsolete, obsolete_blob]:
+        for path in [self.old, self.old_sound, self.retired_sound, alias, obsolete, obsolete_blob]:
             self.assertFalse(path.exists(), path)
         for path in [self.current, self.lut, self.notes, *current]:
             self.assertTrue(path.is_file(), path)
         self.assertEqual(other_blob.read_bytes(), b'personal')
+        self.assertFalse((self.resources / 'YAMNet/1').exists(), 'The retired sound model folder is removed')
+
+    def test_retired_sound_model_removed_without_touching_unknown_files(self):
+        setup.prune_worker_models(self.resources)
+        self.assertFalse(self.retired_sound.exists())
+        self.assertFalse(self.old_sound.exists())
+        self.assertFalse((self.resources / 'YAMNet/1').exists())
+        self.assertEqual(self.notes.read_bytes(), b'keep')
+        setup.prune_worker_models(self.resources)  # a second run finds nothing left to remove
 
 
 if __name__ == '__main__':

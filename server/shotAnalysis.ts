@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { extractFrames, visualSamplingMethod, type SampleSpan } from './visualSampling';
 import { inspectProxySource } from './proxyMedia';
-import { analyzeSound } from './soundAnalysis';
 import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript,
     type TranscriptResult } from './transcript';
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
@@ -14,6 +13,7 @@ import { closeReadOnly } from './fileHandles';
 
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
+// Analyses before 0.12 also ran a sound classifier. Its windows stay valid evidence for the tags they suggested.
 export interface SoundWindow { startMs: number; endMs: number; labels: { label: string; score: number }[] }
 interface Frame {
     timeMs: number;
@@ -67,7 +67,8 @@ export function isComplete(insights: Insights, id: string, identity: string) {
     if (insights?.version !== 1 || insights.recipe !== analysisRecipe || insights.fingerprint !== id ||
         insights.proxyIdentity !== identity || !['complete', 'complete-with-warnings'].includes(insights.status) ||
         insights.timebase !== 'milliseconds-from-first-picture' || !Number.isSafeInteger(insights.durationMs) || insights.durationMs <= 0 ||
-        ![insights.dialogue, insights.sounds, insights.visual, insights.synthesis].every(stage => stage?.status === 'complete')) return false;
+        ![insights.dialogue, insights.visual, insights.synthesis].every(stage => stage?.status === 'complete') ||
+        (insights.sounds !== undefined && insights.sounds.status !== 'complete')) return false;
 
     const dialogue = insights.dialogue?.result, sounds = insights.sounds?.result;
     const synthesis = insights.synthesis?.result;
@@ -77,14 +78,14 @@ export function isComplete(insights: Insights, id: string, identity: string) {
     if (!Array.isArray(dialogue?.cues) || !['speech','no-spoken-dialogue','no-audio-stream'].includes(dialogue.outcome) ||
         (dialogue.outcome === 'speech') !== (dialogue.cues.length > 0) ||
         !dialogue.cues.every(cue => cue && interval(cue.startMs, cue.endMs) && text(cue.text))) return false;
-    if (!Array.isArray(sounds?.windows) || !['findings','no-findings','no-audio-stream'].includes(sounds.outcome) ||
+    if (insights.sounds && (!Array.isArray(sounds?.windows) || !['findings','no-findings','no-audio-stream'].includes(sounds.outcome) ||
         (sounds.outcome === 'findings') !== (sounds.windows.length > 0) ||
         !sounds.windows.every(window => window && interval(window.startMs, window.endMs) && Array.isArray(window.labels) &&
             window.labels.length > 0 && window.labels.every(label => label && text(label.label) &&
-                Number.isFinite(label.score) && label.score >= 0 && label.score <= 1))) return false;
+                Number.isFinite(label.score) && label.score >= 0 && label.score <= 1)))) return false;
     if (!validVisualFrames(insights.visual?.result, insights.durationMs, true)) return false;
 
-    const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds.windows.length, visual: insights.visual!.result!.frames.length};
+    const evidenceCounts = {dialogue: dialogue.cues.length, sounds: sounds?.windows.length ?? 0, visual: insights.visual!.result!.frames.length};
     return Array.isArray(synthesis?.tags) && synthesis.tags.every(text) &&
         Array.isArray(synthesis.findings) && synthesis.findings.every(finding =>
             finding && Number.isSafeInteger(finding.index) && finding.index >= 0 && finding.index < evidenceCounts[finding.source] &&
@@ -94,7 +95,7 @@ export function isComplete(insights: Insights, id: string, identity: string) {
 
 export async function analyzeShot(options: {
     input: string; id: string; identity: string; scratch: string; previous?: Insights; transcript?: TranscriptResult; audioOnly?: boolean;
-    analyzer: TranscriptAnalyzer; python: string; whisper: {cli: string; model: string}; signal: AbortSignal;
+    analyzer: TranscriptAnalyzer; whisper: {cli: string; model: string}; signal: AbortSignal;
     publish: (role: 'transcript' | 'insights', value: TranscriptResult | Insights) => Promise<void>;
     progress: (value: number, stage: string) => void;
 }) {
@@ -120,6 +121,8 @@ export async function analyzeShot(options: {
     if (!!options.audioOnly !== skippedVisual) { delete report.visual; delete report.synthesis; }
     if (options.audioOnly) report.visual = { status: 'complete', model: 'none', result: { sampling: audioOnlySampling, frames: [] } };
     if (report.synthesis?.model !== textRecipe || !report.synthesis.result?.tagJudge || !options.transcript) delete report.synthesis;
+    // Sound classification is retired. Keep a resumed shot's windows only while its tags still cite them.
+    if (!report.synthesis) delete report.sounds;
     report.status = 'partial';
     const checkpoint = () => publish('insights', report);
     const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -129,7 +132,7 @@ export async function analyzeShot(options: {
     const wav = join(scratch, 'left.wav');
     const needsSpeech = report.dialogue?.status !== 'complete' || !options.transcript;
     progress(2, 'Extracting media');
-    if (source.hasAudio && (needsSpeech || report.sounds?.status !== 'complete')) {
+    if (source.hasAudio && needsSpeech) {
         try {
             if (!Number.isSafeInteger(source.audioRate) || source.audioRate <= 0) throw new Error('Unknown proxy audio sample rate.');
             await extractPictureAudio(input, wav, timing.pictureStart, Math.round(duration * source.audioRate), signal, source.audioRate, true);
@@ -157,16 +160,6 @@ export async function analyzeShot(options: {
         } catch (error) { report.dialogue = failure(model, error); }
         await checkpoint();
     }
-    if (report.sounds?.status !== 'complete') {
-        progress(35, 'Identifying sounds');
-        const model = 'google/yamnet/1';
-        try {
-            if (audioError) throw audioError;
-            const windows = source.hasAudio ? await analyzeSound(wav, signal, options.python) : [];
-            report.sounds = { status: 'complete', model, result: {outcome: !source.hasAudio ? 'no-audio-stream' : windows.length ? 'findings' : 'no-findings', windows} };
-        } catch (error) { report.sounds = failure(model, error); }
-        await checkpoint();
-    }
     if (report.visual?.status !== 'complete') {
         const {frames, warnings} = samples;
         const observations: Frame[] = [];
@@ -192,7 +185,7 @@ export async function analyzeShot(options: {
         } catch (error) { report.visual = failure(visualRecipe, error); }
         await checkpoint();
     }
-    const incomplete = [report.dialogue, report.sounds, report.visual].filter(stage => stage?.status !== 'complete');
+    const incomplete = [report.dialogue, report.visual].filter(stage => stage?.status !== 'complete');
     if (incomplete.length) throw new Error(incomplete.map(stage => stage?.error).join(' '));
     if (report.synthesis?.status !== 'complete') {
         progress(90, 'Selecting shot tags');
@@ -207,12 +200,6 @@ export async function analyzeShot(options: {
                     passage.endIndex = index;
                 } else evidence.push({source: 'dialogue', index, text: cue.text});
             }
-            const strongest = new Map<string, {score: number; index: number}>();
-            for (const [index, window] of report.sounds!.result!.windows.entries()) for (const {label, score} of window.labels) {
-                if (score >= .35 && !['Speech','Silence'].includes(label) && score > (strongest.get(label)?.score ?? 0))
-                    strongest.set(label, {score, index});
-            }
-            for (const [label, {score, index}] of strongest) evidence.push({source: 'sounds', index, text: 'Possible ' + label + ' (score ' + score + '). Competing labels for the same window: ' + report.sounds!.result!.windows[index].labels.map(item => item.label + ' ' + item.score).join(', ')});
             for (const [index, frame] of report.visual!.result!.frames.entries()) evidence.push({source: 'visual', index, text: frame.description});
             report.synthesis = {status: 'complete', model, result: await analyzer.summarize(evidence, signal)};
 

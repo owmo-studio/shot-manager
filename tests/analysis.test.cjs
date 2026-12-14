@@ -47,7 +47,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
     try {
         const entry = join(root, 'entry.ts');
         await fs.writeFile(entry, ['server/catalogue','server/scanner','server/library','server/ingestion','server/proxies',
-            'server/transcriptAnalysis','server/tagJudge','server/soundAnalysis','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
+            'server/transcriptAnalysis','server/tagJudge','server/workerPython','server/shotAnalysis','server/transcript','server/exportFiles','shared/analysis','shared/shots'].map(file =>
             'export * from ' + JSON.stringify(resolve(file + '.ts'))).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
             rollupOptions: { input: entry, output: { format: 'cjs' } } } });
@@ -94,20 +94,10 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             await assert.rejects(analyzer.describeFrame(frame, new AbortController().signal), /4096-token output limit/);
             assert.deepEqual(budgets, [1400,4096]);
         } finally { global.fetch = originalFetch; }
-        // An interpreter error must surface the model-loader cause rather than the embedded adapter source.
-        const original = process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
-        try {
-            process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = join(root, 'missing-tensorflow.dylib');
-            await assert.rejects(mod.exports.analyzeSound(undefined, new AbortController().signal, '/usr/bin/python3'),
-                error => error.message.includes('missing-tensorflow.dylib') && !error.message.includes('import ctypes'));
-        } finally {
-            if (original === undefined) delete process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY;
-            else process.env.SHOT_MANAGER_TENSORFLOW_LIBRARY = original;
-        }
         const { judgeTags, validTagSelection, emptyTranscript, emptyVideoMetadata, inspectLibrary, readExportOwner,
             LibraryCatalogue, ShotScanner, ProxyQueue, IngestQueue, analysisReadiness } = mod.exports;
-        const sources = ['dialogue','sounds','visual'];
-        const entries = [['usb-c','audio troubleshooting','audio/mic','café_録音','camera'], ['wind','cough'], ['camera','stand','guitar','lamp','blue']];
+        const sources = ['dialogue','visual'];
+        const entries = [['usb-c','audio troubleshooting','audio/mic','café_録音','camera','cough'], ['camera','stand','guitar','lamp','blue','doors and drawers']];
         const evidence = sources.flatMap((source,i) => entries[i].map((text,index) => ({source,index,text:'Observation: '+text})));
         let pass = 0;
         const judged = await judgeTags(evidence, async (prompt,schema,input) => {
@@ -122,10 +112,18 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             const grades=Object.fromEntries(rows.map(r=>[r.term,r.term==='cough' ? 0 : 5]));
             return JSON.stringify({grades,preferred:['usb-c','stand']});
         });
-        assert.equal(pass,3);
+        assert.equal(pass,2,'Only dialogue and visual evidence is nominated');
+        assert.equal(judged.tagJudge.version,2);
         assert.equal(judged.tagJudge.selectedEntries.length,10);
-        assert.deepEqual(judged.tags,['usb','c','stand','audio','troubleshooting','mic','blue','café','録音','camera','guitar','lamp','wind']);
+        assert.ok(judged.tagJudge.selectedEntries.includes('doors and drawers'));
+        assert.deepEqual(judged.tags,['usb','c','stand','audio','troubleshooting','mic','blue','café','録音','camera','doors','drawers','guitar','lamp'],
+            'Filler words of multi-word entries are left out of search tags');
         assert.ok(validTagSelection(judged));
+        assert.ok(!validTagSelection({...judged,tags:[...judged.tags.slice(0,11),'and',...judged.tags.slice(11)]}),
+            'A version 2 selection must not keep filler words');
+        const legacyJudge = {...judged.tagJudge,version:1};
+        assert.ok(validTagSelection({...judged,tagJudge:legacyJudge,tags:[...judged.tags.slice(0,11),'and',...judged.tags.slice(11)]}),
+            'Version 1 selections published before the filler filter stay valid');
         assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='cough').score,0);
         assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='camera').findingIndexes.length,2);
         for (const corrupt of [
@@ -221,7 +219,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         assert.equal(partial.dialogue.result.outcome,'no-audio-stream');
         assert.deepEqual(partial.visual.result.frames[0],{timeMs:500,sampleSpanMs:[0,500],
             description:'A blue audio interface.',framing:'Tight detail of the controls.',angle:'From above.'});
-        assert.equal(partial.sounds.result.outcome,'no-audio-stream');
+        assert.ok(!Object.hasOwn(partial,'sounds'),'Analysis no longer runs a sound classifier');
         assert.equal(partial.status,'partial');
         const token=randomUUID();
         assert.equal(await catalogue.analyzing.change(await inspect(),id,'claim',token,'',id+'.source.mp4'),false);
@@ -253,13 +251,19 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             report => { report.visual.result.frames[0].timeMs = report.durationMs + 1; },
             report => { report.visual.result.frames[0].sampleSpanMs = [500,0]; },
             report => { report.synthesis.result.findings = [{source:'visual', index:10, description:'Interface', importance:5, suggestions:['interface']}]; },
-            report => { report.sounds.result = {outcome:'findings', windows:[{startMs:340,endMs:200,labels:[{label:'Chime',score:0.9}]}]}; },
+            report => { report.sounds = {status:'complete', model:'google/yamnet/1', result:{outcome:'findings', windows:[{startMs:340,endMs:200,labels:[{label:'Chime',score:0.9}]}]}}; },
+            report => { report.sounds = {status:'failed', model:'google/yamnet/1', error:'Earlier failure'}; },
         ]) {
             const report = structuredClone(completeReport);
             corrupt(report);
             await fs.writeFile(file('insights.json'), JSON.stringify(report));
             assert.equal((await refresh()).mediaReadiness.state, 'unavailable', 'Invalid timed evidence must block Export');
         }
+        const legacySounds = structuredClone(completeReport);
+        legacySounds.sounds = {status:'complete', model:'google/yamnet/1', result:{outcome:'findings', windows:[{startMs:0,endMs:400,labels:[{label:'Chime',score:0.9}]}]}};
+        legacySounds.synthesis.result.findings = [{source:'sounds', index:0, description:'Chime', importance:3, suggestions:['chime']}];
+        await fs.writeFile(file('insights.json'), JSON.stringify(legacySounds));
+        assert.equal((await refresh()).mediaReadiness.state, 'filled', 'Completed shots analysed with sound evidence stay ready');
         await fs.writeFile(file('insights.json'), JSON.stringify(completeReport));
         assert.equal((await refresh()).mediaReadiness.state, 'filled');
         const doneOnRC26 = structuredClone(completeReport);
