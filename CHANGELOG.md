@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.12.0 - 2026-12-14
+
+- **Analysis no longer runs a sound classifier.** It only suggested tags, often wrong ones like "gunshot", and the agent context never used it. Workers no longer need `libtensorflow`, and a full Worker setup removes the old YAMNet model files. Existing analyses stay valid and need no rebuild.
+- **Analysis tags skip filler words.** Multi-word suggestions such as "doors and drawers" become "doors" and "drawers", without "and". Tags already on your shots are unchanged.
+- **Rebuild Shot Outputs releases each shot as soon as it's cleared**, instead of holding every selected shot until the whole batch finishes.
+
 ## 0.11.1 - 2026-12-13
 
 - **Frame angles no longer call handheld selfie shots over-the-shoulder.** Analysis now uses "over-the-shoulder" only when a foreground head or shoulder is in frame, and describes a handheld vlog view where your arm reaches toward the lens as a handheld selfie. Shots analysed by 0.11.0 or earlier keep their old angles until you rebuild their Analysis.
