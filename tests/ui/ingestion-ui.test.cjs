@@ -636,7 +636,7 @@ if (!process.versions.electron) {
             const manifest=fs.readFileSync(join(root,'destination','Media','Metadata','resolve-import.csv'),'utf8');
             assert.ok(manifest.startsWith('File Name,Clip Directory,Clip Name,'));
             assert.ok(manifest.includes(`\r\n${exportBase}.mp4,`),'CSV matches exported media filename');
-            // Advanced → Export Agent Context opens the same dialog for the selection in Context mode, writing only Context/.
+            // Advanced → Export Agent Context opens the same dialog for the selection in Context mode, writing the agent files straight into the folder.
             const advanced=electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
             const agentContextItem=advanced.getMenuItemById('export-agent-context'), shotListItem=advanced.getMenuItemById('select-by-shot-list');
             assert.equal(agentContextItem.label,'Export Agent Context'); assert.equal(shotListItem.label,'Select by Shot List');
@@ -655,9 +655,9 @@ if (!process.versions.electron) {
             await click('Change Destination');
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && Array.from(document.querySelectorAll('dialog[open] button')).find(el=>el.textContent.trim()==='Export Agent Context')?.disabled===false`),'Agent Context plan ready');
             await click('Export Agent Context');
-            await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'Context','digest.json')),'Agent Context export completes');
-            assert.deepEqual(fs.readdirSync(agentContextFolder),['Context'],'Agent Context copies no media');
-            assert.equal(JSON.parse(fs.readFileSync(join(agentContextFolder,'Context','digest.json'),'utf8')).contents,'context');
+            await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'digest.json')),'Agent Context export completes');
+            assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Transcripts','Visual','digest.json'],'Agent Context copies no media and adds no Context/ folder');
+            assert.equal(JSON.parse(fs.readFileSync(join(agentContextFolder,'digest.json'),'utf8')).contents,'context');
             // Advanced → Select by Shot List only reads the picked file and selects its shots.
             wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Select by Shot List'?{canceled:false,filePaths:[shotListFile]}:pickers.showOpenDialog(owner,options)};
             await until(()=>shotListItem.enabled,'Select by Shot List is available again');
