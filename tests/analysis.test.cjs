@@ -169,7 +169,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await fs.rename(source, file('source.mp4'));
         const metadata = { id, fingerprint:{value:id,algorithm:'sha256',scheme:'sampled-sha256-v2',fileSize:5,sampleBytes:262144,sampledBytes:5},
             originalFilename:'camera.mp4', bytes:5, recordedAt:'2026-01-01T00:00:00Z', dateSource:'camera', dateEvidence:'fixture', dateConfidence:'declared',
-            durationSeconds:1, metadata:emptyVideoMetadata(), warnings:[], identity:null, project:null, scene:'', sequence:'',shot:'',take:null,camera:'',rank:null,notes:'my note', tags:['audio'],
+            durationSeconds:1, metadata:emptyVideoMetadata(), warnings:[], brand:null, production:null, scene:'', sequence:'',shot:'',take:null,camera:'',rank:null,notes:'my note', tags:['audio'],
             ingestion:{completedAt:'2026-01-01T00:00:00Z',transfer:'rsync'}, extra:{keep:true} };
         const writeMeta = data => fs.writeFile(file('metadata.json'),JSON.stringify(data));
         metadata.metadata.frameRate.average = 30000 / 1001;

@@ -77,7 +77,7 @@ export function withAttributes<T extends object>(record: T, attributes: ClipAttr
 }
 
 export function ingestAttributes(attributes: ClipAttributes): ClipAttributes {
-    return { identity: attributes.identity, project: attributes.project, scene: attributes.scene,
+    return { brand: attributes.brand, production: attributes.production, scene: attributes.scene,
         notes: attributes.notes, tags: [...attributes.tags], sequence: attributes.sequence, shot: attributes.shot, take: attributes.take, camera: attributes.camera, rank: attributes.rank,
         ...(attributes.role ? { role: attributes.role } : {}), ...(attributes.primaryAudio ? { primaryAudio: true as const } : {}),
         ...(attributes.series ? { series: attributes.series } : {}) };

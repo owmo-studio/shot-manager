@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
-import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, IDENTITY_CODE_PATTERN, normalizeIdentityCode, normalizeOption, suggestIdentityCode, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
+import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, BRAND_CODE_PATTERN, normalizeBrandCode, normalizeOption, suggestBrandCode, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
 import type { ClipAttributes, ClipRole, OptionLinkChanges, OptionLinks, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
@@ -14,53 +14,70 @@ import { attributesChanged, mergeAddedTags, receiptMatchesLibrary } from '../sha
 const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
 export interface ThumbnailDraft { digest: string; revision: number }
-interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProjects?: string[]; clip?: { name: string; path: string } }
-interface OrganizationState { version: 10; vocabulary: TagVocabulary; links: OptionLinks; drafts: Record<string, DraftRecord> }
+interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProductions?: string[]; clip?: { name: string; path: string } }
+interface OrganizationState { version: 11; vocabulary: TagVocabulary; links: OptionLinks; drafts: Record<string, DraftRecord> }
 export type LinkChanges = OptionLinkChanges;
-const singleField = (field: string): field is 'identity' | 'series' | 'project' => field === 'identity' || field === 'series' || field === 'project';
-const emptyState = (): OrganizationState => ({ version: 10, vocabulary: emptyVocabulary(), links: emptyLinks(), drafts: {} });
+const singleField = (field: string): field is 'brand' | 'series' | 'production' => field === 'brand' || field === 'series' || field === 'production';
+const emptyState = (): OrganizationState => ({ version: 11, vocabulary: emptyVocabulary(), links: emptyLinks(), drafts: {} });
 const plainRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function validLinks(value: unknown): value is OptionLinks {
-    if (!plainRecord(value) || !plainRecord(value.identities) || !plainRecord(value.series) || !plainRecord(value.projects)) return false;
+    if (!plainRecord(value) || !plainRecord(value.brands) || !plainRecord(value.series) || !plainRecord(value.productions)) return false;
     const name = (item: unknown) => item === null || (typeof item === 'string' && !!item);
-    return Object.values(value.identities).every(entry => plainRecord(entry) && typeof entry.code === 'string' && IDENTITY_CODE_PATTERN.test(entry.code)) &&
-        Object.values(value.series).every(entry => plainRecord(entry) && name(entry.identity)) &&
-        Object.values(value.projects).every(entry => plainRecord(entry) && name(entry.identity) && name(entry.series));
+    return Object.values(value.brands).every(entry => plainRecord(entry) && typeof entry.code === 'string' && BRAND_CODE_PATTERN.test(entry.code)) &&
+        Object.values(value.series).every(entry => plainRecord(entry) && name(entry.brand)) &&
+        Object.values(value.productions).every(entry => plainRecord(entry) && name(entry.brand) && name(entry.series));
+}
+// Version 10 named Brand identity and Production project. Renames the option lists, the codes and links,
+// and each draft's retained Productions. Drafts' attributes are read through validateClipAttributes.
+function migrateToBrandAndProduction(state: Record<string, unknown>) {
+    const vocabulary = state.vocabulary as Record<string, unknown> | undefined, links = state.links as Record<string, unknown> | undefined;
+    const rename = (item: unknown, from: string, to: string) => {
+        if (!plainRecord(item) || !(from in item)) return;
+        if (!(to in item)) item[to] = item[from];
+        delete item[from];
+    };
+    rename(vocabulary, 'identity', 'brand');
+    rename(vocabulary, 'project', 'production');
+    rename(links, 'identities', 'brands');
+    rename(links, 'projects', 'productions');
+    if (plainRecord(links)) for (const group of [links.series, links.productions]) if (plainRecord(group)) for (const entry of Object.values(group)) rename(entry, 'identity', 'brand');
+    if (plainRecord(state.drafts)) for (const record of Object.values(state.drafts)) rename(record, 'previousProjects', 'previousProductions');
+    state.version = 11;
 }
 // The one value every clip with this option shares for another field, or null when they differ or have none.
-function sharedValue(drafts: Record<string, DraftRecord>, field: 'series' | 'project', name: string, of: 'identity' | 'series') {
+function sharedValue(drafts: Record<string, DraftRecord>, field: 'series' | 'production', name: string, of: 'brand' | 'series') {
     const values = new Set(Object.values(drafts).filter(record => record.data[field] === name).flatMap(record => record.data[of] ? [record.data[of]] : []));
     return values.size === 1 ? [...values][0] : null;
 }
-/** Projects whose clips name more than one Identity, so their Identity could not be inferred. */
-function mixedProjects(state: OrganizationState) {
-    const identities = new Map<string, Set<string>>();
+/** Productions whose clips name more than one Brand, so their Brand could not be inferred. */
+function mixedProductions(state: OrganizationState) {
+    const brands = new Map<string, Set<string>>();
     for (const record of Object.values(state.drafts)) {
-        if (!record.data.project || !record.data.identity) continue;
-        identities.set(record.data.project, (identities.get(record.data.project) ?? new Set()).add(record.data.identity));
+        if (!record.data.production || !record.data.brand) continue;
+        brands.set(record.data.production, (brands.get(record.data.production) ?? new Set()).add(record.data.brand));
     }
-    return [...identities].filter(([, set]) => set.size > 1).map(([name]) => name).sort();
+    return [...brands].filter(([, set]) => set.size > 1).map(([name]) => name).sort();
 }
-/** Keeps the links in step with the option lists: every Identity has a code, every Series and Project a parent entry,
+/** Keeps the links in step with the option lists: every Brand has a code, every Series and Production a parent entry,
  * inferred from the clips that use it when it is first seen, and no link names a removed option. */
 function reconcileLinks(state: OrganizationState) {
     const { vocabulary, drafts } = state;
     const links = state.links;
-    for (const [field, key] of [['identity', 'identities'], ['series', 'series'], ['project', 'projects']] as const)
+    for (const [field, key] of [['brand', 'brands'], ['series', 'series'], ['production', 'productions']] as const)
         for (const name of Object.keys(links[key])) if (!vocabulary[field].includes(name)) delete links[key][name];
-    const codes = Object.values(links.identities).map(entry => entry.code);
-    for (const name of vocabulary.identity) if (!links.identities[name]) { const code = suggestIdentityCode(name, codes); codes.push(code); links.identities[name] = { code }; }
-    const identity = (value: string | null | undefined) => value && links.identities[value] ? value : null;
+    const codes = Object.values(links.brands).map(entry => entry.code);
+    for (const name of vocabulary.brand) if (!links.brands[name]) { const code = suggestBrandCode(name, codes); codes.push(code); links.brands[name] = { code }; }
+    const brand = (value: string | null | undefined) => value && links.brands[value] ? value : null;
     for (const name of vocabulary.series) {
-        links.series[name] ??= { identity: sharedValue(drafts, 'series', name, 'identity') };
-        links.series[name].identity = identity(links.series[name].identity);
+        links.series[name] ??= { brand: sharedValue(drafts, 'series', name, 'brand') };
+        links.series[name].brand = brand(links.series[name].brand);
     }
-    for (const name of vocabulary.project) {
-        links.projects[name] ??= { identity: sharedValue(drafts, 'project', name, 'identity'), series: sharedValue(drafts, 'project', name, 'series') };
-        const link = links.projects[name];
-        link.identity = identity(link.identity);
+    for (const name of vocabulary.production) {
+        links.productions[name] ??= { brand: sharedValue(drafts, 'production', name, 'brand'), series: sharedValue(drafts, 'production', name, 'series') };
+        const link = links.productions[name];
+        link.brand = brand(link.brand);
         if (link.series && !links.series[link.series]) link.series = null;
-        if (link.series && links.series[link.series].identity) link.identity = links.series[link.series].identity;
+        if (link.series && links.series[link.series].brand) link.brand = links.series[link.series].brand;
     }
 }
 
@@ -87,8 +104,9 @@ export class OrganizationStore {
             try {
                 state = JSON.parse(await readFile(this.path, 'utf8'));
                 // Version 9 had no Series and no links between options. Links are inferred from the clips below.
-                if ((state.version as number) === 9 && state.vocabulary) { state.version = 10; state.vocabulary.series = []; state.links = emptyLinks(); }
-                if (state.version !== 10 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
+                if ((state.version as number) === 9 && state.vocabulary) { (state.version as number) = 10; state.vocabulary.series = []; state.links = emptyLinks(); }
+                if ((state.version as number) === 10) migrateToBrandAndProduction(state as unknown as Record<string, unknown>);
+                if (state.version !== 11 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 for (const field of TAG_FIELDS) {
                     if (!Array.isArray(state.vocabulary[field]) || state.vocabulary[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid vocabulary');
                 }
@@ -101,8 +119,8 @@ export class OrganizationStore {
                     if (record.ingestion !== undefined && (!record.ingestion || typeof record.ingestion.libraryPath !== 'string' || !isAbsolute(record.ingestion.libraryPath) || record.ingestion.libraryPath.includes('\0') ||
                         !/^[a-f0-9]{64}$/.test(record.ingestion.signature) || typeof record.ingestion.ingestedAt !== 'string' || !Number.isFinite(Date.parse(record.ingestion.ingestedAt)))) throw new Error('Invalid processing record');
                     const data = record.data;
-                    if (record.previousProjects !== undefined && (!Array.isArray(record.previousProjects) ||
-                        record.previousProjects.some(value => typeof value !== 'string' || normalizeOption(value) !== value))) throw new Error('Invalid retained projects');
+                    if (record.previousProductions !== undefined && (!Array.isArray(record.previousProductions) ||
+                        record.previousProductions.some(value => typeof value !== 'string' || normalizeOption(value) !== value))) throw new Error('Invalid retained productions');
                     if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid shot reference');
                     record.data = validateClipAttributes(data);
                 }
@@ -113,7 +131,7 @@ export class OrganizationStore {
             }
         }
         this.state = state;
-        this.vocabularyKey = JSON.stringify([state.vocabulary.identity, state.vocabulary.series, state.vocabulary.project, state.links]);
+        this.vocabularyKey = JSON.stringify([state.vocabulary.brand, state.vocabulary.series, state.vocabulary.production, state.links]);
         return state;
     }
 
@@ -151,35 +169,35 @@ export class OrganizationStore {
         }
         this.state = next;
         this.scanTouches.clear();
-        const key = JSON.stringify([next.vocabulary.identity, next.vocabulary.series, next.vocabulary.project, next.links]);
+        const key = JSON.stringify([next.vocabulary.brand, next.vocabulary.series, next.vocabulary.production, next.links]);
         if (key !== this.vocabularyKey) { this.vocabularyKey = key; this.optionsRevision++; }
         this.onChange?.();
     }
 
     private options(state: OrganizationState): TagVocabulary {
-        return { ...structuredClone(state.vocabulary), tags: [], links: { ...structuredClone(state.links), mixedProjects: mixedProjects(state) } };
+        return { ...structuredClone(state.vocabulary), tags: [], links: { ...structuredClone(state.links), mixedProductions: mixedProductions(state) } };
     }
 
-    /** Sets Identity codes and the parents of Series and Projects. Clips keep their own values. */
+    /** Sets Brand codes and the parents of Series and Productions. Clips keep their own values. */
     setLinks(changes: LinkChanges) {
         return this.serialize(async () => {
             const next = await this.nextState();
             const { links, vocabulary } = next;
-            const known = (field: 'identity' | 'series' | 'project', name: string | null) => {
+            const known = (field: 'brand' | 'series' | 'production', name: string | null) => {
                 if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer an option. Refresh and try again.`);
                 return name;
             };
-            for (const [name, code] of Object.entries(changes.identities ?? {})) { known('identity', name); links.identities[name] = { code: normalizeIdentityCode(code) }; }
-            const codes = Object.entries(links.identities).map(([, entry]) => entry.code);
+            for (const [name, code] of Object.entries(changes.brands ?? {})) { known('brand', name); links.brands[name] = { code: normalizeBrandCode(code) }; }
+            const codes = Object.entries(links.brands).map(([, entry]) => entry.code);
             const repeated = codes.find((code, index) => codes.indexOf(code) !== index);
-            if (repeated) throw new Error(`Two Identities use the code ${repeated}. Give each its own code.`);
-            for (const [name, identity] of Object.entries(changes.series ?? {})) { known('series', name); links.series[name] = { identity: known('identity', identity) }; }
-            for (const [name, link] of Object.entries(changes.projects ?? {})) {
-                known('project', name);
+            if (repeated) throw new Error(`Two Brands use the code ${repeated}. Give each its own code.`);
+            for (const [name, brand] of Object.entries(changes.series ?? {})) { known('series', name); links.series[name] = { brand: known('brand', brand) }; }
+            for (const [name, link] of Object.entries(changes.productions ?? {})) {
+                known('production', name);
                 const series = known('series', link.series);
-                const parent = series ? links.series[series]?.identity ?? null : null;
-                if (parent && link.identity && parent !== link.identity) throw new Error(`${series} belongs to ${parent}, not ${link.identity}.`);
-                links.projects[name] = { identity: parent ?? known('identity', link.identity), series };
+                const parent = series ? links.series[series]?.brand ?? null : null;
+                if (parent && link.brand && parent !== link.brand) throw new Error(`${series} belongs to ${parent}, not ${link.brand}.`);
+                links.productions[name] = { brand: parent ?? known('brand', link.brand), series };
             }
             await this.save(next);
             return this.options(next);
@@ -223,9 +241,9 @@ export class OrganizationStore {
             const key = organizationKey(fingerprint);
             const data = state.drafts[key]?.data ?? emptyOrganization();
             this.scanTouches.set(key, { scannedAt: this.now(), clip });
-            const missingOptions = (data.identity && !state.vocabulary.identity.includes(data.identity)) ||
+            const missingOptions = (data.brand && !state.vocabulary.brand.includes(data.brand)) ||
                 (data.series && !state.vocabulary.series.includes(data.series)) ||
-                (data.project && !state.vocabulary.project.includes(data.project));
+                (data.production && !state.vocabulary.production.includes(data.production));
             if (this.scanTouches.size >= 64 || missingOptions) {
                 const next = await this.nextState();
                 this.collectOptions(next.vocabulary, data);
@@ -250,7 +268,7 @@ export class OrganizationStore {
             for (const key of keys) {
                 const record = next.drafts[key];
                 if (!record) throw new Error('Draft unavailable. Refresh the source to retry.');
-                if (action.field === 'all') { record.data = emptyAttributes(); delete record.previousProjects; }
+                if (action.field === 'all') { record.data = emptyAttributes(); delete record.previousProductions; }
                 else if (action.operation === 'clear') {
                     if (action.field === 'tags') record.data.tags = [];
                     else if (action.field === 'series') delete record.data.series;
@@ -272,7 +290,7 @@ export class OrganizationStore {
                     else if (record.data.series === action.value) delete record.data.series;
                     if (action.operation === 'add') this.followLinks(next.links, record.data, 'series');
                 }
-                else if (action.field === 'identity' || action.field === 'project') {
+                else if (action.field === 'brand' || action.field === 'production') {
                     if (action.operation === 'add') record.data[action.field] = action.value;
                     else if (record.data[action.field] === action.value) record.data[action.field] = null;
                     if (action.operation === 'add') this.followLinks(next.links, record.data, action.field);
@@ -305,7 +323,7 @@ export class OrganizationStore {
                 record.pendingAttributes = false;
                 record.libraryBaseline = ingestAttributes(entry.attributes);
                 delete record.thumbnailDraft;
-                delete record.previousProjects;
+                delete record.previousProductions;
                 record.lastEditedAt = this.now();
                 this.collectOptions(next.vocabulary, record.data);
                 keys.push(key);
@@ -431,13 +449,13 @@ export class OrganizationStore {
         const versions: unknown[] = [];
         for (const [key, record] of Object.entries(state.drafts).sort(([a], [b]) => a.localeCompare(b))) {
             const removed = emptyVocabulary();
-            removed.identity = record.data.identity && removals.identity.includes(record.data.identity) ? [record.data.identity] : [];
+            removed.brand = record.data.brand && removals.brand.includes(record.data.brand) ? [record.data.brand] : [];
             removed.series = record.data.series && removals.series.includes(record.data.series) ? [record.data.series] : [];
-            removed.project = [...new Set([...(record.data.project ? [record.data.project] : []), ...(record.previousProjects ?? [])])].filter(value => removals.project.includes(value));
+            removed.production = [...new Set([...(record.data.production ? [record.data.production] : []), ...(record.previousProductions ?? [])])].filter(value => removals.production.includes(value));
             removed.tags = record.data.tags.filter(value => removals.tags.includes(value));
             if (!TAG_FIELDS.some(field => removed[field].length)) continue;
             clips.push({ key, name: record.clip?.name ?? `Saved shot ${key.slice(-12)}`, path: record.clip?.path, status: active.has(key) ? 'active' : 'saved', removals: removed });
-            versions.push([key, record.data, record.previousProjects, record.clip]);
+            versions.push([key, record.data, record.previousProductions, record.clip]);
         }
         return { clips, reviewToken: createHash('sha256').update(JSON.stringify([removals, versions, clips.map(clip => clip.status)])).digest('hex') };
     }
@@ -458,11 +476,11 @@ export class OrganizationStore {
             }
             for (const { key } of plan.clips) {
                 const record = next.drafts[key];
-                if (record.data.identity && removals.identity.includes(record.data.identity)) record.data.identity = null;
-                if (record.data.project && removals.project.includes(record.data.project)) record.data.project = null;
+                if (record.data.brand && removals.brand.includes(record.data.brand)) record.data.brand = null;
+                if (record.data.production && removals.production.includes(record.data.production)) record.data.production = null;
                 if (record.data.series && removals.series.includes(record.data.series)) delete record.data.series;
                 record.data.tags = record.data.tags.filter(value => !removals.tags.includes(value));
-                if (record.previousProjects) record.previousProjects = record.previousProjects.filter(value => !removals.project.includes(value));
+                if (record.previousProductions) record.previousProductions = record.previousProductions.filter(value => !removals.production.includes(value));
                 record.lastEditedAt = this.now();
                 record.pendingAttributes = attributesChanged(record.data, record.libraryBaseline);
             }
@@ -472,26 +490,26 @@ export class OrganizationStore {
     }
 
     /** After a clip picks an option, fills in or clears the related fields from the stored links:
-     * a Project brings its Identity and Series, a Series its Identity, and an Identity clears a Series or Project of another Identity. */
-    private followLinks(links: OptionLinks, data: ShotOrganization, field: 'identity' | 'series' | 'project') {
-        if (field === 'project' && data.project && links.projects[data.project]) {
-            const link = links.projects[data.project];
-            if (link.identity) data.identity = link.identity;
-            if (link.series) data.series = link.series; else if (link.identity) delete data.series;
+     * a Production brings its Brand and Series, a Series its Brand, and a Brand clears a Series or Production of another Brand. */
+    private followLinks(links: OptionLinks, data: ShotOrganization, field: 'brand' | 'series' | 'production') {
+        if (field === 'production' && data.production && links.productions[data.production]) {
+            const link = links.productions[data.production];
+            if (link.brand) data.brand = link.brand;
+            if (link.series) data.series = link.series; else if (link.brand) delete data.series;
             return;
         }
         if (field === 'series' && data.series && links.series[data.series]) {
-            const identity = links.series[data.series].identity;
-            if (identity) data.identity = identity;
-            const project = data.project ? links.projects[data.project] : undefined;
-            if (project?.series && project.series !== data.series) data.project = null;
+            const brand = links.series[data.series].brand;
+            if (brand) data.brand = brand;
+            const production = data.production ? links.productions[data.production] : undefined;
+            if (production?.series && production.series !== data.series) data.production = null;
             return;
         }
-        if (field === 'identity' && data.identity) {
+        if (field === 'brand' && data.brand) {
             const series = data.series ? links.series[data.series] : undefined;
-            if (series?.identity && series.identity !== data.identity) delete data.series;
-            const project = data.project ? links.projects[data.project] : undefined;
-            if (project?.identity && project.identity !== data.identity) data.project = null;
+            if (series?.brand && series.brand !== data.brand) delete data.series;
+            const production = data.production ? links.productions[data.production] : undefined;
+            if (production?.brand && production.brand !== data.brand) data.production = null;
         }
     }
 

@@ -4,18 +4,18 @@ import type { Ref } from 'react';
 import type { AppConfiguration, CacheInventory, LocationChoice } from "../../shared/desktop";
 import { errorMessage } from "../../shared/errors";
 import type { OptionLinkChanges, OptionRemovalPlan, TagField, TagVocabulary } from "../../shared/organization";
-import { emptyVocabulary, IDENTITY_CODE_PATTERN, OPTION_FIELDS, withOptionDefaults } from "../../shared/organization";
+import { emptyVocabulary, BRAND_CODE_PATTERN, OPTION_FIELDS, withOptionDefaults } from "../../shared/organization";
 
-const optionTitles = { identity: "Identity", series: "Series", project: "Project", tags: "Tags" } as const;
+const optionTitles = { brand: "Brand", series: "Series", production: "Production", tags: "Tags" } as const;
 
 // Unsaved link edits minus those for options marked for removal.
 function keptLinks(edits: OptionLinkChanges, removals: TagVocabulary): OptionLinkChanges {
     const keep = <T,>(entries: Record<string, T> | undefined, field: TagField) =>
         Object.fromEntries(Object.entries(entries ?? {}).filter(([name]) => !removals[field].includes(name)));
-    return { identities: keep(edits.identities, "identity"), series: keep(edits.series, "series"), projects: keep(edits.projects, "project") };
+    return { brands: keep(edits.brands, "brand"), series: keep(edits.series, "series"), productions: keep(edits.productions, "production") };
 }
 const linkCount = (edits: OptionLinkChanges) =>
-    Object.keys(edits.identities ?? {}).length + Object.keys(edits.series ?? {}).length + Object.keys(edits.projects ?? {}).length;
+    Object.keys(edits.brands ?? {}).length + Object.keys(edits.series ?? {}).length + Object.keys(edits.productions ?? {}).length;
 import { RemoveOptionsDialog } from "./RemoveOptionsDialog";
 
 import { ClearCacheButton } from "./ClearCacheButton";
@@ -48,10 +48,10 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const hasOptionChanges = OPTION_FIELDS.some((field) => removals[field].length > 0);
     const pendingLinks = keptLinks(linkEdits, removals);
     const hasLinkChanges = linkCount(pendingLinks) > 0;
-    const codeFor = (name: string) => linkEdits.identities?.[name] ?? vocabulary?.links?.identities[name]?.code ?? "";
-    const keptIdentities = vocabulary?.identity.filter((name) => !removals.identity.includes(name)) ?? [];
-    const keptCodes = keptIdentities.map(codeFor);
-    const codeProblem = keptIdentities.find((name, index) => !IDENTITY_CODE_PATTERN.test(keptCodes[index]) || keptCodes.indexOf(keptCodes[index]) !== index);
+    const codeFor = (name: string) => linkEdits.brands?.[name] ?? vocabulary?.links?.brands[name]?.code ?? "";
+    const keptBrands = vocabulary?.brand.filter((name) => !removals.brand.includes(name)) ?? [];
+    const keptCodes = keptBrands.map(codeFor);
+    const codeProblem = keptBrands.find((name, index) => !BRAND_CODE_PATTERN.test(keptCodes[index]) || keptCodes.indexOf(keptCodes[index]) !== index);
     const hasChanges = cacheCleared || hasOptionChanges || hasLinkChanges || !!libraryChoice || clearLibrary;
 
     function closeConfiguration() {
@@ -162,7 +162,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
 
     async function saveOptions(reviewToken?: string) {
         if ((mutation.current && !reviewToken) || !hasChanges || (hasOptionChanges && !vocabulary)) return;
-        if (hasLinkChanges && codeProblem) { setOptionsError(`Give ${codeProblem} a code of four letters that no other Identity uses.`); return; }
+        if (hasLinkChanges && codeProblem) { setOptionsError(`Give ${codeProblem} a code of four letters that no other Brand uses.`); return; }
         mutation.current = true;
         requestVersion.current++;
         setBusy("save");
@@ -455,44 +455,44 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     );
 }
 
-// Under each option: an Identity's code, a Series' Identity, or a Project's Identity or Series. Saved with Save.
+// Under each option: a Brand's code, a Series' Brand, or a Production's Brand or Series. Saved with Save.
 function OptionLinkControl({ field, name, vocabulary, removals, edits, code, disabled, onEdit }: {
-    field: "identity" | "series" | "project"; name: string; vocabulary: TagVocabulary; removals: TagVocabulary;
+    field: "brand" | "series" | "production"; name: string; vocabulary: TagVocabulary; removals: TagVocabulary;
     edits: OptionLinkChanges; code: string; disabled: boolean; onEdit: (edits: OptionLinkChanges) => void;
 }) {
     const links = vocabulary.links!;
-    const identities = vocabulary.identity.filter((value) => !removals.identity.includes(value));
+    const brands = vocabulary.brand.filter((value) => !removals.brand.includes(value));
     const series = vocabulary.series.filter((value) => !removals.series.includes(value));
     const control = "mt-1 h-6 rounded border border-white/10 bg-black/20 px-1 text-[11px] text-zinc-300 outline-none focus:border-blue-400/50";
-    if (field === "identity") {
-        const valid = IDENTITY_CODE_PATTERN.test(code);
+    if (field === "brand") {
+        const valid = BRAND_CODE_PATTERN.test(code);
         return <input aria-label={`Code for ${name}`} title="Four letters, A to Z, used in folder names" value={code} maxLength={4} disabled={disabled}
             aria-invalid={!valid} spellCheck={false} autoComplete="off"
-            onChange={(event) => onEdit({ ...edits, identities: { ...edits.identities, [name]: event.target.value.toUpperCase().replace(/[^A-Z]/g, "") } })}
+            onChange={(event) => onEdit({ ...edits, brands: { ...edits.brands, [name]: event.target.value.toUpperCase().replace(/[^A-Z]/g, "") } })}
             className={`${control} w-14 font-mono uppercase ${valid ? "" : "border-red-400/60"}`} />;
     }
     if (field === "series") {
-        const identity = edits.series?.[name] !== undefined ? edits.series[name] : links.series[name]?.identity ?? null;
-        return <select aria-label={`Identity for ${name}`} value={identity ?? ""} disabled={disabled} className={`${control} w-full`}
+        const brand = edits.series?.[name] !== undefined ? edits.series[name] : links.series[name]?.brand ?? null;
+        return <select aria-label={`Brand for ${name}`} value={brand ?? ""} disabled={disabled} className={`${control} w-full`}
             onChange={(event) => onEdit({ ...edits, series: { ...edits.series, [name]: event.target.value || null } })}>
-            <option value="">No Identity</option>
-            {identities.map((value) => <option key={value} value={value}>{value}</option>)}
+            <option value="">No Brand</option>
+            {brands.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>;
     }
-    const link = edits.projects?.[name] ?? links.projects[name] ?? { identity: null, series: null };
-    const parent = link.series ? `s:${link.series}` : link.identity ? `i:${link.identity}` : "";
-    const seriesIdentity = (value: string) => (edits.series?.[value] !== undefined ? edits.series[value] : links.series[value]?.identity) ?? null;
+    const link = edits.productions?.[name] ?? links.productions[name] ?? { brand: null, series: null };
+    const parent = link.series ? `s:${link.series}` : link.brand ? `i:${link.brand}` : "";
+    const seriesBrand = (value: string) => (edits.series?.[value] !== undefined ? edits.series[value] : links.series[value]?.brand) ?? null;
     return <>
         <select aria-label={`Parent for ${name}`} value={parent} disabled={disabled} className={`${control} w-full`}
             onChange={(event) => {
                 const [kind, value] = [event.target.value.slice(0, 2), event.target.value.slice(2)];
-                const next = kind === "s:" ? { identity: seriesIdentity(value), series: value } : { identity: kind === "i:" ? value : null, series: null };
-                onEdit({ ...edits, projects: { ...edits.projects, [name]: next } });
+                const next = kind === "s:" ? { brand: seriesBrand(value), series: value } : { brand: kind === "i:" ? value : null, series: null };
+                onEdit({ ...edits, productions: { ...edits.productions, [name]: next } });
             }}>
-            <option value="">No Identity</option>
-            {identities.map((value) => <option key={value} value={`i:${value}`}>{value}</option>)}
-            {series.map((value) => <option key={value} value={`s:${value}`}>{seriesIdentity(value) ? `${seriesIdentity(value)} › ${value}` : value}</option>)}
+            <option value="">No Brand</option>
+            {brands.map((value) => <option key={value} value={`i:${value}`}>{value}</option>)}
+            {series.map((value) => <option key={value} value={`s:${value}`}>{seriesBrand(value) ? `${seriesBrand(value)} › ${value}` : value}</option>)}
         </select>
-        {links.mixedProjects?.includes(name) && <span className="mt-1 block text-[10px] text-amber-300" title="Its shots name more than one Identity">Mixed Identities</span>}
+        {links.mixedProductions?.includes(name) && <span className="mt-1 block text-[10px] text-amber-300" title="Its shots name more than one Brand">Mixed Brands</span>}
     </>;
 }

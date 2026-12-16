@@ -101,5 +101,7 @@ export function validateLibraryMetadata(value: unknown, id: string): LibraryMeta
         !number(metadata.frameRate.nominal) || !number(metadata.frameRate.average) || !text(metadata.frameRate.rational) || !text(metadata.frameRate.evidence) ||
         !['constant', 'variable', 'unknown'].includes(metadata.frameRate.mode)) throw new Error(`Invalid technical metadata for ${id}.`);
     // Retain additional fields written by other tools when publishing descriptive edits.
-    return { ...data, ...validateClipAttributes(data) };
+    // The pre-0.18 identity and project keys are replaced by brand and production, so a rewrite never carries both.
+    const { identity: _identity, project: _project, ...fields } = data as LibraryMetadata & { identity?: unknown; project?: unknown };
+    return { ...fields, ...validateClipAttributes(data) };
 }

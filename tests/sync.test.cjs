@@ -31,7 +31,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         for (const id of ids) {
             const metadata = { id, fingerprint: fixtureSources[ids.indexOf(id)].fingerprint, originalFilename: `Camera-${id[0]}.MP4`, bytes: (await fs.stat(fixtureSources[ids.indexOf(id)].path)).size,
                 recordedAt: '2026-11-01T10:00:00Z', dateSource: 'camera', dateEvidence: 'fixture', dateConfidence: 'declared', durationSeconds: 1,
-                metadata: emptyVideoMetadata(), warnings: [], identity: null, project: null, scene: '', sequence:'',shot:'',take:null,camera:'',rank:null,notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
+                metadata: emptyVideoMetadata(), warnings: [], brand: null, production: null, scene: '', sequence:'',shot:'',take:null,camera:'',rank:null,notes: '', tags: [], ingestion: { completedAt: '2026-11-01T11:00:00Z', transfer: 'rsync' } };
             await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
             await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
             const result = loaded.exports.emptyTranscript(id, 100);
@@ -96,7 +96,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.deepEqual(await fs.readFile(join(destination,'Context','Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
         let digest = await readDigest();
-        assert.equal(digest.schemaVersion, 2);
+        assert.equal(digest.schemaVersion, 3);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
         const exported = digest.clips[ids[0]];
         const take = digest.takes[exported.take];
@@ -121,7 +121,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let rows=await parseCSV(metadataFile);
         assert.equal(rows.length,1);assert.equal(rows[0]['File Name'],`${ids[0]}.mp4`);assert.equal(rows[0]['Clip Directory'],join(destination,'Media'));
         assert.equal(rows[0]['Clip Name'], `Camera-${ids[0][0]}`, 'Resolve has a readable clip name even with blank metadata');
-        for(const field of ['Identity','Project','Scene','Rank','Notes','Tags']) assert.equal(rows[0][field],'','Optional metadata stays blank');
+        for(const field of ['Brand','Production','Scene','Rank','Notes','Tags']) assert.equal(rows[0][field],'','Optional metadata stays blank');
         assert.equal(rows[0]['Start TC'], '00:00:59;29');
         assert.equal(rows[0]['End TC'], '00:01:00;04');
         const firstManifest=await fs.readFile(metadataFile);
@@ -274,16 +274,16 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.unlink(join(destination,'Media','Proxy'));await fs.rename(join(destination,'Media','Proxy-saved'),join(destination,'Media','Proxy'));
         // Formatting preserves multiline/quoted values and source format, including blank fields.
         const full=validateLibraryMetadata(JSON.parse(original.get(`${ids[0]}.metadata.json`)),ids[0]);
-        Object.assign(full,{identity:'STUDIO',project:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',role:'b-roll',notes:'First line\nSecond \"quoted\" line',tags:['synth']});
+        Object.assign(full,{brand:'STUDIO',production:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',role:'b-roll',notes:'First line\nSecond \"quoted\" line',tags:['synth']});
         const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`Media/${ids[0]}.mov`);
         const csvFixture=join(root,'format.csv'),csvText=resolveFormatter.manifest([formatted],destination);
         assert.ok(csvText.startsWith('File Name,Clip Directory,Clip Name,'),'Resolve matching headers are plain text');
         assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
         await fs.writeFile(csvFixture,csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Identity','Project','Scene','Sequence','Shot','Take','Camera','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B — Illustrative');assert.equal(csvRow.Identity,full.identity);assert.equal(csvRow.Project,full.project);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
-        assert.equal(csvRow['Clip Name'], [full.identity, full.project, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
+        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Brand','Production','Scene','Sequence','Shot','Take','Camera','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B — Illustrative');assert.equal(csvRow.Brand,full.brand);assert.equal(csvRow.Production,full.production);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        assert.equal(csvRow['Clip Name'], [full.brand, full.production, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
             ['00:00:59;59', 60000/1001, 1, '00:01:00;04'],
@@ -300,7 +300,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             'fields = ["File Name", "Clip Directory", "Clip Name", "Description", "Scene", "Camera #", "Good Take", "Comments", "Keywords", "Identity", "Project", "Sequence", "Shot", "Take", "Camera", "Rank"]',
             'writer = csv.DictWriter(sys.stdout, fields, extrasaction="ignore")',
             'writer.writeheader()',
-            'for row in rows: writer.writerow({**row, "Description": row["Scene"], "Scene": "", "Camera #": "", "Good Take": "", "Comments": row["Notes"], "Keywords": row["Tags"]})',
+            'for row in rows: writer.writerow({**row, "Description": row["Scene"], "Scene": "", "Camera #": "", "Good Take": "", "Comments": row["Notes"], "Keywords": row["Tags"], "Identity": row["Brand"], "Project": row["Production"]})',
         ].join('\n'), csvFixture]);
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
@@ -510,6 +510,18 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const largeSource=join(root,'large-source.mp4');await fs.writeFile(largeSource,Buffer.alloc(2*1024*1024,37));
         const largeFingerprint=await fingerprints.identify(largeSource,new AbortController().signal);
         assert.equal(await readExportOwner(largeSource),largeFingerprint.value,'Export ownership uses the same sampled fingerprint for large files');
+        // A primary chosen in the Export dialog must still exist, and a Brand must be chosen once any exists.
+        const reviewed = async () => (await review([ids[0]])).token;
+        await assert.rejects(sync.submit(await reviewed(), [ids[0]], { brand: 'Gone', series: null, production: null }), /Gone is no longer a Brand\. Choose again\./);
+        await assert.rejects(sync.submit(await reviewed(), [ids[0]], { brand: null, series: 'Gone', production: null }), /Gone is no longer a Series/);
+        await assert.rejects(sync.submit(await reviewed(), [ids[0]], { brand: null, series: null, production: 'Gone' }), /Gone is no longer a Production/);
+        await catalogue.update([ids[1]], { field: 'brand', operation: 'add', value: 'Studio' });
+        await catalogue.update([ids[1]], { field: 'brand', operation: 'clear', value: '' });
+        assert.ok((await catalogue.vocabulary()).brand.includes('Studio'), 'The Brand stays an option after its clip is cleared');
+        await assert.rejects(sync.submit(await reviewed(), [ids[0]], { brand: null, series: null, production: null }), /Choose the Brand this export is for/);
+        await assert.rejects(sync.submit(await reviewed(), [ids[0]]), /Choose the Brand this export is for/, 'No suggestion can come from clips without a Brand');
+        await sync.submit(await reviewed(), [ids[0]], { brand: 'Studio', series: null, production: null }); await idle();
+        assert.deepEqual((await readDigest()).primary, { brand: { name: 'Studio', code: 'STUD' }, series: null, production: null }, 'The chosen primary is written');
         r = await review([ids[0]]); await fs.rename(destination, `${destination}-offline`); await fs.mkdir(destination);
         await assert.rejects(sync.submit(r.token, [ids[0]]), /destination changed/);
         assert.deepEqual(await fs.readdir(destination), [], 'Changed destination root is never written');

@@ -11,7 +11,7 @@ export function ClearOrganizationButton({ shots, onUpdated }: { shots: VideoShot
     const [error, setError] = useState<string | null>(null);
     const dialog = useRef<HTMLDialogElement>(null);
     const hasAttributes = shots.some(({ organization }) => organization && (
-        organization.identity || organization.series || organization.project || organization.scene || organization.sequence || organization.shot || organization.take || organization.camera || organization.rank || organization.role || organization.primaryAudio || organization.notes || organization.tags.length
+        organization.brand || organization.series || organization.production || organization.scene || organization.sequence || organization.shot || organization.take || organization.camera || organization.rank || organization.role || organization.primaryAudio || organization.notes || organization.tags.length
     ));
     const disabled = !hasAttributes || shots.some(shot => !shot.editable || !shot.fingerprint || !shot.organization);
     useEffect(() => {

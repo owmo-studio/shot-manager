@@ -107,7 +107,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post<{ Body: { shotIds: string[]; destinationToken: string; contents?: ExportContents } }>('/api/sync/review', { schema: { body: { type: 'object', required: ['shotIds', 'destinationToken'], additionalProperties: false, properties: { shotIds: ids, destinationToken: { type: 'string', maxLength: 64 }, contents: { type: 'string', enum: [...exportContents] } } } } }, request => sync.preview(request.body.shotIds, request.body.destinationToken, request.body.contents))
   const primaryName = { anyOf: [{ type: 'string', minLength: 1, maxLength: 512 }, { type: 'null' }] }
   server.post<{ Body: { shotIds: string[]; token: string; primary?: DigestPrimary } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 },
-    primary: { type: 'object', required: ['identity', 'series', 'project'], additionalProperties: false, properties: { identity: primaryName, series: primaryName, project: primaryName } } } } } }, request => sync.submit(request.body.token, request.body.shotIds, request.body.primary))
+    primary: { type: 'object', required: ['brand', 'series', 'production'], additionalProperties: false, properties: { brand: primaryName, series: primaryName, production: primaryName } } } } } }, request => sync.submit(request.body.token, request.body.shotIds, request.body.primary))
   server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())
   server.post<{ Body: { shotIds: string[] } }>('/api/library/processing/retry-selected', { schema: clipIdsBody },
@@ -179,7 +179,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/library/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: { shotIds: ids,
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'series', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
+        field: { type: 'string', enum: ['brand', 'series', 'production', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } } } } }
   }, request => catalogue.update(request.body.shotIds, validateOrganizationAction(request.body.action)))
   server.get<{ Params: { id: string } }>('/api/library/:id/thumbnail', { schema: assetParams }, async request => ({ dataUrl: await catalogue.thumbnail(request.params.id) }))
@@ -313,11 +313,11 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
 
   server.get('/api/application-status', () => application.status())
   server.get('/api/organization/vocabulary', () => workspace.scanner.vocabulary())
-  const optionProperties = Object.fromEntries(['identity', 'series', 'project', 'tags'].map(field => [field, {
+  const optionProperties = Object.fromEntries(['brand', 'series', 'production', 'tags'].map(field => [field, {
     type: 'array', maxItems: 1000, items: { type: 'string', maxLength: 128 }
   }]))
   server.post<{ Body: TagVocabulary }>('/api/organization/vocabulary/preview', {
-    schema: { body: { type: 'object', required: ['identity', 'project', 'tags'], additionalProperties: false, properties: optionProperties } }
+    schema: { body: { type: 'object', required: ['brand', 'production', 'tags'], additionalProperties: false, properties: optionProperties } }
   }, request => {
     let removals: TagVocabulary
     try { removals = validateOptionRemovals(request.body) }
@@ -325,7 +325,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     return workspace.previewOptions(removals)
   })
   server.patch<{ Body: TagVocabulary & { reviewToken: string } }>('/api/organization/vocabulary', {
-    schema: { body: { type: 'object', required: ['identity', 'project', 'tags', 'reviewToken'], additionalProperties: false,
+    schema: { body: { type: 'object', required: ['brand', 'production', 'tags', 'reviewToken'], additionalProperties: false,
       properties: { ...optionProperties, reviewToken: { type: 'string', pattern: '^[a-f0-9]{64}$' } } } }
   }, request => {
     const { reviewToken, ...values } = request.body
@@ -338,10 +338,10 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   const nullableName = { anyOf: [optionName, { type: 'null' }] }
   server.patch<{ Body: LinkChanges }>('/api/organization/links', {
     schema: { body: { type: 'object', additionalProperties: false, properties: {
-      identities: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'string', maxLength: 8 } },
+      brands: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'string', maxLength: 8 } },
       series: { type: 'object', maxProperties: 1000, additionalProperties: nullableName },
-      projects: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'object', required: ['identity', 'series'], additionalProperties: false,
-        properties: { identity: nullableName, series: nullableName } } },
+      productions: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'object', required: ['brand', 'series'], additionalProperties: false,
+        properties: { brand: nullableName, series: nullableName } } },
     } } }
   }, async request => {
     try { return await workspace.scanner.organization.setLinks(request.body) }
@@ -351,7 +351,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: {
       shotIds: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'series', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] },
+        field: { type: 'string', enum: ['brand', 'series', 'production', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] },
         operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } }
     } } }

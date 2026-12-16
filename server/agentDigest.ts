@@ -15,7 +15,9 @@ import { rational } from './videoMetadata';
 
 export const digestSchema = 'shot-manager/agent-digest';
 // Version 2 moved visual spans out of takes into one Context/Visual/ file per clip.
-export const digestSchemaVersion = 2;
+// Version 3 renamed Identity to Brand and Project to Production: attributes.brand and .production, primary.brand and .production,
+// brands, productions, scope.brands and .productions, and brand on series and productions.
+export const digestSchemaVersion = 3;
 export const visualSchema = 'shot-manager/visual-spans';
 // Version 2 replaced free-text framing and angle with shotType.
 export const visualSchemaVersion = 2;
@@ -46,11 +48,11 @@ export interface DigestAudioStream {
     sampleRateHz: number | null; title: string | null; analysed: boolean;
 }
 export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role' | 'series'> & { primaryAudio: boolean; role: ClipRole | null; series?: string | null };
-// The Identity, Series and Project an export is for, chosen when exporting, by name. Series and Project may be null.
+// The Brand, Series and Production an export is for, chosen when exporting, by name. Series and Production may be null.
 export type DigestPrimary = ExportPrimary;
-// What the export session knows about Identities, Series and Projects: the chosen primaries and the stored links.
+// What the export session knows about Brands, Series and Productions: the chosen primaries and the stored links.
 export interface DigestHierarchy { primary: DigestPrimary; links: OptionLinks }
-export const emptyHierarchy = (): DigestHierarchy => ({ primary: { identity: null, series: null, project: null }, links: emptyLinks() });
+export const emptyHierarchy = (): DigestHierarchy => ({ primary: { brand: null, series: null, production: null }, links: emptyLinks() });
 export interface DigestClip {
     originalFilename: string;
     exportedAt: string;
@@ -69,7 +71,7 @@ export interface DigestClip {
     warnings: string[];
 }
 export interface DigestAngle { clip: string; camera: string; durationMs: number; rank: string | null; role: ClipRole | null; dialogueMatch: number | null }
-type TakeGroup = { project: string | null; sequence: string; shot: string; take: number | null };
+type TakeGroup = { production: string | null; sequence: string; shot: string; take: number | null };
 export interface DigestTake extends TakeGroup {
     angles: Record<string, DigestAngle>;
     primary: string;
@@ -102,12 +104,12 @@ export interface Digest {
     readingOrder: string[];
     conventions: Record<string, string>;
     // series is absent in digests written before Shot Manager 0.17.
-    scope: { identities: string[]; series?: string[]; projects: string[] };
+    scope: { brands: string[]; series?: string[]; productions: string[] };
     // The rest of this group is absent in digests written before Shot Manager 0.17.
-    primary?: { identity: { name: string; code: string | null } | null; series: { name: string; slug: string | null } | null; project: { name: string; slug: string | null } | null };
-    identities?: Record<string, { code: string | null }>;
-    series?: Record<string, { slug: string | null; identity: string | null }>;
-    projects?: Record<string, { slug: string | null; identity: string | null; series: string | null }>;
+    primary?: { brand: { name: string; code: string | null } | null; series: { name: string; slug: string | null } | null; production: { name: string; slug: string | null } | null };
+    brands?: Record<string, { code: string | null }>;
+    series?: Record<string, { slug: string | null; brand: string | null }>;
+    productions?: Record<string, { slug: string | null; brand: string | null; series: string | null }>;
     // How many clips have each role. Absent in digests written before roles.
     roles?: Record<ClipRole | 'unassigned', number>;
     // What each role value means, from the labels a person picks in Shot Manager. Absent in digests written before it.
@@ -142,7 +144,7 @@ const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Context/Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
     clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
-    takes: 'takes groups clips by Project, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips without a Camera are angles of one take only when their recordings overlap; clips recorded one after another form separate takes, keyed in recording order with (2), (3) and so on after the first. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
+    takes: 'takes groups clips by Production, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips without a Camera are angles of one take only when their recordings overlap; clips recorded one after another form separate takes, keyed in recording order with (2), (3) and so on after the first. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more. For clips transcribed with WhisperX (transcript recipe whisperx-small.en-v1), a sentence starts at its first word's aligned start and ends at its last word's aligned end, so the gap to the next sentence is the actual pause; leave your own handle when cutting. Alignment sometimes stretches a word over the silence beside it, so a sentence's first or last word counts for at most 600 ms plus 70 ms per letter: the sentence starts no earlier than that before its first word's end, and ends no later than that after its last word's start. For clips transcribed before Shot Manager 0.15, each end includes up to 400 ms after the last word's time. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
@@ -151,9 +153,9 @@ const conventions = {
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
-    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the identity, series and project they belong to, and the sequence, shot, take and camera grouping.',
-    hierarchy: 'Footage belongs to Identity → Series → Project → Sequence → Shot → Take. attributes.identity, attributes.series and attributes.project name them for each clip. Only Identity is guaranteed to be set: series and project may be null, so handle both. identities gives each Identity its code, four capital letters used in folder names. series and projects give each a slug, lowercase letters and digits joined by hyphens, for folder names, and the Identity, and for a project the Series, it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a project, such as building something and then using it; an empty sequence means none was set.',
-    primary: 'primary names the Identity, Series and Project this export is for, chosen in Shot Manager when exporting, with the code and slugs to name the edit\'s workspace. A clip from another identity, series or project is footage borrowed to tell a larger story. primary.series and primary.project may be null. primary describes the most recent export session.',
+    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the brand, series and production they belong to, and the sequence, shot, take and camera grouping.',
+    hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its code, four capital letters used in folder names. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and the Brand, and for a production the Series, it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
+    primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the code and slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
@@ -172,7 +174,7 @@ const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { le
     [key, { letter, name: title, definition }])) as Record<ClipRole, { letter: string; name: string; definition: string }>;
 
 function attributes(metadata: ClipAttributes): DigestAttributes {
-    return { identity: metadata.identity, series: metadata.series ?? null, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
+    return { brand: metadata.brand, series: metadata.series ?? null, production: metadata.production, sequence: metadata.sequence, shot: metadata.shot,
         take: metadata.take, camera: metadata.camera, rank: metadata.rank, role: metadata.role ?? null,
         primaryAudio: metadata.primaryAudio === true,
         scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
@@ -354,9 +356,19 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (digest?.schema !== digestSchema || (digest.schemaVersion !== digestSchemaVersion && digest.schemaVersion !== 1) || !record(digest.clips) ||
+    if (digest?.schema !== digestSchema || ![1, 2, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
         (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
         throw new Error(invalid);
+    // Earlier versions named Brand identity and Production project. Kept clips carry the new keys, in the old keys' places;
+    // the lookups are rebuilt on assembly.
+    if (digest.schemaVersion === 2) digest.schemaVersion = digestSchemaVersion;
+    const renamed: Record<string, string> = { identity: 'brand', project: 'production' };
+    const upgrade = (item: Record<string, unknown>) => !Object.keys(renamed).some(key => key in item) ? item :
+        Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key in renamed ? (renamed[key] in item ? [] : [[renamed[key], value]]) : [[key, value]]));
+    for (const clip of Object.values(digest.clips) as { attributes?: Record<string, unknown> }[])
+        if (record(clip) && record(clip.attributes)) clip.attributes = upgrade(clip.attributes!);
+    // Takes kept unchanged on the next export keep their own copy of the Production.
+    for (const [label, take] of Object.entries(digest.takes ?? {})) if (record(take)) digest.takes[label] = upgrade(take as Record<string, unknown>);
     return digest;
 }
 
@@ -493,16 +505,16 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     if (clip.analysis.status === 'complete-with-warnings') notices.push(`${name(id, clip)}: Analysis completed with warnings.`);
     notices.push(...clip.warnings.map(warning => `${name(id, clip)}: ${warning}`));
 
-    // Group by Project, Sequence, Shot and Take. A clip without a Shot is related to no other clip.
+    // Group by Production, Sequence, Shot and Take. A clip without a Shot is related to no other clip.
     const ordered = [...clips].sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
     type Group = { label: string; values: TakeGroup; members: [string, DigestClip][] };
     const grouped = new Map<string, Group>();
     for (const [key, entry] of ordered) {
-        const { project, sequence, shot, take } = entry.attributes;
-        const identity = shot ? JSON.stringify([project ?? '', sequence, shot, take ?? '']) : 'clip:' + key;
-        if (!grouped.has(identity)) grouped.set(identity, { label: `${project ?? ''}/${sequence}/${shot || '#' + key.slice(0, 8)}/${take ?? ''}`,
-            values: { project, sequence, shot, take }, members: [] });
-        grouped.get(identity)!.members.push([key, entry]);
+        const { production, sequence, shot, take } = entry.attributes;
+        const groupKey = shot ? JSON.stringify([production ?? '', sequence, shot, take ?? '']) : 'clip:' + key;
+        if (!grouped.has(groupKey)) grouped.set(groupKey, { label: `${production ?? ''}/${sequence}/${shot || '#' + key.slice(0, 8)}/${take ?? ''}`,
+            values: { production, sequence, shot, take }, members: [] });
+        grouped.get(groupKey)!.members.push([key, entry]);
     }
     // Without a Camera, only overlapping recordings are angles. One camera's clips never overlap, so its
     // clips recorded one after another become takes of their own, labelled in recording order below.
@@ -564,30 +576,30 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
 
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
     notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1) {
-    const values = (field: 'identity' | 'series' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
+    const values = (field: 'brand' | 'series' | 'production') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const { links, primary } = hierarchy;
     notices = [...notices];
-    const identityNames = [...new Set([...values('identity'), ...(primary.identity ? [primary.identity] : [])])].sort();
+    const brandNames = [...new Set([...values('brand'), ...(primary.brand ? [primary.brand] : [])])].sort();
     const seriesNames = [...new Set([...values('series'), ...(primary.series ? [primary.series] : [])])].sort();
-    const projectNames = [...new Set([...values('project'), ...(primary.project ? [primary.project] : [])])].sort();
-    const code = (name: string) => links.identities[name]?.code ?? null;
+    const productionNames = [...new Set([...values('production'), ...(primary.production ? [primary.production] : [])])].sort();
+    const code = (name: string) => links.brands[name]?.code ?? null;
     const named = <T,>(names: string[], entry: (name: string) => T) => Object.fromEntries(names.map(name => [name, entry(name)]));
-    for (const name of identityNames) if (!code(name)) notices.push(`Identity ${name} has no code. Set one in Shot Manager's Configuration and export again.`);
-    const unnamed = ordered.filter(([, entry]) => !entry.attributes.identity).map(([key, entry]) => `${entry.originalFilename} (${key.slice(0, 8)})`);
-    if (unnamed.length) notices.push(`${unnamed.length === 1 ? 'This clip has' : `${unnamed.length} clips have`} no Identity: ${unnamed.slice(0, 10).join(', ')}${unnamed.length > 10 ? ', …' : ''}.`);
-    if (!primary.identity) notices.push('No primary Identity was chosen for this export.');
+    for (const name of brandNames) if (!code(name)) notices.push(`Brand ${name} has no code. Set one in Shot Manager's Configuration and export again.`);
+    const unnamed = ordered.filter(([, entry]) => !entry.attributes.brand).map(([key, entry]) => `${entry.originalFilename} (${key.slice(0, 8)})`);
+    if (unnamed.length) notices.push(`${unnamed.length === 1 ? 'This clip has' : `${unnamed.length} clips have`} no Brand: ${unnamed.slice(0, 10).join(', ')}${unnamed.length > 10 ? ', …' : ''}.`);
+    if (!primary.brand) notices.push('No primary Brand was chosen for this export.');
     const digest: Digest = {
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
-        readingOrder: readingOrders[contents], conventions, scope: { identities: values('identity'), series: values('series'), projects: values('project') },
+        readingOrder: readingOrders[contents], conventions, scope: { brands: values('brand'), series: values('series'), productions: values('production') },
         primary: {
-            identity: primary.identity ? { name: primary.identity, code: code(primary.identity) } : null,
+            brand: primary.brand ? { name: primary.brand, code: code(primary.brand) } : null,
             series: primary.series ? { name: primary.series, slug: optionSlug(primary.series) } : null,
-            project: primary.project ? { name: primary.project, slug: optionSlug(primary.project) } : null,
+            production: primary.production ? { name: primary.production, slug: optionSlug(primary.production) } : null,
         },
-        identities: named(identityNames, name => ({ code: code(name) })),
-        series: named(seriesNames, name => ({ slug: optionSlug(name), identity: links.series[name]?.identity ?? null })),
-        projects: named(projectNames, name => ({ slug: optionSlug(name), identity: links.projects[name]?.identity ?? null, series: links.projects[name]?.series ?? null })),
+        brands: named(brandNames, name => ({ code: code(name) })),
+        series: named(seriesNames, name => ({ slug: optionSlug(name), brand: links.series[name]?.brand ?? null })),
+        productions: named(productionNames, name => ({ slug: optionSlug(name), brand: links.productions[name]?.brand ?? null, series: links.productions[name]?.series ?? null })),
         roles: ordered.reduce((counts, [, entry]) => { counts[entry.attributes.role ?? 'unassigned']++; return counts; },
             Object.fromEntries([...Object.keys(roleLabels), 'unassigned'].map(key => [key, 0])) as Record<ClipRole | 'unassigned', number>),
         roleLegend,

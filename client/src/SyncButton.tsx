@@ -32,7 +32,7 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [vocabulary, setVocabulary] = useState<TagVocabulary | null>(null);
-    const [primary, setPrimary] = useState<ExportPrimary>({ identity: null, series: null, project: null });
+    const [primary, setPrimary] = useState<ExportPrimary>({ brand: null, series: null, production: null });
     const context = contents === 'context';
     const noun = context ? 'Agent Context export' : 'Export';
     // Pick the destination once per dialog, including under StrictMode's repeated effects.
@@ -44,11 +44,11 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
         void window.desktop.getLibraryVocabulary().then(withOptionDefaults).then(value => {
             setVocabulary(value);
             setPrimary(suggestPrimary(shots.map(shot => ({ attributes: shot.organization, seconds: shot.durationSeconds })), value.links));
-        }).catch(() => setError('Could not load Identities. Close and try again.'));
+        }).catch(() => setError('Could not load Brands. Close and try again.'));
     }, []);
     const included = review?.clips.filter(c => !excluded.includes(c.id)) ?? [];
-    // An Identity is required once any exists; with none, the digest notes that it has none.
-    const blocked = included.some(c => c.issue) || !vocabulary || (!primary.identity && vocabulary.identity.length > 0);
+    // A Brand is required once any exists; with none, the digest notes that it has none.
+    const blocked = included.some(c => c.issue) || !vocabulary || (!primary.brand && vocabulary.brand.length > 0);
     async function prepare(clips: VideoShot[], token: string) {
         setReview(null);
         const prepared = await window.desktop.reviewLibrarySync(clips.map(s => s.id), token, contents);
@@ -121,55 +121,55 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
     </>;
 }
 
-// The Identity, Series and Project this export is for. Pre-filled from the footage; a Project brings its
-// Identity and Series, and an Identity or Series leaves out the options that belong elsewhere.
+// The Brand, Series and Production this export is for. Pre-filled from the footage; a Production brings its
+// Brand and Series, and a Brand or Series leaves out the options that belong elsewhere.
 function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: TagVocabulary; value: ExportPrimary; disabled: boolean; onChange: (value: ExportPrimary) => void }) {
     const links = vocabulary.links;
-    const code = (name: string) => links?.identities[name]?.code;
-    const seriesOf = (name: string | null) => name ? links?.series[name]?.identity ?? null : null;
-    const series = vocabulary.series.filter(name => !value.identity || !seriesOf(name) || seriesOf(name) === value.identity);
-    const projects = vocabulary.project.filter(name => {
-        const link = links?.projects[name];
+    const code = (name: string) => links?.brands[name]?.code;
+    const seriesOf = (name: string | null) => name ? links?.series[name]?.brand ?? null : null;
+    const series = vocabulary.series.filter(name => !value.brand || !seriesOf(name) || seriesOf(name) === value.brand);
+    const productions = vocabulary.production.filter(name => {
+        const link = links?.productions[name];
         if (!link) return true;
-        if (value.series) return link.series === value.series || (!link.series && (!link.identity || link.identity === value.identity));
-        return !value.identity || !link.identity || link.identity === value.identity;
+        if (value.series) return link.series === value.series || (!link.series && (!link.brand || link.brand === value.brand));
+        return !value.brand || !link.brand || link.brand === value.brand;
     });
     const field = 'mt-1 block h-8 w-full min-w-0 rounded-lg border border-white/10 bg-black/10 px-2 text-xs text-zinc-200 outline-none focus:border-blue-400/50';
-    const fits = (project: string | null, next: ExportPrimary) => {
-        const link = project ? links?.projects[project] : undefined;
-        return !link || ((!link.identity || link.identity === next.identity) && (!link.series || link.series === next.series));
+    const fits = (production: string | null, next: ExportPrimary) => {
+        const link = production ? links?.productions[production] : undefined;
+        return !link || ((!link.brand || link.brand === next.brand) && (!link.series || link.series === next.series));
     };
     return <fieldset className="mt-5 grid grid-cols-3 gap-2" aria-label="Export for">
-        <label className="text-xs text-zinc-400">Identity
-            <select aria-label="Primary Identity" className={field} disabled={disabled} value={value.identity ?? ''} onChange={event => {
-                const identity = event.target.value || null;
-                const next = { ...value, identity, series: value.series && seriesOf(value.series) && seriesOf(value.series) !== identity ? null : value.series };
-                onChange({ ...next, project: fits(next.project, next) ? next.project : null });
+        <label className="text-xs text-zinc-400">Brand
+            <select aria-label="Primary Brand" className={field} disabled={disabled} value={value.brand ?? ''} onChange={event => {
+                const brand = event.target.value || null;
+                const next = { ...value, brand, series: value.series && seriesOf(value.series) && seriesOf(value.series) !== brand ? null : value.series };
+                onChange({ ...next, production: fits(next.production, next) ? next.production : null });
             }}>
                 <option value="" disabled>Choose…</option>
-                {vocabulary.identity.map(name => <option key={name} value={name}>{code(name) ? `${name} (${code(name)})` : name}</option>)}
+                {vocabulary.brand.map(name => <option key={name} value={name}>{code(name) ? `${name} (${code(name)})` : name}</option>)}
             </select>
         </label>
         <label className="text-xs text-zinc-400">Series
             <select aria-label="Primary Series" className={field} disabled={disabled} value={value.series ?? ''} onChange={event => {
                 const chosen = event.target.value || null;
-                const next = { ...value, series: chosen, identity: seriesOf(chosen) ?? value.identity };
-                onChange({ ...next, project: fits(next.project, next) ? next.project : null });
+                const next = { ...value, series: chosen, brand: seriesOf(chosen) ?? value.brand };
+                onChange({ ...next, production: fits(next.production, next) ? next.production : null });
             }}>
                 <option value="">None</option>
                 {series.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
         </label>
-        <label className="text-xs text-zinc-400">Project
-            <select aria-label="Primary Project" className={field} disabled={disabled} value={value.project ?? ''} onChange={event => {
-                const project = event.target.value || null;
-                const link = project ? links?.projects[project] : undefined;
-                onChange({ project, identity: link?.identity ?? value.identity, series: link ? link.series : value.series });
+        <label className="text-xs text-zinc-400">Production
+            <select aria-label="Primary Production" className={field} disabled={disabled} value={value.production ?? ''} onChange={event => {
+                const production = event.target.value || null;
+                const link = production ? links?.productions[production] : undefined;
+                onChange({ production, brand: link?.brand ?? value.brand, series: link ? link.series : value.series });
             }}>
                 <option value="">None</option>
-                {projects.map(name => <option key={name} value={name}>{name}</option>)}
+                {productions.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
         </label>
-        {!value.identity && <p className="col-span-3 text-xs text-amber-300">{vocabulary.identity.length ? 'Choose the Identity this export is for.' : 'No Identities yet. Set one on the shots to name the export.'}</p>}
+        {!value.brand && <p className="col-span-3 text-xs text-amber-300">{vocabulary.brand.length ? 'Choose the Brand this export is for.' : 'No Brands yet. Set one on the shots to name the export.'}</p>}
     </fieldset>;
 }

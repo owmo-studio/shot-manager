@@ -83,7 +83,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await assert.rejects(scanner.clearCache(), error => error.statusCode === 409);
         await assert.rejects(scanner.clearLocalData(), error => error.statusCode === 409);
         await assert.rejects(queue.revert([a.id]), /Selected shots are locked/);
-        assert.deepEqual((await scanner.previewOptions({ identity: [], project: [], tags: [] })).clips, [], 'Option changes that touch no committing shot are not blocked by Commit');
+        assert.deepEqual((await scanner.previewOptions({ brand: [], production: [], tags: [] })).clips, [], 'Option changes that touch no committing shot are not blocked by Commit');
         gate = false; release();
         await finish();
         assert.equal((await queue.status()).errors.length, 0);
@@ -96,7 +96,7 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         assert.ok(changes.every((status, index) => !index || status.revision > changes[index - 1].revision), 'Notifications have increasing revisions');
         const jsonPath = join(library, `${a.id}.metadata.json`);
         const json = JSON.parse(await fs.readFile(jsonPath));
-        for (const [key, value] of Object.entries({ identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', take: null, shot: '', camera: '', rank: null })) assert.deepEqual(json[key], value);
+        for (const [key, value] of Object.entries({ brand: null, production: null, scene: '', notes: '', tags: [], sequence: '', take: null, shot: '', camera: '', rank: null })) assert.deepEqual(json[key], value);
         assert.equal(json.originalFilename, a.filename);
         assert.equal(json.id, a.id);
         assert.equal(json.ingestion.transfer, 'rsync');
@@ -127,15 +127,15 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await scanner.setThumbnail(a.id, alternateThumb);
         const changedThumbnailRevision = scanner.snapshot().shots.find(shot=>shot.id===a.id).thumbnailRevision;
         for (const action of [
-            { field: 'identity', operation: 'add', value: 'Changed Identity' },
-            { field: 'project', operation: 'add', value: 'Changed Project' },
+            { field: 'brand', operation: 'add', value: 'Changed Brand' },
+            { field: 'production', operation: 'add', value: 'Changed Production' },
             { field: 'scene', operation: 'set', value: 'Changed scene' },
             { field: 'notes', operation: 'set', value: 'Changed notes' },
             { field: 'tags', operation: 'add', value: 'changed' },
         ]) await scanner.updateOrganization([a.id], action);
         await queue.revert([a.id]);
         let reverted = scanner.snapshot().shots.find(shot => shot.id === a.id);
-        assert.deepEqual(reverted.organization, { identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', take: null, shot: '', camera: '', rank: null });
+        assert.deepEqual(reverted.organization, { brand: null, production: null, scene: '', notes: '', tags: [], sequence: '', take: null, shot: '', camera: '', rank: null });
         assert.deepEqual(reverted.ingestion, revertReceipt, 'Revert preserves the successful processing record');
         assert.equal(reverted.ingestState, 'synced', 'Restoring Library attributes restores Synced');
         assert.deepEqual(Buffer.from((await scanner.thumbnail(a.id)).split(',')[1],'base64'), aLibraryThumb, 'Revert restores the exact committed thumbnail');
@@ -187,11 +187,11 @@ process.exitCode = 1; // An unresolved fixture promise must never produce a pass
         await assert.rejects(queue.revert([b.id]), /not a regular file/);
         await fs.unlink(bJSONPath);
         await fs.writeFile(bJSONPath, bJSON);
-        const externalAttributes = { identity: 'Library Identity', project: 'Library Project', scene: 'Library scene', sequence: '', take: null, shot:'TH01-T02',camera:'B',rank:'approved',notes: 'Library notes', tags: ['library/value'] };
+        const externalAttributes = { brand: 'Library Brand', production: 'Library Production', scene: 'Library scene', sequence: '', take: null, shot:'TH01-T02',camera:'B',rank:'approved',notes: 'Library notes', tags: ['library/value'] };
         await fs.writeFile(bJSONPath, JSON.stringify({ ...JSON.parse(bJSON), ...externalAttributes }));
         const restoredExternal = await queue.revert([b.id]);
         assert.deepEqual(scanner.snapshot().shots.find(shot => shot.id === b.id).organization, externalAttributes, 'Revert restores current Library values, including nonempty attributes');
-        assert.ok(restoredExternal.vocabulary.identity.includes('Library Identity') && restoredExternal.vocabulary.project.includes('Library Project'), 'Restored Identity and Project remain available as options');
+        assert.ok(restoredExternal.vocabulary.brand.includes('Library Brand') && restoredExternal.vocabulary.production.includes('Library Production'), 'Restored Brand and Production remain available as options');
         await fs.writeFile(bJSONPath, bJSON);
         await assert.rejects(queue.revert(['../arbitrary']), /no longer available|Invalid shot ID/);
         await assert.rejects(scanner.revertOrganization([a.id], async () => {

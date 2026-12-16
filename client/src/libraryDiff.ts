@@ -9,7 +9,7 @@ function value(attributes: ClipAttributes | undefined, field: LibraryAttributeFi
     if (field === 'role') return attributes?.role ?? null;
     if (field === 'series') return attributes?.series ?? null;
     if (attributes) return attributes[field];
-    return field === 'identity' || field === 'project' || field === 'rank' || field === 'take' ? null : field === 'tags' ? [] : '';
+    return field === 'brand' || field === 'production' || field === 'rank' || field === 'take' ? null : field === 'tags' ? [] : '';
 }
 
 export function libraryAttributeChanged(shots: VideoShot[], field: LibraryAttributeField) {

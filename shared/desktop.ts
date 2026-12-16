@@ -54,8 +54,8 @@ export interface CacheInventory {
 
 export interface LocalDataSummary extends CacheSummary {
   options: number
-  identities: number
-  projects: number
+  brands: number
+  productions: number
   tags: number
   records: number
   fingerprints: number

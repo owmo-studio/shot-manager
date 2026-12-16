@@ -317,17 +317,17 @@ export class LibrarySync {
             const latest = await this.catalogue.snapshot();
             if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Commit or Revert, then review Export again.');
             if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
-            // The export's primary Identity, Series and Project, and the links that give their codes and parents.
+            // The export's primary Brand, Series and Production, and the links that give their codes and parents.
             const vocabulary = await this.catalogue.vocabulary();
-            const known = (field: 'identity' | 'series' | 'project', name: string | null) => {
-                if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer a ${field === 'identity' ? 'Identity' : field === 'series' ? 'Series' : 'Project'}. Choose again.`);
+            const known = (field: 'brand' | 'series' | 'production', name: string | null) => {
+                if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer a ${field === 'brand' ? 'Brand' : field === 'series' ? 'Series' : 'Production'}. Choose again.`);
                 return name;
             };
             const primary: DigestPrimary = chosen
-                ? { identity: known('identity', chosen.identity), series: known('series', chosen.series), project: known('project', chosen.project) }
+                ? { brand: known('brand', chosen.brand), series: known('series', chosen.series), production: known('production', chosen.production) }
                 : suggestPrimary(captures.map(c => { const shot = latest.shots.find(s => s.id === c!.id); return { attributes: shot?.organization, seconds: shot?.durationSeconds }; }), vocabulary.links);
-            // Without any Identity to choose, the digest warns instead.
-            if (!primary.identity && vocabulary.identity.length) throw new Error('Choose the Identity this export is for.');
+            // Without any Brand to choose, the digest warns instead.
+            if (!primary.brand && vocabulary.brand.length) throw new Error('Choose the Brand this export is for.');
             const hierarchy: DigestHierarchy = { primary, links: vocabulary.links ?? emptyLinks() };
             const storageWait = await this.configuredStorageWait();
             // One export session shares its time and its notices about reviewed clips left out.

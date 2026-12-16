@@ -6,16 +6,18 @@ import { roleName } from '../shared/organization';
 // Columns use Shot Manager's own field labels, so a Resolve import template maps each one directly.
 // "Rating" is Resolve's built-in star field; Rank stays in its own column.
 const names = ['File Name', 'Clip Directory', 'Clip Name'];
-const attributes = ['Identity', 'Project', 'Scene', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank', 'Role', 'Notes', 'Tags'];
+const attributes = ['Brand', 'Production', 'Scene', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank', 'Role', 'Notes', 'Tags'];
 const columns = [...names, 'Start TC', 'End TC', ...attributes];
+// Before 0.18 the Brand column was Identity and the Production column was Project.
+const legacyAttributes = attributes.map(column => column === 'Brand' ? 'Identity' : column === 'Production' ? 'Project' : column);
 // Earlier layouts used Resolve's built-in fields. Rows from them are carried over by column name.
 const previousAttributes = ['Description', 'Scene', 'Camera #', 'Good Take', 'Comments', 'Keywords',
     'Identity', 'Project', 'Sequence', 'Shot', 'Take', 'Camera', 'Rank'];
 const previousLayouts = [[...names, ...previousAttributes], [...names, 'Start TC', 'End TC', ...previousAttributes],
-    // Before Role.
-    [...names, 'Start TC', 'End TC', ...attributes.filter(column => column !== 'Role')]];
+    // Before Role, and before 0.18 renamed Identity and Project.
+    [...names, 'Start TC', 'End TC', ...legacyAttributes.filter(column => column !== 'Role')], [...names, 'Start TC', 'End TC', ...legacyAttributes]];
 const widest = Math.max(columns.length, ...previousLayouts.map(layout => layout.length));
-const previousNames: Record<string, string> = { Description: 'Scene', Scene: '', Comments: 'Notes', Keywords: 'Tags' };
+const previousNames: Record<string, string> = { Description: 'Scene', Scene: '', Comments: 'Notes', Keywords: 'Tags', Identity: 'Brand', Project: 'Production' };
 // Resolve fails filename matching when ordinary values are unnecessarily quoted.
 // Quote only fields that need CSV escaping, as in Resolve's own metadata export.
 const csvCell = (value: string) => /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
@@ -63,9 +65,9 @@ export const resolveFormatter: ExportFormatter = {
         const originalExtension = extname(metadata.originalFilename);
         const originalStem = metadata.originalFilename.slice(0, metadata.originalFilename.length - originalExtension.length);
         const source = `Media/${metadata.id}.${extension}`, proxy = `Media/Proxy/${metadata.id}.mov`;
-        const clipName = [metadata.identity, metadata.project, metadata.scene, metadata.camera, originalStem].filter(Boolean).join(' · ');
+        const clipName = [metadata.brand, metadata.production, metadata.scene, metadata.camera, originalStem].filter(Boolean).join(' · ');
         return { id: metadata.id, source, proxy,
-            fields: { 'Clip Name': clipName, Identity: metadata.identity ?? '', Project: metadata.project ?? '', Scene: metadata.scene,
+            fields: { 'Clip Name': clipName, Brand: metadata.brand ?? '', Production: metadata.production ?? '', Scene: metadata.scene,
                 Sequence: metadata.sequence, Shot: metadata.shot, Take: metadata.take?.toString() ?? '', Camera: metadata.camera,
                 Rank: metadata.rank ?? '', Role: metadata.role ? roleName(metadata.role) : '', Notes: metadata.notes, Tags: metadata.tags.join(', ') } };
     },
