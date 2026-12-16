@@ -1,4 +1,4 @@
-// full copies source and proxy media with the agent context. context writes only Context/:
+// full copies source and proxy media with the agent context. context writes only the agent files, at the top of the chosen folder:
 // the digest, transcripts and frames, for drafting a script before any media is copied.
 export type ExportContents = 'full' | 'context';
 export const exportContents: readonly ExportContents[] = ['full', 'context'];

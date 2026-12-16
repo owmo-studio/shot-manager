@@ -183,6 +183,12 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(digest.scope.brands, ['Guest', 'OWMO Studio LTD']);
         assert.equal(digest.clips[y].attributes.production, null);
         assert.ok(!/identit|"project/i.test(JSON.stringify(digest)), 'The updated digest names no identity or project');
+        // An Agent Context export at the top of its folder names its paths without Context/.
+        const flat = JSON.parse((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD' }), { lines: [] }, exportedAt, [], folder, 'context', [],
+            { ...hierarchy, contextRoot: '' })).content);
+        assert.doesNotMatch(JSON.stringify([flat.readingOrder, flat.conventions]), /Context\//);
+        assert.match(flat.readingOrder[0], /^Read digest\.json first/);
+        assert.match(JSON.stringify(digest.conventions), /Context\//, 'Without a root, paths stay under Context/');
         console.log('Brand, Series and Production checks passed.');
     } finally {
         await fs.rm(root, { recursive: true, force: true });

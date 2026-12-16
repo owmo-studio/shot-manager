@@ -21,7 +21,7 @@ export const digestSchemaVersion = 3;
 export const visualSchema = 'shot-manager/visual-spans';
 // Version 2 replaced free-text framing and angle with shotType.
 export const visualSchemaVersion = 2;
-export const visualFileName = (id: string) => `Context/Visual/${id}.json`;
+export const visualFileName = (id: string, root: '' | 'Context/' = 'Context/') => `${root}Visual/${id}.json`;
 // Discovery stores the original's FFprobe output under this snapshot label.
 const containerSection = 'Container and stream metadata';
 // A pause this long ends a sentence even without closing punctuation.
@@ -51,7 +51,9 @@ export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role' | 's
 // The Brand, Series and Production an export is for, chosen when exporting, by name. Series and Production may be null.
 export type DigestPrimary = ExportPrimary;
 // What the export session knows about Brands, Series and Productions: the chosen primaries and the stored links.
-export interface DigestHierarchy { primary: DigestPrimary; links: OptionLinks }
+// contextRoot is where the agent files sit in the export folder: '' at its top (an Agent Context export from 0.18),
+// or Context/ (an Export with media, or an Agent Context folder from 0.17 or earlier). Context/ when absent.
+export interface DigestHierarchy { primary: DigestPrimary; links: OptionLinks; contextRoot?: '' | 'Context/' }
 export const emptyHierarchy = (): DigestHierarchy => ({ primary: { brand: null, series: null, production: null }, links: emptyLinks() });
 export interface DigestClip {
     originalFilename: string;
@@ -548,7 +550,7 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
             const files = spans.some(span => span?.frame) ? await folder.frameFiles(angle.clip) : null;
             const kept = spans.filter(span => span && typeof span.description === 'string')
                 .map(span => ({ ...span, frame: span.frame && files?.has(span.frame) ? span.frame : null }));
-            entry.paths.visual = visualFileName(angle.clip);
+            entry.paths.visual = visualFileName(angle.clip, hierarchy.contextRoot);
             visual.push({ id: angle.clip, name: entry.paths.visual, content: visualDocument(angle.clip, entry, kept) });
         }
         delete (take as { visual?: unknown })?.visual;
@@ -576,6 +578,8 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
 
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
     notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1) {
+    // Paths in the text follow where this export keeps its agent files.
+    const atRoot = (text: string) => hierarchy.contextRoot === '' ? text.replace('the folder that contains Context/', 'the folder that holds digest.json').replaceAll('Context/', '') : text;
     const values = (field: 'brand' | 'series' | 'production') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const { links, primary } = hierarchy;
@@ -591,7 +595,7 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
     if (!primary.brand) notices.push('No primary Brand was chosen for this export.');
     const digest: Digest = {
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
-        readingOrder: readingOrders[contents], conventions, scope: { brands: values('brand'), series: values('series'), productions: values('production') },
+        readingOrder: readingOrders[contents].map(atRoot), conventions: Object.fromEntries(Object.entries(conventions).map(([key, text]) => [key, atRoot(text)])), scope: { brands: values('brand'), series: values('series'), productions: values('production') },
         primary: {
             brand: primary.brand ? { name: primary.brand, code: code(primary.brand) } : null,
             series: primary.series ? { name: primary.series, slug: optionSlug(primary.series) } : null,

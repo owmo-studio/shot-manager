@@ -12,7 +12,8 @@ const { join, resolve } = require('node:path');
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { exportFileIdentity, readExportDocument, readLibraryAsset, readEmbeddedContainer, publishExportFile, exportDigestFilename } = loaded.exports;
+        const { exportFileIdentity, readExportDocument, readLibraryAsset, readEmbeddedContainer, publishExportFile, contextFiles } = loaded.exports;
+        const exportDigestFilename = contextFiles('Context/').digest;
 
         const library = join(root, 'library'), destination = join(root, 'destination');
         await fs.mkdir(library); await fs.mkdir(join(destination, 'Context'), { recursive: true });

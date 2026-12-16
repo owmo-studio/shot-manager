@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { VideoShot } from '../../shared/shots';
-import { matchShotList, parseShotList, shotListFilename } from '../../shared/shotList';
+import { matchShotList, parseShotList, shotListName } from '../../shared/shotList';
 import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
 import { ErrorDialog } from './ErrorDialog';
@@ -10,7 +10,7 @@ interface Outcome { name: string; selected: number; hidden: number; missing: str
 const short = (reference: string) => reference.length > 12 ? reference.slice(0, 12) + '…' : reference;
 
 // Advanced → Select by Shot List replaces the Library selection with the clips a script names, usually from a Context
-// export's Context/shot-list.json, so an Export with media copies only those. It reads the picked file and nothing more:
+// export's shot-list.json, so an Export with media copies only those. It reads the picked file and nothing more:
 // it imports nothing and writes nothing.
 export function ShotListSelection({ shots, visibleIds, enabled, onSelect }: {
     shots: VideoShot[]; visibleIds: string[]; enabled: boolean; onSelect: (ids: string[]) => void;
@@ -33,7 +33,7 @@ export function ShotListSelection({ shots, visibleIds, enabled, onSelect }: {
             const file = await window.desktop.openShotList();
             if (!file) return;
             const references = parseShotList(file.text);
-            if (!references.length) throw new Error('The file names no shots. A Shot List lists clip fingerprints, as in ' + shotListFilename + '.');
+            if (!references.length) throw new Error('The file names no shots. A Shot List lists clip fingerprints, as in ' + shotListName + '.');
             const { shots, visibleIds, onSelect } = latest.current;
             const match = matchShotList(references, shots.map(shot => shot.id));
             const visible = new Set(visibleIds);

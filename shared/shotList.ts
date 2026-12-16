@@ -1,8 +1,10 @@
 // A Shot List names the clips a script uses, so they can be selected for an Export with media.
-// Context/shot-list.json is the documented form: { "shots": ["<fingerprint>", ...] }. Entries may also be
+// shot-list.json, beside the digest, is the documented form: { "shots": ["<fingerprint>", ...] }. Entries may also be
 // objects with an id, and a plain JSON array or plain text of fingerprints is accepted too.
 // Full 64-character fingerprints and prefixes of at least 8 characters are recognised.
-export const shotListFilename = 'Context/shot-list.json';
+export const shotListName = 'shot-list.json';
+// Its path in an Export with media. An Agent Context export from 0.18 keeps it at the top of the folder.
+export const shotListFilename = `Context/${shotListName}`;
 export const shotListSizeLimit = 1024 * 1024;
 const fingerprint = /^[a-f0-9]{8,64}$/;
 const loose = /\b[a-f0-9]{8,64}\b/g;
