@@ -230,7 +230,7 @@ export function ClipInspector({
                         role="tabpanel"
                         id="inspector-metadata-panel"
                         aria-labelledby="inspector-metadata-tab"
-                        className="attribute-panel mt-3 flex flex-1 flex-col"
+                        className="attribute-panel mt-2 flex flex-1 flex-col"
                     >
                         <AttributeFields shots={selectedShot ? [selectedShot] : []} onUpdated={onOrganizationUpdated} />
                     </section>

@@ -73,7 +73,7 @@ function PrimaryAudioToggle({ shots, submit, onInvalid }: Props) {
     </label>;
 }
 export function ClipGroupingFields(props: Props) {
-    return <div className="grid gap-4" data-clip-grouping>
+    return <div className="grid gap-2.5" data-clip-grouping>
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_3.25rem] gap-2">
             <FieldInput {...props} field="sequence" /><FieldInput {...props} field="shot" /><FieldInput {...props} field="take" />
         </div>

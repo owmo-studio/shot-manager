@@ -41,7 +41,7 @@ export function MultiClipInspector({ shots, onEject, onStop, onDelete, clipActio
             <button role="tab" aria-selected="true" aria-controls="multi-attributes-panel" id="multi-attributes-tab" className="flex-1 rounded-md bg-white/10 px-3 py-2 text-xs text-zinc-200">Attributes</button>
             <button role="tab" aria-selected="false" disabled title="Select one shot to view its data" className="flex-1 rounded-md px-3 py-2 text-xs text-zinc-600">Data</button>
         </div>
-        <section role="tabpanel" id="multi-attributes-panel" aria-labelledby="multi-attributes-tab" className="attribute-panel mt-3 flex flex-1 flex-col">
+        <section role="tabpanel" id="multi-attributes-panel" aria-labelledby="multi-attributes-tab" className="attribute-panel mt-2 flex flex-1 flex-col">
             <AttributeFields key={selectionKey} shots={shots} onUpdated={onOrganizationUpdated} />
         </section>
         </div>

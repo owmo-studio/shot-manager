@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- The inspector fits the default window on macOS again. Its rows are evenly spaced, 10 px apart, and the attributes sit a little closer to the tabs, so Clear and Revert no longer need an 8 px scroll at 1800 × 1118.
+
 ## 0.17.0 - 2026-12-16
 
 - **Identities have a four-letter code.** Each Identity keeps its readable name and gains a code, such as `OWMO`, for folder names. Shot Manager suggests the code from the name; change it under each Identity in Configuration. Codes are exactly four letters, A to Z, and no two Identities share one.
