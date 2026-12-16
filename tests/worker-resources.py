@@ -23,7 +23,7 @@ class ModelCleanup(unittest.TestCase):
         self.root = Path(tmp.name)
         self.resources = self.root / 'Resources'
         self.old = self.write('Whisper/ggml-base.en.bin', b'old checkpoint')
-        self.current = self.write('Whisper/' + setup.WHISPER_FILENAME, b'current checkpoint')
+        self.retired_whisper = self.write('Whisper/' + setup.WHISPER_FILENAME, b'whisper.cpp checkpoint')
         self.lut = self.write('LUT/sony-s709.cube', b'optional')
         self.notes = self.write('YAMNet/0/notes', b'keep')
         self.old_sound = self.write('YAMNet/0/saved_model.pb', b'old graph')
@@ -52,17 +52,18 @@ class ModelCleanup(unittest.TestCase):
                                       'config': layers[0], 'layers': layers[1:]}).encode())
 
     def run_installer(self, which='worker'):
-        # Stand in for the two pinned large downloads. Ollama uses real digests and manifests.
-        with patch.object(setup, 'install_small_en'), \
+        # Stand in for the pinned WhisperX environment and downloads. Ollama uses real digests and manifests.
+        with patch.object(setup, 'install_whisperx'), \
              patch.object(sys, 'argv', [str(script), which, '--destination', str(self.resources)]):
             setup.main()
 
     def test_failure_and_individual_install_preserve_old_models(self):
-        self.run_installer('small.en')
+        self.run_installer('whisperx')
         with patch.object(setup, 'install_ollama_model', side_effect=ValueError('bad checksum')):
             with self.assertRaisesRegex(ValueError, 'bad checksum'):
                 self.run_installer()
         self.assertTrue(self.old.exists())
+        self.assertTrue(self.retired_whisper.exists())
         self.assertTrue(self.old_sound.exists())
         self.assertTrue(self.retired_sound.exists())
 
@@ -86,12 +87,36 @@ class ModelCleanup(unittest.TestCase):
         other_blob.write_bytes(b'personal')
         self.run_installer()
         self.run_installer()  # verifies both retained Ollama models again
-        for path in [self.old, self.old_sound, self.retired_sound, alias, obsolete, obsolete_blob]:
+        for path in [self.old, self.retired_whisper, self.old_sound, self.retired_sound, alias, obsolete, obsolete_blob]:
             self.assertFalse(path.exists(), path)
-        for path in [self.current, self.lut, self.notes, *current]:
+        for path in [self.lut, self.notes, *current]:
             self.assertTrue(path.is_file(), path)
         self.assertEqual(other_blob.read_bytes(), b'personal')
         self.assertFalse((self.resources / 'YAMNet/1').exists(), 'The retired sound model folder is removed')
+
+    def test_whisperx_requires_uv_and_marks_an_unfinished_install(self):
+        record = self.write('WhisperX/installed.json', b'{"recipe": "whisperx-small.en-v1"}')
+        with patch.object(setup.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(SystemExit, 'brew install uv'):
+                setup.install_whisperx(self.resources / 'WhisperX')
+        self.assertTrue(record.exists(), 'Nothing changes without uv')
+        with patch.object(setup.shutil, 'which', return_value='/usr/bin/false'), \
+             patch.object(setup.subprocess, 'run', side_effect=setup.subprocess.CalledProcessError(1, 'uv')):
+            with self.assertRaises(setup.subprocess.CalledProcessError):
+                setup.install_whisperx(self.resources / 'WhisperX')
+        self.assertFalse(record.exists(), 'An interrupted install reads as missing')
+
+    def test_whisperx_environment_is_not_a_model_store(self):
+        python = self.resources / 'WhisperX/python/cpython/bin/python3.12'
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b'')
+        (self.resources / 'WhisperX/venv/bin').mkdir(parents=True)
+        (self.resources / 'WhisperX/venv/bin/python').symlink_to(python)
+        setup.prune_worker_models(self.resources)
+        self.assertFalse(self.old.exists(), 'The environment link does not block model cleanup')
+        self.assertFalse(self.retired_whisper.exists())
+        self.assertFalse((self.resources / 'Whisper').exists())
+        self.assertTrue(python.exists())
 
     def test_retired_sound_model_removed_without_touching_unknown_files(self):
         setup.prune_worker_models(self.resources)

@@ -136,10 +136,10 @@ async function sonySource(root, name, frames, seconds, value) {
         const variable = join(root, 'variable.mp4');
         await source(variable, 20, ['-vf', "setpts='N+floor(N/3)'", '-fps_mode', 'vfr', '-bf', '0']);
         const variableOutput = await check(variable, undefined, 20);
-        await loaded.exports.transcribe(variable, variable + '.json', {id:'a'.repeat(64)}, signal, () => {});
-        const result = JSON.parse(await fs.readFile(variable + '.json'));
-        assert.equal(result.outcome, 'empty');
-        assert.equal(result.durationMs, Math.round(26 * 1001 / 30));
+        // Analysis times its dialogue against this picture length.
+        const timing = await inspectProxySource(variable, signal);
+        const picture = Number.isFinite(timing.pictureStart) && timing.durationSeconds > 0 ? timing : await loaded.exports.packetPictureInterval(variable, signal);
+        assert.equal(Math.round(picture.durationSeconds * 1000), Math.round(26 * 1001 / 30));
         async function timestamps(path) {
             const { stdout } = await execute('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
                 'packet=pts_time', '-of', 'csv=p=0', path]);

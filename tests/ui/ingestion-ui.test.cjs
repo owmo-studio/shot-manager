@@ -629,7 +629,7 @@ if (!process.versions.electron) {
             const exportBase=publishedId;
             assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['Context','Media']);
             assert.ok(fs.readdirSync(join(root,'destination','Context','Frames',exportBase)).includes('thumb.jpg'),'Export copies the chosen thumbnail');
-            assert.deepEqual(fs.readdirSync(join(root,'destination','Context')).sort(),['Frames','Transcripts','digest.json']);
+            assert.deepEqual(fs.readdirSync(join(root,'destination','Context')).sort(),['Frames','Transcripts','Visual','digest.json']);
             assert.deepEqual(fs.readdirSync(join(root,'destination','Media')).sort(),['Metadata','Proxy',`${exportBase}.mp4`].sort());
             for(const [name,role] of [[`Media/${exportBase}.mp4`,'source.mp4'],[`Media/Proxy/${exportBase}.mov`,'proxy.mov'],[`Context/Transcripts/${exportBase}.json`,'transcript.json']]) assert.deepEqual(fs.readFileSync(join(root,'destination',name)),fs.readFileSync(join(root,'library',`${publishedId}.${role}`)));
             assert.ok(!fs.existsSync(join(root,'destination','Metadata')),'Export does not create a top-level Metadata folder');

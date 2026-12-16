@@ -304,7 +304,7 @@ export function ClipInspector({
 
 const sectionStyle = "rounded-lg border border-white/8 p-3";
 const sectionTitleStyle = "cursor-pointer font-medium text-zinc-300";
-// Words Whisper was less sure of are dimmed with a dotted underline. Hover shows the confidence.
+// Words the recognizer was less sure of are dimmed with a dotted underline. Hover shows the confidence.
 const lowConfidence = 0.5;
 
 function transcriptTime(ms: number) {

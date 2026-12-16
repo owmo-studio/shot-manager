@@ -8,7 +8,7 @@ import type { VideoShot } from '../shared/shots';
 import { inspectLibrary } from './library';
 import type { LibraryLocation } from './library';
 import { ShotScanner } from './scanner';
-import { verifyModel, workerRequirements } from './transcript';
+import { verifyWhisperXModels, workerRequirements, type WhisperXWorker } from './transcript';
 import type { ProcessingStore } from './libraryProcessing';
 import { checkWorkerPython } from './workerPython';
 import { TranscriptAnalyzer } from './transcriptAnalysis';
@@ -121,9 +121,8 @@ export class ProxyQueue {
     onProgressChanged?: () => void;
     onProcessed?: (location: LibraryLocation, id: string, published: boolean, kind: WorkerTask) => Promise<void>;
     readonly analyzer = new TranscriptAnalyzer();
-    private python?: string;
     private pythonCheckFailed = false;
-    private whisper?: {cli: string; model: string};
+    private whisperx?: WhisperXWorker;
     canProcess() { return this.workerEnabled; }
     lastCompletedTask?: string;
     private jobs: ProcessingJob[] = [];
@@ -139,16 +138,19 @@ export class ProxyQueue {
         const generation = this.enableGeneration;
         const requirements = await workerRequirements();
         const missing = [...requirements.missing];
-        if (generation !== this.enableGeneration) return {requirements, missing, python: undefined, pythonCheckFailed: false};
-        let python: string | undefined;
-        try { python = await checkWorkerPython(AbortSignal.timeout(16000)); }
-        catch (error) { missing.push('Worker Python: ' + (error instanceof Error ? error.message : String(error))); }
-        if (generation !== this.enableGeneration) return {requirements, missing, python, pythonCheckFailed: !python};
-        const [ollama, whisper] = await Promise.allSettled([this.analyzer.available(),
-            missing.includes('ggml-small.en.bin') ? Promise.resolve() : verifyModel(requirements.model, AbortSignal.timeout(60000))]);
+        if (generation !== this.enableGeneration) return {requirements, missing, pythonCheckFailed: false};
+        // WhisperX runs on its own Python. The Mac's Python matters only for running setup, so check it only when setup is needed.
+        let pythonCheckFailed = false;
+        if (!requirements.whisperx) {
+            try { await checkWorkerPython(AbortSignal.timeout(16000)); }
+            catch (error) { pythonCheckFailed = true; missing.push('Setup Python: ' + (error instanceof Error ? error.message : String(error))); }
+            if (generation !== this.enableGeneration) return {requirements, missing, pythonCheckFailed};
+        }
+        const [ollama, models] = await Promise.allSettled([this.analyzer.available(),
+            requirements.whisperx ? verifyWhisperXModels(requirements.whisperx.home, AbortSignal.timeout(60000)) : Promise.resolve()]);
         if (ollama.status === 'rejected' || !ollama.value) missing.push(this.analyzer.lastWarning ?? 'Ollama text and vision models');
-        if (whisper.status === 'rejected') missing.push('Whisper model checksum');
-        return {requirements, missing, python, pythonCheckFailed: !python};
+        if (models.status === 'rejected') missing.push(models.reason instanceof Error ? models.reason.message : 'WhisperX model checksum');
+        return {requirements, missing, pythonCheckFailed};
     }
     setWorkerEnabled(enabled: boolean): Promise<void> {
         if (this.checkedEnabled === enabled) return this.checking ?? Promise.resolve();
@@ -157,7 +159,7 @@ export class ProxyQueue {
         this.workerEnabled = false;
         this.missingRequirements = [];
         this.pythonCheckFailed = false;
-        this.python = undefined;
+        this.whisperx = undefined;
         this.jobs = [];
         this.onChange?.();
         const run = this.applyWorkerMode(enabled, generation);
@@ -172,13 +174,12 @@ export class ProxyQueue {
             return;
         }
         try {
-            const {requirements, missing, python, pythonCheckFailed} = await this.inspectCapabilities();
+            const {requirements, missing, pythonCheckFailed} = await this.inspectCapabilities();
             if (generation !== this.enableGeneration) return;
             this.missingRequirements = missing;
             this.pythonCheckFailed = pythonCheckFailed;
-            if (!missing.length && requirements.cli && python) {
-                this.python = python;
-                this.whisper = {cli: requirements.cli, model: requirements.model};
+            if (!missing.length && requirements.whisperx) {
+                this.whisperx = requirements.whisperx;
                 this.workerEnabled = true;
             }
         } catch (error) {
@@ -249,7 +250,7 @@ export class ProxyQueue {
             try {
                 current.controller.signal.throwIfAborted();
                 const completed = await store.process(location, shot, current.controller.signal, progress,
-                    () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisper, this.python);
+                    () => { current.claimed = true; notify(); }, this.encode, this.analyzer, this.whisperx);
                 if (completed) progress(100, current.stage);
                 await this.onProcessed?.(location, shot.id, completed, kind);
                 if (completed) this.lastCompletedTask = current.key;

@@ -9,13 +9,13 @@ Shot Manager is a macOS app for organizing footage in a local or NAS Library and
 - Shot Manager runs on macOS. Media inspection uses FFprobe; thumbnail generation and optional proxy playback use FFmpeg. Worker proxy encoding requires the `prores_ks` encoder and the scale filter’s `reset_sar` option.
 - To develop or package the app: Node.js 22.12 or later with npm.
 
-For a Worker, install the command-line dependencies in one Homebrew command. Worker setup uses the Python 3.9+ selected by your Terminal, including pyenv and virtual environments.
+For a Worker, install the command-line dependencies in one Homebrew command. Worker setup runs with the Python 3.9+ selected by your Terminal, including pyenv and virtual environments. It then uses uv to give WhisperX its own pinned Python 3.12 and packages inside the Resources folder, so transcription never depends on the Mac's Python.
 
 ```sh
-brew install ffmpeg whisper.cpp ollama
+brew install ffmpeg uv ollama
 ```
 
-The Worker model setup below provisions Whisper for dialogue and Ollama models for text and video frames.
+The Worker model setup below provisions WhisperX for dialogue (about 1.8 GB with its models) and Ollama models for text and video frames.
 
 Homebrew tools are shared by both builds. Use the model setup command for the build you run. [Development](#development) · [Installed app](#install)
 
@@ -125,7 +125,7 @@ The digest's `roleLegend` carries these definitions, and `conventions.roles` tel
 
 When moving from RC24, quit Shot Manager on all Macs first. Run the offline `scripts/migrate-shot-metadata.py` once with `--library /path/to/library` and once per existing Mac with `--profile "$HOME/Library/Application Support/shot-manager/Shot Manager Cache"`. The default is a dry run; add `--apply --backup-parent /path/to/scratch` to back up the original JSON and publish the reviewed changes. The packaged app includes the same script in Contents/Resources. Group becomes Shot verbatim, Sequence and Take are initially blank, and no media or Analysis outputs need rebuilding. Existing export folders are not migrated.
 
-Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and checks the picture every half second. The Worker compares small previews in memory and picks the middle frame of each visually similar run. It saves at most one local JPEG per second of footage for Ollama, preferring the longer run when two land in the same second. There is no special opening or closing sample. Whisper aligns spoken dialogue to the picture. Ollama describes individual frames. The local text model nominates search terms separately from dialogue and visual observations. It then scores each term against the cited evidence on a common scale. Up to ten entries scoring 4 or 5 are selected across both sources. Selection happens before compound entries are split into searchable words and merged into the shot’s tags. Filler words such as "and", "in" or "the" are left out when an entry is split. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
+Analysis uses the proxy. It extracts the left channel of the first audio stream at its existing rate and checks the picture every half second. The Worker compares small previews in memory and picks the middle frame of each visually similar run. It saves at most one local JPEG per second of footage for Ollama, preferring the longer run when two land in the same second. There is no special opening or closing sample. WhisperX transcribes the dialogue with Whisper small.en and force-aligns each word's start and end to the audio. Ollama describes individual frames. The local text model nominates search terms separately from dialogue and visual observations. It then scores each term against the cited evidence on a common scale. Up to ten entries scoring 4 or 5 are selected across both sources. Selection happens before compound entries are split into searchable words and merged into the shot’s tags. Filler words such as "and", "in" or "the" are left out when an entry is split. Library search uses those tags. The Insights JSON retains the timed evidence, including observations that yielded no tag. Audio, images and intermediate recognizer files are temporary on the Worker.
 
 Media Readiness requires both the proxy and completed Analysis. No audio, no dialogue, or completion with warnings can all be ready. A failed stage holds that shot’s Export. Retry reuses valid stage results. Other ready shots can export while it waits.
 
@@ -164,7 +164,7 @@ Select Library shots and click **Export** beside **Commit** to choose a destinat
   Context/                 for an editing agent
     digest.json            summary of every exported shot
     Transcripts/
-      <fingerprint>.json   full Whisper output, copied unchanged from the Library
+      <fingerprint>.json   full transcript with word start and end times, copied unchanged from the Library
     Frames/
       <fingerprint>/
         thumb.jpg          the clip’s chosen thumbnail

@@ -16,7 +16,7 @@ import { readLibraryAsset, readLibraryMetadata, type LibraryLocation } from './l
 import type { TranscriptAnalyzer } from './transcriptAnalysis';
 import { analyzeShot, proxyIdentity, type Insights } from './shotAnalysis';
 import { createAnalysisScratch, clearAnalysisScratch } from './analysisScratch';
-import { transcriptSizeLimit, validateTranscript, type TranscriptResult } from './transcript';
+import { transcriptSizeLimit, validateTranscript, type TranscriptResult, type WhisperXWorker } from './transcript';
 import { encodeProxy, minimumFreeBytes } from './proxies';
 import { closeReadOnly } from './fileHandles';
 
@@ -165,7 +165,7 @@ export class ProcessingStore {
     }
 
     async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number, stage?: string) => void,
-        claimed: () => void, encode: typeof encodeProxy, analyzer?: TranscriptAnalyzer, whisper?: { cli: string; model: string }, python?: string) {
+        claimed: () => void, encode: typeof encodeProxy, analyzer?: TranscriptAnalyzer, whisperx?: WhisperXWorker) {
         const token = randomUUID();
         const source = join(location.path, shot.relativePath);
         const target = join(location.path, prefix(shot.id, this.kind) + '.' + token + '.partial');
@@ -212,7 +212,7 @@ export class ProcessingStore {
             combined.throwIfAborted();
             await this.validate(location);
             if (this.kind === 'analysis') {
-                if (!analyzer || !whisper || !python) throw new Error('Analysis Worker unavailable.');
+                if (!analyzer || !whisperx) throw new Error('Analysis Worker unavailable.');
                 const proxy = join(location.path, shot.id + '.proxy.mov');
                 const identity = await proxyIdentity(proxy);
                 scratch = await createAnalysisScratch();
@@ -263,7 +263,7 @@ export class ProcessingStore {
                     }
                 };
                 const report = await analyzeShot({id: shot.id, input: proxy, identity, previous, transcript, scratch, audioOnly: shot.mediaKind === 'audio',
-                    analyzer, whisper, signal: combined, publish, progress: (n, label) => { percent = n; stage = label; progress(n, label); }});
+                    analyzer, whisperx, signal: combined, publish, progress: (n, label) => { percent = n; stage = label; progress(n, label); }});
                 await readLibraryMetadata(location, shot.id);
                 combined.throwIfAborted();
                 if (!await whileClaimed(() => this.change(location, shot.id, 'merge-tags', token, JSON.stringify(report.synthesis!.result!.tags),

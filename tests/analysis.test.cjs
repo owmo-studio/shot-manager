@@ -162,7 +162,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         queue = new IngestQueue(scanner,async()=>library,inspect,undefined,worker);
         catalogue = new LibraryCatalogue(scanner,async()=>library,inspect,queue,undefined,undefined,undefined,undefined,undefined,worker,async()=>true);
         let calls=0, frames=0, probes=0, capable=false, fail=true;
-        worker.inspectCapabilities = async () => { probes++; return {python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'},missing:capable ? [] : ['YAMNet']}; };
+        worker.inspectCapabilities = async () => { probes++; return {requirements:{whisperx:{python:'unused',script:'unused',home:'unused'}},missing:capable ? [] : ['WhisperX']}; };
         const warnings=[];
         worker.onRequirementsWarning = message => warnings.push(message);
         let interrupted, framePath;
@@ -315,7 +315,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         vision.describeFrame = async path => { if(path.endsWith('000001.jpg')) throw Error('Unreadable sample'); return {description:'White field',shotType:'detail'}; };
         vision.summarize = async () => ({findings:[],tags:[]});
         const warningsOnly = await mod.exports.analyzeShot({input:video,id,identity:await mod.exports.proxyIdentity(video),
-            scratch:samples,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            scratch:samples,analyzer:vision,whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.equal(warningsOnly.status,'complete-with-warnings');
         assert.match(warningsOnly.warnings[0],/1500 ms: Unreadable sample/);
@@ -327,7 +327,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         delete rc26.synthesis;
         const resumed = await mod.exports.analyzeShot({input:video,id,identity:rc26.proxyIdentity,
             scratch:await fs.mkdtemp(join(root,'rc26-resume-')),previous:rc26,analyzer:vision,
-            whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
+            whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
         assert.deepEqual(resumed.visual, savedVisual,
             'RC26 visual evidence is retained with its original sampling method');
         // A partial checkpoint may parse correctly but contain unusable timed evidence.
@@ -337,7 +337,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         delete broken.synthesis;
         const retry = await mod.exports.analyzeShot({input:video,id,identity:broken.proxyIdentity,
             scratch:await fs.mkdtemp(join(root,'retry-samples-')),previous:broken,analyzer:vision,
-            whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
+            whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
         assert.deepEqual(retry.visual.result.frames, warningsOnly.visual.result.frames,
             'Retry replaces a visual checkpoint that would fail export validation');
         // A 14-minute proxy exceeds the old FFmpeg expression depth. Hold the
@@ -354,7 +354,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         const exposureReport = await mod.exports.analyzeShot({input:exposureVideo,id,identity:await mod.exports.proxyIdentity(exposureVideo),
             scratch:await fs.mkdtemp(join(root,'exposure-')),analyzer:{modelIdentity:()=> 'fixture',
                 describeFrame:async()=>({description:'Grey field',shotType:'detail'}),summarize:async()=>({findings:[],tags:[]})},
-            whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
+            whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,publish:async()=>{},progress:()=>{}});
         assert.deepEqual(exposureReport.visual.result.frames.map(frame=>frame.sampleSpanMs), [[0,1500],[2000,2500]]);
         // A pan begins between whole seconds, then changes on every half-second check.
         const panVideo = join(root, 'pan.mov'), panScratch = await fs.mkdtemp(join(root, 'pan-'));
@@ -363,7 +363,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             '-c:v','libx264',panVideo]);
         vision.describeFrame = async () => ({description:'Pan fixture',shotType:'detail'});
         const panReport = await mod.exports.analyzeShot({input:panVideo,id,identity:await mod.exports.proxyIdentity(panVideo),
-            scratch:panScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            scratch:panScratch,analyzer:vision,whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.deepEqual(panReport.visual.result.frames.map(frame => [frame.timeMs,frame.sampleSpanMs]),
             [[500,[0,1000]],[1500,[1500,1500]],[2000,[2000,2000]],[3500,[3000,3500]]]);
@@ -375,7 +375,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             return {description:'Test frame',shotType:'detail'};
         };
         const longReport = await mod.exports.analyzeShot({input:longVideo,id,identity:await mod.exports.proxyIdentity(longVideo),
-            scratch:longScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            scratch:longScratch,analyzer:vision,whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.equal(longReport.status, 'complete');
         assert.deepEqual(longReport.visual.result.frames.map(frame => frame.timeMs),
@@ -390,7 +390,7 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
         await ffmpeg('ffmpeg', ['-v','error','-f','lavfi','-i','color=blue:s=32x32:r=2:d=1800',
             '-c:v','libx264',staticClip]);
         const staticReport = await mod.exports.analyzeShot({input:staticClip,id,identity:await mod.exports.proxyIdentity(staticClip),
-            scratch:staticScratch,analyzer:vision,whisper:{cli:'unused',model:'unused'},signal:new AbortController().signal,
+            scratch:staticScratch,analyzer:vision,whisperx:{python:'unused',script:'unused',home:'unused'},signal:new AbortController().signal,
             publish:async()=>{},progress:()=>{}});
         assert.deepEqual(staticReport.visual.result.frames,Array.from({length:120}, (_, i) =>
             ({timeMs:i * 15000 + 7500,sampleSpanMs:[i * 15000,i * 15000 + 14500],description:'Test frame',shotType:'detail'})));

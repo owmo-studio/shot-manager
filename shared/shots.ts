@@ -124,7 +124,8 @@ export interface WorkspaceRestore {
 
 export interface ShotChange { revision: number; vocabularyRevision: number }
 
-// A transcript sentence for reading in the inspector. Word confidence is Whisper's, from 0 to 1.
+// A transcript sentence for reading in the inspector. Word confidence is from 0 to 1: WhisperX's alignment
+// score, or whisper.cpp's token probability for transcripts made before 0.15.
 export interface TranscriptLine {
     startMs: number;
     text: string;

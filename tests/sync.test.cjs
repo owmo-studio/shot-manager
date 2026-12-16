@@ -35,9 +35,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
             await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
             const result = loaded.exports.emptyTranscript(id, 100);
-            if (id === ids[0]) Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+            // Transcripts made by whisper.cpp before 0.15 stay exportable.
+            if (id === ids[0]) Object.assign(result, { recipe: 'small.en-dtw-v1', model: 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', outcome: 'speech', executableSha256: 'a'.repeat(64),
                 recognition: { transcription: [{ text: 'Hello', tokens: [{ text: ' Hello', t_dtw: 1 }] }] } });
-            else Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+            else Object.assign(result, { recipe: 'small.en-dtw-v1', model: 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', outcome: 'speech', executableSha256: 'a'.repeat(64),
                 recognition: { transcription: [{ text: '[BLANK_AUDIO]', tokens: [{ text: ' [BLANK_AUDIO]', t_dtw: 1 }] }] } });
             await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
             // The first clip has a playable proxy, so its frame images can be extracted.
@@ -192,7 +193,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(await fs.readFile(blankSrt,'utf8'),oldSrt,'Re-export skips an existing subtitle');
         const emptyName = ids[1] + '.transcript.json';
         const noAudio = loaded.exports.emptyTranscript(ids[1], 100);
-        const noWords = {...noAudio, executableSha256:'a'.repeat(64), recognition:{transcription:[]}};
+        const noWords = {...noAudio, recognizerVersion:'whisperx 3.8.6', recognition:{engine:'whisperx', version:'3.8.6', segments:[]}};
         for (const result of [noAudio, noWords]) {
             await fs.writeFile(join(library, emptyName), JSON.stringify(result));
             const manifestBefore = await fs.stat(metadataFile);
@@ -433,8 +434,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await fs.copyFile(join(library,ids[0]+'.thumb.jpg'),join(library,id+'.thumb.jpg'));
             await loaded.exports.encodeProxy(source,join(library,id+'.proxy.mov'),shot,signal,()=>{});
             if (scenario === 'unreadable' || scenario === 'vfr-clockless') {
-                await loaded.exports.transcribe(source,sidecar,shot,signal,()=>{});
-                assert.equal(JSON.parse(await fs.readFile(sidecar)).outcome,'empty');
+                await fs.writeFile(sidecar,JSON.stringify(loaded.exports.emptyTranscript(id,1000)));
             } else {
                 const speech = JSON.parse(original.get(ids[0]+'.transcript.json'));
                 await fs.writeFile(sidecar,JSON.stringify({...speech,fingerprint:id,durationMs:1000}));

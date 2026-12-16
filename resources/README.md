@@ -15,16 +15,16 @@ For development, run setup from the repository root. For an installed app, run i
 | Optional Sony LUT | `python3 scripts/setup-resources.py sony-lut` | `python3 "/Applications/Shot Manager.app/Contents/Resources/setup-resources.py" sony-lut --installed` |
 | Optional Apple LUT | Copy `apple-log-rec709.cube` into `resources/luts/` | Choose **Advanced → Open Resources Folder** and copy `apple-log-rec709.cube` into `LUT/` |
 
-Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. For a custom profile, pass `worker --destination "/path/to/Resources"`. To install just one model, substitute its target from the table for `worker`. For an individual target, `--destination` points directly to its resource directory, such as `Resources/Whisper` or `Resources/Ollama`.
+Development resources live in the checkout’s `resources/` folder. The standard installed app uses `~/Library/Application Support/shot-manager/Resources/`. For a custom profile, pass `worker --destination "/path/to/Resources"`. To install just one model, substitute its target from the table for `worker`. For an individual target, `--destination` points directly to its resource directory, such as `Resources/WhisperX` or `Resources/Ollama`.
 
 | Model target | Location under Resources | Purpose |
 | --- | --- | --- |
-| `small.en` | `Whisper/ggml-small.en.bin` | Timed English dialogue |
+| `whisperx` | `WhisperX/` | English dialogue with word start and end times: a pinned Python 3.12 environment (`python/`, `venv/`), faster-whisper small.en and the wav2vec2 alignment model (`models/`). Requires `uv` |
 | `qwen3:4b-instruct` | `Ollama/` | Text analysis and tag suggestions |
 | `qwen3-vl:4b-instruct` | `Ollama/` | Sampled frame descriptions |
 
-The script verifies the Whisper checkpoint and the blobs for each Ollama manifest. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
+The script installs WhisperX from the hash-pinned `scripts/whisperx-requirements.txt`, verifies the WhisperX model files, and verifies the blobs for each Ollama manifest. Deleting `WhisperX/` removes WhisperX completely. It uses a private loopback Ollama server to pull missing Ollama models. [Worker dependencies](../README.md#requirements)
 
-After the full `worker` install verifies every required model, it removes obsolete `ggml-*.bin` Whisper checkpoints, the known model files of the retired YAMNet sound classifier, and superseded Ollama library tags in Shot Manager’s model store. Ollama retains weights shared with current models. Setup prints what it removes. Optional LUTs and the personal Ollama store are outside the cleanup scope. Single-resource installs skip cleanup.
+After the full `worker` install verifies every required model, it removes the obsolete `ggml-*.bin` whisper.cpp checkpoints that transcribed dialogue before 0.15, the known model files of the retired YAMNet sound classifier, and superseded Ollama library tags in Shot Manager’s model store. Ollama retains weights shared with current models. Setup prints what it removes. Optional LUTs and the personal Ollama store are outside the cleanup scope. Single-resource installs skip cleanup.
 
 For viewing LUTs, use a 3D `.cube` table with a 0–1 input range and up to 65 points per axis. Restart Shot Manager after installing the file. Development builds also look in the active profile’s installed `Resources/LUT/` folder if the checkout has no usable LUT for that profile.
