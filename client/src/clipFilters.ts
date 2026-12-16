@@ -8,22 +8,22 @@ export interface StatusContext { mode: 'import' | 'library'; transfers: Map<stri
 
 export interface ClipFilters {
     search: string;
-    identity: string;
-    projects: string[];
+    brand: string;
+    productions: string[];
     devices: string[];
     tags: string[];
     statuses: CardStatus[];
 }
-export const emptyClipFilters = (): ClipFilters => ({ search: '', identity: '', projects: [], devices: [], tags: [], statuses: [] });
-export type Facet = 'identity' | 'projects' | 'devices' | 'tags' | 'statuses';
+export const emptyClipFilters = (): ClipFilters => ({ search: '', brand: '', productions: [], devices: [], tags: [], statuses: [] });
+export type Facet = 'brand' | 'productions' | 'devices' | 'tags' | 'statuses';
 // Matches the panel's top-to-bottom order: each facet's options reflect only the choices above it.
-const cascadeOrder: Facet[] = ['identity', 'projects', 'tags', 'statuses', 'devices'];
-export const UNASSIGNED_IDENTITY = '\u0000unassigned';
+const cascadeOrder: Facet[] = ['brand', 'productions', 'tags', 'statuses', 'devices'];
+export const UNASSIGNED_BRAND = '\u0000unassigned';
 export function facetValues(shot: VideoShot, facet: Facet, context?: StatusContext): string[] {
     if (facet === 'statuses') return context ? [cardStatus(shot, context.mode, context.transfers.get(shot.id))] : [];
     const data = shot.organization;
-    if (facet === 'identity') return [data?.identity || UNASSIGNED_IDENTITY];
-    if (facet === 'projects') return data?.project ? [data.project] : [];
+    if (facet === 'brand') return [data?.brand || UNASSIGNED_BRAND];
+    if (facet === 'productions') return data?.production ? [data.production] : [];
     if (facet === 'devices') return [deviceLabel(shot.metadata.device, true) ?? 'Unknown'];
     return data?.tags ?? [];
 }
@@ -32,7 +32,7 @@ function searchForm(text: string) {
 }
 function searchableText(shot: VideoShot) {
     const data = shot.organization;
-    return [shot.filename, data?.scene, data?.sequence, data?.shot, data?.take, data?.camera, data?.project, ...(data?.tags ?? [])].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
+    return [shot.filename, data?.scene, data?.sequence, data?.shot, data?.take, data?.camera, data?.production, ...(data?.tags ?? [])].filter(Boolean).join(' ').normalize('NFC').toLowerCase();
 }
 
 export function clipQueryDataChanged(previous: VideoShot, current: VideoShot) {
@@ -52,9 +52,9 @@ export function matchesClipFilters(shot: VideoShot, filters: ClipFilters, except
         const folded = searchForm(text);
         if (!words.every(word => text.includes(word) || folded.includes(searchForm(word)))) return false;
     }
-    return (['identity', 'projects', 'devices', 'tags', 'statuses'] as const).every(facet => {
+    return (['brand', 'productions', 'devices', 'tags', 'statuses'] as const).every(facet => {
         if (facet === except) return true;
-        const selected: string[] = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet] ?? [];
+        const selected: string[] = facet === 'brand' ? (filters.brand ? [filters.brand] : []) : filters[facet] ?? [];
         return !selected.length || facetValues(shot, facet, context).some(value => selected.includes(value));
     });
 }
@@ -63,14 +63,14 @@ export function filterOptions(shots: VideoShot[], filters: ClipFilters, facet: F
     // Search narrows results independently; only earlier facets shape options.
     const upstream = { ...filters, search: '' };
     for (const field of cascadeOrder.slice(cascadeOrder.indexOf(facet))) {
-        if (field === 'identity') upstream.identity = '';
+        if (field === 'brand') upstream.brand = '';
         else upstream[field] = [];
     }
     for (const shot of shots) {
         if (!matchesClipFilters(shot, upstream, undefined, context)) continue;
         for (const value of new Set(facetValues(shot, facet, context))) counts.set(value, (counts.get(value) ?? 0) + 1);
     }
-    const selected: string[] = facet === 'identity' ? (filters.identity ? [filters.identity] : []) : filters[facet] ?? [];
+    const selected: string[] = facet === 'brand' ? (filters.brand ? [filters.brand] : []) : filters[facet] ?? [];
     for (const value of selected) if (!counts.has(value)) counts.set(value, 0);
     // Statuses keep their severity order; other facets sort by name.
     if (facet === 'statuses') return [...counts].sort(([a], [b]) => cardStatusOrder.indexOf(a as CardStatus) - cardStatusOrder.indexOf(b as CardStatus));

@@ -91,16 +91,16 @@ if (!process.versions.electron) {
                         sampleBytes: 262144,
                         sampledBytes: 100,
                     },
-                    organization: { identity: null, project: null, scene: "", tags: [], notes: "" },
+                    organization: { brand: null, production: null, scene: "", tags: [], notes: "" },
                 })),
             };
             ipcMain.handle("fixture:sources", () => sources);
             ipcMain.handle("fixture:shots", () => collection);
             const vocabulary = {
-                identity: ["acme", "studio"],
+                brand: ["acme", "studio"],
                 series: [],
-                project: ["demo-project"],
-                links: { identities: { acme: { code: "ACME" }, studio: { code: "STUD" } }, series: {}, projects: {}, mixedProjects: [] },
+                production: ["demo-production"],
+                links: { brands: { acme: { code: "ACME" }, studio: { code: "STUD" } }, series: {}, productions: {}, mixedProductions: [] },
                 tags: [
                     "music",
                     "music/edm",
@@ -117,9 +117,9 @@ if (!process.versions.electron) {
                 clips: collection.shots.flatMap((shot) => {
                     const data = shot.organization;
                     const removed = {
-                        identity: data.identity && removals.identity.includes(data.identity) ? [data.identity] : [],
+                        brand: data.brand && removals.brand.includes(data.brand) ? [data.brand] : [],
                         series: data.series && removals.series.includes(data.series) ? [data.series] : [],
-                        project: data.project && removals.project.includes(data.project) ? [data.project] : [],
+                        production: data.production && removals.production.includes(data.production) ? [data.production] : [],
                         tags: data.tags.filter((value) => removals.tags.includes(value)),
                     };
                     return Object.values(removed).some((values) => values.length)
@@ -149,12 +149,12 @@ if (!process.versions.electron) {
                         ...shot,
                         organization: {
                             ...shot.organization,
-                            identity: removals.identity.includes(shot.organization.identity)
+                            brand: removals.brand.includes(shot.organization.brand)
                                 ? null
-                                : shot.organization.identity,
-                            project: removals.project.includes(shot.organization.project)
+                                : shot.organization.brand,
+                            production: removals.production.includes(shot.organization.production)
                                 ? null
-                                : shot.organization.project,
+                                : shot.organization.production,
                             tags: shot.organization.tags.filter((value) => !removals.tags.includes(value)),
                             ...(shot.organization.series && removals.series?.includes(shot.organization.series) ? { series: undefined } : {}),
                         },
@@ -164,9 +164,9 @@ if (!process.versions.electron) {
                     revision: collection.revision,
                     vocabularyRevision: collection.revision,
                 });
-                for (const field of ["identity", "series", "project", "tags"])
+                for (const field of ["brand", "series", "production", "tags"])
                     vocabulary[field] = vocabulary[field].filter((value) => !removals[field].includes(value));
-                for (const name of removals.identity) delete vocabulary.links.identities[name];
+                for (const name of removals.brand) delete vocabulary.links.brands[name];
                 return { vocabulary, collection };
             });
             const currentVocabulary = () => ({
@@ -181,7 +181,7 @@ if (!process.versions.electron) {
                     failedEdit = { ids, action };
                     throw new Error("Synthetic save failure");
                 }
-                if (["identity", "series", "project"].includes(action.field))
+                if (["brand", "series", "production"].includes(action.field))
                     action = {
                         ...action,
                         value:
@@ -197,7 +197,7 @@ if (!process.versions.electron) {
                         if (!shot.editable) throw new Error("Locked");
                         const data = structuredClone(shot.organization);
                         if (action.field === "all")
-                        { Object.assign(data, { identity: null, project: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" }); delete data.primaryAudio; delete data.role; }
+                        { Object.assign(data, { brand: null, production: null, scene: "", sequence: '', take: null, shot: '', camera: '', rank: null, tags: [], notes: "" }); delete data.primaryAudio; delete data.role; }
                         else if (action.field === 'rank') data.rank = action.value || null;
                         else if (action.field === 'primaryAudio') { if (action.value) data.primaryAudio = true; else delete data.primaryAudio; }
                         else if (action.field === 'role') { if (action.value) data.role = action.value; else delete data.role; }
@@ -207,7 +207,7 @@ if (!process.versions.electron) {
                             if (action.operation === "add") data.series = action.value;
                             else if (action.operation === "clear" || data.series === action.value) delete data.series;
                         }
-                        else if (action.field === "identity" || action.field === "project") {
+                        else if (action.field === "brand" || action.field === "production") {
                             if (action.operation === "add") data[action.field] = action.value;
                             else if (data[action.field] === action.value) data[action.field] = null;
                         } else
@@ -248,9 +248,9 @@ if (!process.versions.electron) {
             let failReset = false;
             const localSummary = () => ({
                 ...cache,
-                options: vocabulary.identity.length + vocabulary.project.length + vocabulary.tags.length,
-                identities: vocabulary.identity.length,
-                projects: vocabulary.project.length,
+                options: vocabulary.brand.length + vocabulary.production.length + vocabulary.tags.length,
+                brands: vocabulary.brand.length,
+                productions: vocabulary.production.length,
                 tags: vocabulary.tags.length,
                 records: 6,
                 fingerprints: 6,
@@ -388,36 +388,36 @@ if (!process.versions.electron) {
             await js(`(() => { const input=document.querySelector('[aria-label="Search shots"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,''); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
             await wait(`document.querySelectorAll('[data-shot-card]').length===6 && document.querySelector('[aria-label="Search shots"]').value===''`);
             await push(originals.map((shot, index) => ({ ...shot, organization: { ...shot.organization,
-                identity: index < 2 ? null : 'Example', project: index < 3 ? 'Tour' : 'Build', tags: index < 3 ? ['studio'] : ['outside'],
+                brand: index < 2 ? null : 'Example', production: index < 3 ? 'Tour' : 'Build', tags: index < 3 ? ['studio'] : ['outside'],
             } })));
-            await js(`(() => { const select=document.querySelector('[aria-label="Filter by Identity"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,Array.from(select.options).find(o=>o.textContent.startsWith('Unassigned')).value); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+            await js(`(() => { const select=document.querySelector('[aria-label="Filter by Brand"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,Array.from(select.options).find(o=>o.textContent.startsWith('Unassigned')).value); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
             await wait(`document.querySelectorAll('[data-shot-card]').length===2`);
             const reapplyDisabled = () => js(`document.querySelector('[aria-label="Refresh search and filters"]').disabled`);
             assert.equal(await reapplyDisabled(), true, 'A fresh query dims Reapply');
             await inspect(1);
             await push(collection.shots.map((shot, index) => index === 0
-                ? { ...shot, organization: { ...shot.organization, identity: 'Example' } } : shot));
+                ? { ...shot, organization: { ...shot.organization, brand: 'Example' } } : shot));
             assert.deepEqual(await selected(), [1], 'An edited clip stays selected in the Unassigned worklist');
             assert.equal(await js(`document.querySelectorAll('[data-shot-card]').length`), 2);
             await wait(`!document.querySelector('[aria-label="Refresh search and filters"]').disabled`);
             await click('Refresh search and filters');
             await wait(`document.querySelectorAll('[data-shot-card]').length===1 && !document.querySelector('[aria-label="Inspect Clip 1.mp4"]')`);
             assert.equal(await reapplyDisabled(), true, 'Reapply dims again after rerunning the query');
-            assert.equal(collection.shots[0].organization.identity, 'Example', 'Reapply keeps the local edit');
+            assert.equal(collection.shots[0].organization.brand, 'Example', 'Reapply keeps the local edit');
             await click('Clear filters');
-            await click('Choose filter project');
-            await click('Filter by project: Tour');
-            await wait(`document.querySelectorAll('[data-shot-card]').length===3 && !!document.querySelector('[aria-label="Remove project filter Tour"]')`);
-            await js(`(() => { const input=document.querySelector('[aria-label="Find filter project"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Never create this'); input.dispatchEvent(new Event('input',{bubbles:true})); input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); })()`);
-            assert.equal(await js(`document.querySelectorAll('[aria-label="Selected filter project"] > li').length`),1,'Typing an unknown option creates no filter or metadata');
-            await click('Choose filter project');
-            await click('Remove project filter Tour');
+            await click('Choose filter production');
+            await click('Filter by production: Tour');
+            await wait(`document.querySelectorAll('[data-shot-card]').length===3 && !!document.querySelector('[aria-label="Remove production filter Tour"]')`);
+            await js(`(() => { const input=document.querySelector('[aria-label="Find filter production"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Never create this'); input.dispatchEvent(new Event('input',{bubbles:true})); input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); })()`);
+            assert.equal(await js(`document.querySelectorAll('[aria-label="Selected filter production"] > li').length`),1,'Typing an unknown option creates no filter or metadata');
+            await click('Choose filter production');
+            await click('Remove production filter Tour');
             await wait(`document.querySelectorAll('[data-shot-card]').length===6`);
             await click('Choose filter tags');await click('Filter by tags: studio');
             await wait(`document.querySelectorAll('[data-shot-card]').length===3 && !!document.querySelector('[aria-label="Remove tags filter studio"]')`);
-            await click('Choose filter project');await click('Filter by project: Build');
-            await js(`(() => { const select=document.querySelector('[aria-label="Filter by Identity"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,Array.from(select.options).find(o=>o.textContent.startsWith('Unassigned')).value); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
-            await wait(`document.querySelector('[aria-label="Choose filter tags"]').disabled && document.querySelector('[aria-label="Choose filter project"]').disabled`);
+            await click('Choose filter production');await click('Filter by production: Build');
+            await js(`(() => { const select=document.querySelector('[aria-label="Filter by Brand"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,Array.from(select.options).find(o=>o.textContent.startsWith('Unassigned')).value); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+            await wait(`document.querySelector('[aria-label="Choose filter tags"]').disabled && document.querySelector('[aria-label="Choose filter production"]').disabled`);
             assert.equal(await js(`document.querySelector('[aria-label="Remove tags filter studio"]').disabled`),false,'An incompatible selection can still be cleared');
             await click('Remove tags filter studio');
             await click('Clear filters');await push(originals);
@@ -456,7 +456,7 @@ if (!process.versions.electron) {
                 ...collection.shots[0],
                 id: "f".repeat(64),
                 fingerprint: { ...collection.shots[0].fingerprint, value: "f".repeat(64) },
-                organization: { identity: null, project: null, scene: "", tags: [], notes: "" },
+                organization: { brand: null, production: null, scene: "", tags: [], notes: "" },
             };
             await push([samePathReplacement, ...collection.shots.slice(1)]);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
@@ -473,48 +473,48 @@ if (!process.versions.electron) {
                 `document.querySelector('[aria-label="Library location"]').textContent.includes('Library Not Configured')`,
             );
             await click("Configuration");
-            await wait(`!!document.querySelector('dialog[open] [aria-label="Identity options"]')`);
-            await wait(`!!document.querySelector('[aria-label="Delete Identity option acme"]')`);
+            await wait(`!!document.querySelector('dialog[open] [aria-label="Brand options"]')`);
+            await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('dialog h3')).map(e=>e.textContent)`), [
-                "Identity",
+                "Brand",
                 "Series",
-                "Project",
+                "Production",
                 "Cache Summary",
             ]);
             assert.equal(
-                await js(`getComputedStyle(document.querySelector('[aria-label="Identity options"]')).height`),
+                await js(`getComputedStyle(document.querySelector('[aria-label="Brand options"]')).height`),
                 "192px",
             );
-            assert.match(await js(`document.querySelector('[aria-label="Code for acme"]').value`), /^[A-Z]{4}$/, 'Each Identity shows its code');
+            assert.match(await js(`document.querySelector('[aria-label="Code for acme"]').value`), /^[A-Z]{4}$/, 'Each Brand shows its code');
             assert.ok(
                 await js(
                     `document.querySelector('[aria-label="Configured Library location"]').getBoundingClientRect().left > Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Set Library Location').getBoundingClientRect().right`,
                 ),
             );
-            await click("Delete Identity option acme");
-            assert.ok(vocabulary.identity.includes("acme"), "Deletion is staged until Save");
+            await click("Delete Brand option acme");
+            assert.ok(vocabulary.brand.includes("acme"), "Deletion is staged until Save");
             await js(
                 `Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Cancel').click()`,
             );
             await wait(`!document.querySelector('dialog[open]')`);
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Delete Identity option acme"]')`);
-            await click("Delete Identity option acme");
-            await click("Delete Project option demo-project");
+            await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
+            await click("Delete Brand option acme");
+            await click("Delete Production option demo-production");
             const organizationBeforeSave = collection.shots.map((shot) => structuredClone(shot.organization));
             failOptionsSave = true;
             await click("Save configuration");
             await wait(`document.querySelector('dialog [role="alert"]')?.textContent.includes('Could not save')`);
             assert.equal(
-                await js(`!!document.querySelector('[aria-label="Delete Identity option acme"]')`),
+                await js(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`),
                 false,
                 "Failure retains staged deletions",
             );
             await click("Save configuration");
             await wait(`!document.querySelector('dialog[open]')`);
             assert.equal(optionSaves, 1);
-            assert.ok(!vocabulary.identity.includes("acme"));
-            assert.ok(!vocabulary.project.includes("demo-project"));
+            assert.ok(!vocabulary.brand.includes("acme"));
+            assert.ok(!vocabulary.production.includes("demo-production"));
             assert.ok(vocabulary.tags.includes("topic-00"));
             assert.deepEqual(
                 collection.shots.map((shot) => shot.organization),
@@ -522,7 +522,7 @@ if (!process.versions.electron) {
                 "Configuration never changes clip information",
             );
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Delete Identity option studio"]')`);
+            await wait(`!!document.querySelector('[aria-label="Delete Brand option studio"]')`);
             collection = {
                 ...collection,
                 revision: collection.revision + 1,
@@ -532,7 +532,7 @@ if (!process.versions.electron) {
                               ...shot,
                               organization: {
                                   ...shot.organization,
-                                  identity: "studio",
+                                  brand: "studio",
                                   tags: ["music", "studio"],
                                   notes: "Keep notes",
                               },
@@ -541,7 +541,7 @@ if (!process.versions.electron) {
                 ),
             };
             const affectedBefore = structuredClone(collection.shots.map((shot) => shot.organization));
-            await click("Delete Identity option studio");
+            await click("Delete Brand option studio");
             await click("Save configuration");
             await wait(
                 `document.querySelector('[role="alertdialog"]')?.textContent.includes('saved options and 2 shot drafts')`,
@@ -552,7 +552,7 @@ if (!process.versions.electron) {
             );
             assert.ok(
                 await js(
-                    `document.querySelector('[aria-label="Shots affected by removal"]').textContent.includes('Identity: studio')`,
+                    `document.querySelector('[aria-label="Shots affected by removal"]').textContent.includes('Brand: studio')`,
                 ),
             );
             assert.equal(await js(`document.querySelectorAll('[aria-label="Active shot"]').length`), 2);
@@ -572,13 +572,13 @@ if (!process.versions.electron) {
                 affectedBefore,
                 "Cancel preserves all assignments",
             );
-            await wait(`!!document.querySelector('[aria-label="Delete Identity option studio"]')`);
+            await wait(`!!document.querySelector('[aria-label="Delete Brand option studio"]')`);
             assert.equal(
                 await js(`document.querySelector('[aria-label="Save configuration"]').disabled`),
                 true,
                 "Cancel restores the list and clears staged changes",
             );
-            await click("Delete Identity option studio");
+            await click("Delete Brand option studio");
             await click("Save configuration");
             await wait(`!!document.querySelector('[aria-label="Shots affected by removal"]')`);
             if (process.env.SHOT_MANAGER_OPTIONS_SCREENSHOT)
@@ -588,12 +588,12 @@ if (!process.versions.electron) {
                 );
             await click("Confirm remove saved values");
             await wait(`!document.querySelector('dialog[open]')`);
-            assert.equal(collection.shots[0].organization.identity, null);
+            assert.equal(collection.shots[0].organization.brand, null);
             assert.deepEqual(collection.shots[0].organization.tags, ["music", "studio"]);
             assert.equal(collection.shots[0].organization.notes, "Keep notes");
-            assert.ok(!vocabulary.identity.includes("studio"));
+            assert.ok(!vocabulary.brand.includes("studio"));
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Identity options"]')`);
+            await wait(`!!document.querySelector('[aria-label="Brand options"]')`);
             assert.equal(await js(`!!document.querySelector('[aria-label="Tags options"]')`), false);
             await wait(`document.querySelector('[aria-label="Cache summary"]')?.textContent.includes('6.8 KB used')`);
             assert.ok(await js(`document.querySelector('[aria-label="Cache summary"]').textContent.includes('Proxies: 4.0 KB')`));
@@ -904,9 +904,9 @@ if (!process.versions.electron) {
                 true,
             );
             Object.assign(vocabulary, {
-                identity: ["acme", "studio"],
+                brand: ["acme", "studio"],
                 series: [],
-                project: ["demo-project"],
+                production: ["demo-production"],
                 tags: [
                     "music",
                     "music/edm",
@@ -923,7 +923,7 @@ if (!process.versions.electron) {
                 ),
             );
             const fill = async (label, value) => {
-                const field = ["Project", "Identity"].includes(label) ? label : null;
+                const field = ["Production", "Brand"].includes(label) ? label : null;
                 if (field && !(await js(`!!document.querySelector('input[aria-label=${JSON.stringify(label)}]')`)))
                     await click(`${field} selection`);
                 await js(
@@ -942,15 +942,15 @@ if (!process.versions.electron) {
                 );
             };
             await inspect(4);
-            await wait(`!document.querySelector('button[aria-label="Project selection"]').disabled`);
-            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-identity-row] [data-attribute-field]')).map(e=>e.dataset.attributeField)`), ['identity', 'series', 'project']);
+            await wait(`!document.querySelector('button[aria-label="Production selection"]').disabled`);
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-brand-row] [data-attribute-field]')).map(e=>e.dataset.attributeField)`), ['brand', 'series', 'production']);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] > div')).map(row=>Array.from(row.querySelectorAll(':scope > [data-attribute-field]')).map(e=>e.dataset.attributeField))`),
                 [['sequence', 'shot', 'take'], ['camera', 'role', 'rank']], 'Rows read Sequence, Shot, Take, then Camera, Role, Rank');
             assert.deepEqual(
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["identity", "series", "project", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
+                ["brand", "series", "production", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
@@ -1028,11 +1028,11 @@ if (!process.versions.electron) {
             await js(`document.querySelector('#clip-inspector-content').scrollTop=0`);
             await checkAttributeFit();
 
-            await click("Project selection");
-            await wait(`!!document.querySelector('[role="listbox"][aria-label="Project suggestions"]')`);
+            await click("Production selection");
+            await wait(`!!document.querySelector('[role="listbox"][aria-label="Production suggestions"]')`);
             assert.ok(
                 await js(
-                    `document.querySelector('[role="listbox"][aria-label="Project suggestions"]').textContent.includes('demo-project')`,
+                    `document.querySelector('[role="listbox"][aria-label="Production suggestions"]').textContent.includes('demo-production')`,
                 ),
             );
             if (process.env.SHOT_MANAGER_DROPDOWN_SCREENSHOT)
@@ -1043,25 +1043,25 @@ if (!process.versions.electron) {
             assert.ok(
                 await js(`document.querySelector('[role="tab"][aria-selected="true"]').textContent==='Attributes'`),
             );
-            await fill("Project", "Alpha Project");
-            assert.equal(await js(`document.querySelector('input[aria-label="Project"]').value`), "Alpha Project");
+            await fill("Production", "Alpha Production");
+            assert.equal(await js(`document.querySelector('input[aria-label="Production"]').value`), "Alpha Production");
             await js(
-                `document.querySelector('input[aria-label="Project"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`,
+                `document.querySelector('input[aria-label="Production"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`,
             );
-            await wait(`!!document.querySelector('[data-field="project"][data-tag="Alpha Project"]')`);
-            assert.equal(await js(`document.querySelector('[data-tag="Alpha Project"]').getAttribute('style')`), null);
+            await wait(`!!document.querySelector('[data-field="production"][data-tag="Alpha Production"]')`);
+            assert.equal(await js(`document.querySelector('[data-tag="Alpha Production"]').getAttribute('style')`), null);
             failOrganizationSave = true;
-            await tag("Project", "retry-me");
+            await tag("Production", "retry-me");
             await wait(`!!document.querySelector('[aria-label="Retry organization save"]')`);
             assert.equal(await js(`document.querySelector('[data-tag="retry-me"]')`), null);
             await click("Retry organization save");
             await wait(`!!document.querySelector('[data-tag="retry-me"]')`);
-            await click("Clear Project");
+            await click("Clear Production");
             await wait(`!document.querySelector('[data-tag="retry-me"]')`);
-            await tag("Project", "Alpha Project");
-            await tag("Identity", "STUDIO");
-            await tag("Identity", "ACME");
-            assert.equal(collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.identity, "acme");
+            await tag("Production", "Alpha Production");
+            await tag("Brand", "STUDIO");
+            await tag("Brand", "ACME");
+            assert.equal(collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.brand, "acme");
             await fill("Tags", "topic-1");
             await js(
                 `document.querySelector('[aria-label="Tags"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))`,
@@ -1171,35 +1171,35 @@ if (!process.versions.electron) {
             await fill("Notes", "Review the final take");
 
             await inspect(5);
-            await tag("Project", "beta");
+            await tag("Production", "beta");
             await inspect(4, { metaKey: true });
-            for (const label of ['Project', 'Identity']) {
+            for (const label of ['Production', 'Brand']) {
                 assert.equal(await js(`document.querySelector('[aria-label="${label} selection"]').textContent`), 'Mixed');
             }
-            await click('Project selection');
-            await wait(`Array.from(document.querySelectorAll('[aria-label="Project suggestions"] [role="option"]'), el => el.textContent).includes('Alpha Project1')`);
-            assert.ok(await js(`Array.from(document.querySelectorAll('[aria-label="Project suggestions"] [role="option"]'), el => el.textContent).includes('beta1')`));
+            await click('Production selection');
+            await wait(`Array.from(document.querySelectorAll('[aria-label="Production suggestions"] [role="option"]'), el => el.textContent).includes('Alpha Production1')`);
+            assert.ok(await js(`Array.from(document.querySelectorAll('[aria-label="Production suggestions"] [role="option"]'), el => el.textContent).includes('beta1')`));
             await wait(`document.querySelector('[aria-label="Tags"]').placeholder==='Mixed'`);
             assert.equal(await js(`!!document.querySelector('[data-field="tags"][data-tag]')`), false);
             await js(`document.querySelector('[aria-label="Tags"]').focus()`);
             assert.equal(await js(`document.querySelector('[data-tag="music/rock"] > span:nth-child(2)').textContent`), '1');
-            await tag("Project", "shared");
+            await tag("Production", "shared");
             await wait(`!!document.querySelector('[data-tag="shared"][data-shared="true"]')`);
             assert.deepEqual(
-                collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.project,
+                collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.production,
                 "shared",
             );
             assert.deepEqual(
-                collection.shots.find((shot) => shot.filename === "Clip 5.mp4").organization.project,
+                collection.shots.find((shot) => shot.filename === "Clip 5.mp4").organization.production,
                 "shared",
             );
-            assert.equal(await js(`document.querySelector('[data-tag="Alpha Project"]')`), null);
-            assert.ok(vocabulary.project.includes("Alpha Project"));
-            await tag("Identity", "studio");
+            assert.equal(await js(`document.querySelector('[data-tag="Alpha Production"]')`), null);
+            assert.ok(vocabulary.production.includes("Alpha Production"));
+            await tag("Brand", "studio");
             assert.ok(
                 collection.shots
                     .filter((shot) => ["Clip 4.mp4", "Clip 5.mp4"].includes(shot.filename))
-                    .every((shot) => shot.organization.identity === "studio"),
+                    .every((shot) => shot.organization.brand === "studio"),
             );
             await tag("Tags", "studio");
             await wait(`!!document.querySelector('[data-tag="studio"][data-shared="true"]')`);
@@ -1345,8 +1345,8 @@ if (!process.versions.electron) {
             assert.ok(vocabulary.tags.includes("studio"), "Clip Clear preserves available options");
             for (const shot of collection.shots.filter((shot) => ["Clip 4.mp4", "Clip 5.mp4"].includes(shot.filename)))
                 assert.deepEqual(shot.organization, {
-                    identity: null,
-                    project: null,
+                    brand: null,
+                    production: null,
                     scene: "",
                     sequence: '', take: null, shot: '',
                     camera: '',

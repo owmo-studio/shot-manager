@@ -172,7 +172,7 @@ function App() {
     // Advanced → Select by Shot List and Export Agent Context act on the Library tab, so they wait while its dialogs are open.
     const libraryMenuAvailable = tab === 'library' && status.state === 'connected' &&
         !agentContextShots && !deleteTargets && !reprocessIds && !orphanCleanupOpen && !clipAction;
-    // Export Agent Context opens the Export dialog for the selected Library shots, writing only Context/.
+    // Export Agent Context opens the Export dialog for the selected Library shots, writing only the agent files.
     const agentContextEnabled = libraryMenuAvailable && selectedShots.length > 0;
     useEffect(() => {
         void window.desktop.setAgentContextExportEnabled(agentContextEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));

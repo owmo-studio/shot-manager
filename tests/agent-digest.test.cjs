@@ -21,7 +21,7 @@ const { tmpdir } = require('node:os');
         const exportedAt = '2026-12-13T00:00:00Z';
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
             metadata: { device: { manufacturer: 'Sony', model: 'ZV-E10M2' }, frameRate: { nominal: 29.97, rational: '30000/1001', mode: 'constant' }, resolution: { width: 3840, height: 2160 } },
-            identity: null, project: 'P', scene: 'Bench', notes: '', tags: [], sequence: '', shot: 'S1', take: null, camera: '', rank: null, ...attributes });
+            brand: null, production: 'P', scene: 'Bench', notes: '', tags: [], sequence: '', shot: 'S1', take: null, camera: '', rank: null, ...attributes });
         const insights = { status: 'complete', durationMs: 10000, warnings: [], audio: null, dialogue: { result: { outcome: 'speech' } } };
         const timing = { timecode: '00:00:59;29', timecodeRate: '30000/1001', unresolvedTimecode: false };
         const clip = (id, attributes, at = exportedAt) => digestClip({ metadata: metadata(id, attributes), insights, timing, streams: null,
@@ -108,7 +108,7 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(migrated.visual.map(file => file.name), [`Context/Visual/${d}.json`]);
         assert.deepEqual(JSON.parse(migrated.visual[0].content).spans.map(span => span.frame), [`Context/Frames/${d}/000005000.jpg`, null]);
         const upgraded = JSON.parse(migrated.content);
-        assert.equal(upgraded.schemaVersion, 2);
+        assert.equal(upgraded.schemaVersion, 3);
         assert.equal(upgraded.clips[d].paths.visual, `Context/Visual/${d}.json`);
         assert.equal(upgraded.clips[e].paths.visual, null, 'A clip without spans has no visual file');
         assert.equal(Object.values(upgraded.takes).some(item => 'visual' in item), false);

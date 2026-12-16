@@ -377,10 +377,10 @@ if (!app.requestSingleInstanceLock()) {
       if (action === 'review' && !exportContents.includes(third as ExportContents)) throw new Error('Invalid Export contents')
       const primary = action === 'start' ? third : undefined
       if (primary !== undefined && (!primary || typeof primary !== 'object' || Array.isArray(primary) ||
-        (['identity', 'series', 'project'] as const).some(key => { const value = (primary as Record<string, unknown>)[key]; return value !== null && typeof value !== 'string' }))) throw new Error('Invalid Export primary')
+        (['brand', 'series', 'production'] as const).some(key => { const value = (primary as Record<string, unknown>)[key]; return value !== null && typeof value !== 'string' }))) throw new Error('Invalid Export primary')
       await flushDrafts()
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third }
-        : { shotIds, token, ...(primary ? { primary: { identity: (primary as ExportPrimary).identity, series: (primary as ExportPrimary).series, project: (primary as ExportPrimary).project } } : {}) }) }))
+        : { shotIds, token, ...(primary ? { primary: { brand: (primary as ExportPrimary).brand, series: (primary as ExportPrimary).series, production: (primary as ExportPrimary).production } } : {}) }) }))
     })
     // Advanced menu items that act on the Library tab follow the renderer's selection.
     for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context'], ['shot-list:selection-enabled', 'select-by-shot-list']] as const) {

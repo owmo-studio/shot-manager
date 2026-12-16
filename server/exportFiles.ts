@@ -8,13 +8,23 @@ import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
 import { closeReadOnly, closeWritten } from './fileHandles';
 
+// Where agent files go in an export folder. An Export with media puts them in Context/, beside Media/.
+// An Agent Context export puts them at the top of the chosen folder, except in a folder that 0.17 or
+// earlier exported into, which keeps its Context/ folder so it can be updated in place.
+export type ContextRoot = '' | 'Context/';
+export const contextFiles = (root: ContextRoot) => ({
+    digest: `${root}digest.json`,
+    transcripts: `${root}Transcripts`,
+    frames: (id: string) => `${root}Frames/${id}`,
+    visual: (id: string) => `${root}Visual/${id}.json`,
+    shotList: `${root}shot-list.json`,
+});
+// Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/.
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
-// Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/. Parents come first.
-const exportDirectories = ['Context', 'Context/Transcripts', 'Context/Frames', 'Context/Visual', 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'] as const;
-export const exportTranscriptsDirectory = 'Context/Transcripts';
+const exportDirectories = (root: ContextRoot) =>
+    [...(root ? ['Context'] : []), `${root}Transcripts`, `${root}Frames`, `${root}Visual`, 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'];
 export const exportMetadataFilename = 'Media/Metadata/resolve-import.csv';
-export const exportDigestFilename = 'Context/digest.json';
-export type ExportDirectories = Record<typeof exportDirectories[number], string | null>;
+export type ExportDirectories = Record<string, string | null>;
 export function exportPath(root: string, name: string) {
     if (name.includes('\0') || isAbsolute(name) || name.split(/[\\/]/).some(part => !part || part === '.' || part === '..') || !within(root, resolve(root, name))) throw new Error('Invalid export filename.');
     return join(root, name);
@@ -26,12 +36,12 @@ async function directoryIdentity(path: string) {
         return `${info.dev}:${info.ino}`;
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }
-export async function inspectExportDirectories(root: string): Promise<ExportDirectories> {
-    return Object.fromEntries(await Promise.all(exportDirectories.map(async name => [name, await directoryIdentity(join(root, name))]))) as ExportDirectories;
+export async function inspectExportDirectories(root: string, context: ContextRoot): Promise<ExportDirectories> {
+    return Object.fromEntries(await Promise.all(exportDirectories(context).map(async name => [name, await directoryIdentity(join(root, name))])));
 }
-// A Context export creates only Context/ and its folders. Media/ must stay absent there.
-export async function checkExportDirectories(root: string, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>, subtitles = false, media = true) {
-    for (const name of exportDirectories) {
+// A Context export creates only its agent folders. Media/ must stay absent there.
+export async function checkExportDirectories(root: string, context: ContextRoot, expected: ExportDirectories, create = false, beforeCreate?: () => Promise<void>, subtitles = false, media = true) {
+    for (const name of exportDirectories(context)) {
         const path = join(root, name);
         let identity = await directoryIdentity(path);
         if (expected[name] && identity !== expected[name]) throw new Error('Export folder changed. Review Export again.');
@@ -85,37 +95,37 @@ export function checkReviewedMedia(path: string, expected: string, actual: strin
     throw new Error(`The reviewed Library ${role} changed (${changed.join(', ')}). Review Export again.`);
 }
 
-// Context/Frames/<id>/ holds the clip's thumbnail and one image per visual description, named by
+// Frames/<id>/, under the context root, holds the clip's thumbnail and one image per visual description, named by
 // zero-padded milliseconds. Only these names are managed; other files there are left alone.
 const frameImage = /^(?:thumb|\d{9})\.jpg$/;
-export const frameImageName = (id: string, timeMs: number | 'thumb') => `Context/Frames/${id}/${timeMs === 'thumb' ? 'thumb' : String(timeMs).padStart(9, '0')}.jpg`;
+export const frameImageName = (context: ContextRoot, id: string, timeMs: number | 'thumb') => `${contextFiles(context).frames(id)}/${timeMs === 'thumb' ? 'thumb' : String(timeMs).padStart(9, '0')}.jpg`;
 export interface ExportFrames { directory: string | null; files: Record<string, string> }
-export async function inspectExportFrames(root: string, id: string, location?: LibraryLocation): Promise<ExportFrames> {
-    const path = exportPath(root, `Context/Frames/${id}`), directory = await directoryIdentity(path);
+export async function inspectExportFrames(root: string, context: ContextRoot, id: string, location?: LibraryLocation): Promise<ExportFrames> {
+    const folder = contextFiles(context).frames(id), path = exportPath(root, folder), directory = await directoryIdentity(path);
     const files: Record<string, string> = {};
     if (!directory) return { directory, files };
     for (const name of (await readdir(path)).filter(name => frameImage.test(name)).sort()) {
         const identity = await exportFileIdentity(join(path, name), undefined, location);
-        if (identity) files[`Context/Frames/${id}/${name}`] = identity;
+        if (identity) files[`${folder}/${name}`] = identity;
     }
     if (await directoryIdentity(path) !== directory) throw new Error('Export folder changed. Review Export again.');
     return { directory, files };
 }
 // The digest only needs to know which frame images are still present.
-export async function exportFrameNames(root: string, id: string) {
-    const path = exportPath(root, `Context/Frames/${id}`);
+export async function exportFrameNames(root: string, context: ContextRoot, id: string) {
+    const folder = contextFiles(context).frames(id), path = exportPath(root, folder);
     if (!await directoryIdentity(path)) return null;
-    return new Set((await readdir(path)).filter(name => frameImage.test(name)).map(name => `Context/Frames/${id}/${name}`));
+    return new Set((await readdir(path)).filter(name => frameImage.test(name)).map(name => `${folder}/${name}`));
 }
 // Confirm the clip's frames are as reviewed, creating the folder after its parent was checked.
-export async function checkExportFrames(root: string, id: string, expected: ExportFrames, location?: LibraryLocation, beforeCreate?: () => Promise<void>) {
-    const current = await inspectExportFrames(root, id, location);
+export async function checkExportFrames(root: string, context: ContextRoot, id: string, expected: ExportFrames, location?: LibraryLocation, beforeCreate?: () => Promise<void>) {
+    const current = await inspectExportFrames(root, context, id, location);
     if (current.directory !== expected.directory || JSON.stringify(current.files) !== JSON.stringify(expected.files))
         throw new Error('Exported frames changed after review. Review Export again.');
     if (!beforeCreate || current.directory) return;
     await beforeCreate();
-    try { await mkdir(exportPath(root, `Context/Frames/${id}`)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    expected.directory = await directoryIdentity(exportPath(root, `Context/Frames/${id}`));
+    try { await mkdir(exportPath(root, contextFiles(context).frames(id))); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    expected.directory = await directoryIdentity(exportPath(root, contextFiles(context).frames(id)));
     if (!expected.directory) throw new Error('Export folder is unavailable.');
 }
 // Remove one managed export file only if it is still the file that was reviewed or written.
@@ -131,13 +141,13 @@ export async function removeExportFileIfPresent(root: string, name: string, guar
     if (identity) await removeExportFile(root, name, identity, guard, location);
 }
 // A clip dropped from the digest loses its frames. The folder is removed only once empty.
-export async function removeExportFrames(root: string, id: string, guard: () => Promise<void>, location?: LibraryLocation) {
-    const frames = await inspectExportFrames(root, id, location);
+export async function removeExportFrames(root: string, context: ContextRoot, id: string, guard: () => Promise<void>, location?: LibraryLocation) {
+    const frames = await inspectExportFrames(root, context, id, location);
     if (!frames.directory) return;
     for (const [name, identity] of Object.entries(frames.files)) await removeExportFile(root, name, identity, guard, location);
     await guard();
-    if (await directoryIdentity(exportPath(root, `Context/Frames/${id}`)) !== frames.directory) throw new Error('Export folder changed.');
-    try { await rmdir(exportPath(root, `Context/Frames/${id}`)); }
+    if (await directoryIdentity(exportPath(root, contextFiles(context).frames(id))) !== frames.directory) throw new Error('Export folder changed.');
+    try { await rmdir(exportPath(root, contextFiles(context).frames(id))); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' && (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
 }
 export async function readExportDocument(root: string, name: string, location?: LibraryLocation, sizeLimit = 16 * 1024 * 1024) {

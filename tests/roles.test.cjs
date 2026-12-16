@@ -22,7 +22,7 @@ const { tmpdir } = require('node:os');
 
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T15:03:06-07:00', dateSource: 'camera', dateConfidence: 'declared',
             mediaKind: attributes.mediaKind, metadata: { device: { manufacturer: 'Sony', model: 'FX30' }, frameRate: { nominal: 29.97, rational: '30000/1001', mode: 'constant' }, resolution: { width: 3840, height: 2160 } },
-            identity: null, project: 'P', scene: 'Bench', notes: '', tags: [], sequence: '', shot: 'S1', take: 1, camera: 'A', rank: null, ...attributes });
+            brand: null, production: 'P', scene: 'Bench', notes: '', tags: [], sequence: '', shot: 'S1', take: 1, camera: 'A', rank: null, ...attributes });
         const insights = { status: 'complete', durationMs: 10000, warnings: [], audio: null, dialogue: { result: { outcome: 'speech' } } };
         const paths = id => ({ media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null });
         const clip = (id, attributes) => digestClip({ metadata: metadata(id, attributes), insights, streams: null, paths: paths(id), exportedAt: '2026-12-12T00:00:00Z', warnings: [] });
@@ -68,7 +68,9 @@ const { tmpdir } = require('node:os');
         const csv = resolveFormatter.manifest([formatted], '/export');
         const header = csv.split('\r\n')[0].split(',');
         assert.deepEqual(header.slice(-4), ['Rank', 'Role', 'Notes', 'Tags']);
-        const beforeRole = csv.split('\r\n').map(line => line.split(',').filter((_, index) => index !== header.indexOf('Role')).join(',')).join('\r\n');
+        // The layout before Role also named Brand Identity and Production Project.
+        const beforeRole = csv.split('\r\n').map((line, row) => line.split(',').filter((_, index) => index !== header.indexOf('Role'))
+            .map(cell => row === 0 && cell === 'Brand' ? 'Identity' : row === 0 && cell === 'Production' ? 'Project' : cell).join(',')).join('\r\n');
         const other = resolveFormatter.clip({ ...metadata(b, {}) }, 'mp4');
         const combined = resolveFormatter.manifest([other], '/export', beforeRole).split('\r\n');
         assert.deepEqual(combined[0].split(','), header);

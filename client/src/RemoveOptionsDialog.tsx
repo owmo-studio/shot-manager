@@ -21,9 +21,9 @@ export function RemoveOptionsDialog({ plan, busy, onCancel, onConfirm }: {
                         </span><ShotName name={clip.name} title={clip.path} />
                     </div></td>
                     <td className="break-words p-3 text-zinc-400">
-                        {clip.removals.identity.length > 0 && <div>Identity: {clip.removals.identity.join(', ')}</div>}
+                        {clip.removals.brand.length > 0 && <div>Brand: {clip.removals.brand.join(', ')}</div>}
                         {clip.removals.series?.length > 0 && <div>Series: {clip.removals.series.join(', ')}</div>}
-                        {clip.removals.project.length > 0 && <div>Project: {clip.removals.project.join(', ')}</div>}
+                        {clip.removals.production.length > 0 && <div>Production: {clip.removals.production.join(', ')}</div>}
                     </td>
                 </tr>)}</tbody>
             </table>

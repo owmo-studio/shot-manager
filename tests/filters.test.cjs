@@ -6,25 +6,25 @@ const { resolve } = require('node:path');
     } });
     const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
     loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-    const { emptyClipFilters, matchesClipFilters, filterOptions, UNASSIGNED_IDENTITY } = loaded.exports;
-    const shot = (name, identity, project, model, tags, notes = '') => ({ filename: name,
-        metadata: { device: { manufacturer: 'Sony', model } }, organization: { identity, project, tags, notes, scene: '', sequence: '', take: null, shot: '', camera: '' } });
+    const { emptyClipFilters, matchesClipFilters, filterOptions, UNASSIGNED_BRAND } = loaded.exports;
+    const shot = (name, brand, production, model, tags, notes = '') => ({ filename: name,
+        metadata: { device: { manufacturer: 'Sony', model } }, organization: { brand, production, tags, notes, scene: '', sequence: '', take: null, shot: '', camera: '' } });
     const shots = [shot('Intro.mp4', 'AGENCY', 'Tour', 'ILME-FX30', ['talk', 'studio'], 'Bright room'),
         shot('Desk.mp4', 'AGENCY', 'Build', 'ILME-FX30', ['studio']),
         shot('Outside.mp4', 'Other', 'Tour', 'ZV-E10M2', ['talk'])];
     const match = filters => shots.filter(shot => matchesClipFilters(shot, { ...emptyClipFilters(), ...filters })).map(shot => shot.filename);
     assert.deepEqual(match({ search: 'INTRO bright' }), [], 'Notes are not searchable');
-    assert.deepEqual(match({ search: 'tour studio' }), ['Intro.mp4'], 'Search matches words across Project and Tags');
-    assert.deepEqual(match({ search: 'AGENCY' }), [], 'Search does not duplicate Identity filtering');
-    assert.deepEqual(match({ identity: 'AGENCY', projects: ['Tour'], tags: ['talk'] }), ['Intro.mp4']);
-    assert.deepEqual(match({ projects: ['Tour', 'Build'], tags: ['studio'] }), ['Intro.mp4', 'Desk.mp4'], 'Choices within a facet use OR; facets use AND');
+    assert.deepEqual(match({ search: 'tour studio' }), ['Intro.mp4'], 'Search matches words across Production and Tags');
+    assert.deepEqual(match({ search: 'AGENCY' }), [], 'Search does not duplicate Brand filtering');
+    assert.deepEqual(match({ brand: 'AGENCY', productions: ['Tour'], tags: ['talk'] }), ['Intro.mp4']);
+    assert.deepEqual(match({ productions: ['Tour', 'Build'], tags: ['studio'] }), ['Intro.mp4', 'Desk.mp4'], 'Choices within a facet use OR; facets use AND');
     assert.deepEqual(match({ tags: ['talk', 'studio'] }), shots.map(shot => shot.filename));
-    const filters = { ...emptyClipFilters(), identity: 'Other', projects: ['Build'] };
-    assert.deepEqual(filterOptions(shots, filters, 'projects'), [['Build', 0], ['Tour', 1]], 'Facet options ignore their own restriction and retain selected zero-count choices');
+    const filters = { ...emptyClipFilters(), brand: 'Other', productions: ['Build'] };
+    assert.deepEqual(filterOptions(shots, filters, 'productions'), [['Build', 0], ['Tour', 1]], 'Facet options ignore their own restriction and retain selected zero-count choices');
     assert.deepEqual(match(filters), []);
     assert.deepEqual(match(emptyClipFilters()), shots.map(shot => shot.filename), 'Reset restores every clip');
     assert.deepEqual(match({ tags: ['missing'] }), [], 'Typed unknown tags cannot silently broaden results');
-    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), search: 'no match anywhere' }, 'projects'), [['Build', 1], ['Tour', 2]], 'Search only affects results, never hierarchical options');
+    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), search: 'no match anywhere' }, 'productions'), [['Build', 1], ['Tour', 2]], 'Search only affects results, never hierarchical options');
     assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), tags: ['talk'] }, 'tags'), [['studio', 2], ['talk', 2]], 'All workspace tags remain available');
     const tool = shot('Gear.mov', null, null, null, ['tool', 'studio']);
     const tools = shot('Gear.mov', null, null, null, ['tools']);
@@ -35,11 +35,11 @@ const { resolve } = require('node:path');
     assert.equal(search(shot('Gear.mov', null, null, null, []), 's'), false);
     assert.equal(search(shot('S.mov', null, null, null, []), 's'), true);
     const unassigned = shot('Unassigned.mp4', null, null, null, []);
-    assert.equal(matchesClipFilters(unassigned, { ...emptyClipFilters(), identity: UNASSIGNED_IDENTITY }), true);
-    assert.equal(matchesClipFilters(shots[0], { ...emptyClipFilters(), identity: UNASSIGNED_IDENTITY }), false);
-    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), devices: ['Sony ZV-E10 II'] }, 'projects'), [['Build', 1], ['Tour', 2]], 'Choosing Device first does not restrict earlier Project options');
-    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), identity: 'Other' }, 'tags'), [['talk', 1]], 'Identity cascades into Tags');
-    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), projects: ['Build'] }, 'devices'), [['Sony FX30', 1]], 'Project cascades into Device');
+    assert.equal(matchesClipFilters(unassigned, { ...emptyClipFilters(), brand: UNASSIGNED_BRAND }), true);
+    assert.equal(matchesClipFilters(shots[0], { ...emptyClipFilters(), brand: UNASSIGNED_BRAND }), false);
+    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), devices: ['Sony ZV-E10 II'] }, 'productions'), [['Build', 1], ['Tour', 2]], 'Choosing Device first does not restrict earlier Production options');
+    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), brand: 'Other' }, 'tags'), [['talk', 1]], 'Brand cascades into Tags');
+    assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), productions: ['Build'] }, 'devices'), [['Sony FX30', 1]], 'Production cascades into Device');
     assert.deepEqual(filterOptions(shots, { ...filters, tags: ['studio'] }, 'tags'), [['studio', 0]], 'Incompatible selected values remain removable');
     // Status is a facet too. It needs the view and the queue failures, which the shot alone does not carry.
     const base = { available: true, editable: true, warnings: [], mediaReadiness: { state: 'filled' }, analysisTasks: { shot: 'complete' } };

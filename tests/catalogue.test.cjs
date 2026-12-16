@@ -23,7 +23,7 @@ async function until(test, label) {
         const id='a'.repeat(64), second='b'.repeat(64);
         const metadata=key=>({id:key,fingerprint:{value:key,algorithm:'sha256',scheme:'sampled-sha256-v2',fileSize:4,sampleBytes:262144,sampledBytes:4},
             originalFilename:`Original-${key[0]}.MP4`,bytes:4,recordedAt:'2026-11-01T10:00:00Z',dateSource:'camera',dateEvidence:'fixture',dateConfidence:'declared',
-            durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],identity:null,project:'Example',scene:'Library scene',sequence:'',shot:'',take:null,camera:'',rank:null,notes:'Remote note',tags:['sample'],
+            durationSeconds:1,metadata:emptyVideoMetadata(),warnings:[],brand:null,production:'Example',scene:'Library scene',sequence:'',shot:'',take:null,camera:'',rank:null,notes:'Remote note',tags:['sample'],
             ingestion:{completedAt:'2026-11-01T11:00:00Z',transfer:'rsync'},anotherTool:{keep:true}});
         const smbLocation = { ...await inspectLibrary(library), mount: 'fixture:smbfs' };
         const signal = new AbortController().signal;

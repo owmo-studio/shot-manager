@@ -337,9 +337,9 @@ export class ShotScanner {
         const lists = await this.vocabulary();
         return {
             ...cache,
-            options: lists.identity.length + lists.series.length + lists.project.length + lists.tags.length,
-            identities: lists.identity.length,
-            projects: lists.project.length,
+            options: lists.brand.length + lists.series.length + lists.production.length + lists.tags.length,
+            brands: lists.brand.length,
+            productions: lists.production.length,
             tags: lists.tags.length,
             records: await this.organization.recordCount(),
             fingerprints: await this.fingerprints.recordCount(),
