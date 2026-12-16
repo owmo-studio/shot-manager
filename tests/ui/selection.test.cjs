@@ -950,7 +950,7 @@ if (!process.versions.electron) {
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["identity", "project", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
+                ["identity", "series", "project", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
