@@ -1,7 +1,7 @@
 import type { IngestReview, IngestStatus, StopScope, WorkQueue } from './ingestion'
 import type { DiscoveryRequest, ShotChange, ShotCollection, ShotDetails } from './shots'
 import type { ViewingLut, ViewingProfile } from './viewing'
-import type { OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
+import type { ExportPrimary, OptionLinkChanges, OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
 import type { IPCResult } from './errors'
 import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteStarted, OrphanDataReview, OrphanDataResult } from './library'
 import type { ExportContents, SyncReview } from './sync'
@@ -84,7 +84,7 @@ export interface DesktopAPI {
   onShotListSelectionRequested: (listener: () => void) => () => void
   setAgentContextExportEnabled: (enabled: boolean) => Promise<void>
   onAgentContextExportRequested: (listener: () => void) => () => void
-  startLibrarySync: (token: string, shotIds: string[]) => Promise<IngestStatus>
+  startLibrarySync: (token: string, shotIds: string[], primary?: ExportPrimary) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>
   retryProcessing: (ids?: string | string[]) => Promise<LibraryCollection>
@@ -128,6 +128,7 @@ export interface DesktopAPI {
   browseCache: () => Promise<void>
   getCacheInventory: () => Promise<CacheInventory>
   getTagVocabulary: () => Promise<TagVocabulary>
+  saveOptionLinks: (changes: OptionLinkChanges) => Promise<TagVocabulary>
   updateOrganization: (shotIds: string[], action: OrganizationAction) => Promise<{ collection: ShotCollection; vocabulary: TagVocabulary }>
   revertOrganization: (shotIds: string[]) => Promise<{ collection: ShotCollection; vocabulary: TagVocabulary }>
   getConfiguration: () => Promise<AppConfiguration>

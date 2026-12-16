@@ -2,6 +2,15 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.17.0 - 2026-12-16
+
+- **Identities have a four-letter code.** Each Identity keeps its readable name and gains a code, such as `OWMO`, for folder names. Shot Manager suggests the code from the name; change it under each Identity in Configuration. Codes are exactly four letters, A to Z, and no two Identities share one.
+- **New Series field, and Identity → Series → Project are linked.** The inspector's first row is now Identity (with its code), Series and Project. Series is optional. Picking a Project fills in its Identity and Series, picking a Series fills in its Identity, and the Series and Project lists show only those of the chosen Identity. A new Series or Project is linked to the Identity and Series of the shots it is first used on. Configuration lists Series beside Identity and Project and lets you change each one's parent.
+- Existing Projects are linked to the Identity their shots share. A Project whose shots name more than one Identity is left unlinked and marked **Mixed Identities** in Configuration.
+- The inspector's rows now read Sequence, Shot, Take, then Camera, Role, Rank.
+- **Export asks who the export is for.** The Export and Export Agent Context dialogs show the primary Identity, Series and Project, pre-filled from the Project with the most selected footage. Change any of them to borrow footage from elsewhere. An Identity is required once any exists.
+- **The digest names the Identity, Series and Project.** `primary` gives the chosen Identity with its code, and Series and Project with their slugs. `identities`, `series` and `projects` list every one the clips use, with codes, slugs and parents, and each clip's attributes gain `series`. Only Identity is guaranteed; Series and Project may be null. The digest warns when an Identity has no code or a clip has no Identity. The schema version stays 2: older readers ignore the new fields. Export again to add them.
+
 ## 0.16.1 - 2026-12-16
 
 - **Export Agent Context says why it refuses a folder.** "This folder holds an Export with media" now names what it found: a `Media/` folder, `Media/Metadata/resolve-import.csv`, a `Context/digest.json` from an Export with media, or a digest from 0.8 or earlier, which counts as one. Re-exporting into an earlier Agent Context folder still updates it in place.

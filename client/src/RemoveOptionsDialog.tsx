@@ -22,6 +22,7 @@ export function RemoveOptionsDialog({ plan, busy, onCancel, onConfirm }: {
                     </div></td>
                     <td className="break-words p-3 text-zinc-400">
                         {clip.removals.identity.length > 0 && <div>Identity: {clip.removals.identity.join(', ')}</div>}
+                        {clip.removals.series?.length > 0 && <div>Series: {clip.removals.series.join(', ')}</div>}
                         {clip.removals.project.length > 0 && <div>Project: {clip.removals.project.join(', ')}</div>}
                     </td>
                 </tr>)}</tbody>

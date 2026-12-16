@@ -468,6 +468,7 @@ if (!process.versions.electron) {
             await wait(`!!document.querySelector('[aria-label="Delete Identity option acme"]')`);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('dialog h3')).map(e=>e.textContent)`), [
                 "Identity",
+                "Series",
                 "Project",
                 "Cache Summary",
             ]);
@@ -475,6 +476,7 @@ if (!process.versions.electron) {
                 await js(`getComputedStyle(document.querySelector('[aria-label="Identity options"]')).height`),
                 "192px",
             );
+            assert.match(await js(`document.querySelector('[aria-label="Code for acme"]').value`), /^[A-Z]{4}$/, 'Each Identity shows its code');
             assert.ok(
                 await js(
                     `document.querySelector('[aria-label="Configured Library location"]').getBoundingClientRect().left > Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Set Library Location').getBoundingClientRect().right`,
@@ -931,6 +933,9 @@ if (!process.versions.electron) {
             };
             await inspect(4);
             await wait(`!document.querySelector('button[aria-label="Project selection"]').disabled`);
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-identity-row] [data-attribute-field]')).map(e=>e.dataset.attributeField)`), ['identity', 'series', 'project']);
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] > div')).map(row=>Array.from(row.querySelectorAll(':scope > [data-attribute-field]')).map(e=>e.dataset.attributeField))`),
+                [['sequence', 'shot', 'take'], ['camera', 'role', 'rank']], 'Rows read Sequence, Shot, Take, then Camera, Role, Rank');
             assert.deepEqual(
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,

@@ -1,8 +1,8 @@
 import { VIDEO_SAMPLE_SCHEME } from './shots';
 
 export const DRAFT_RETENTION_DAYS = 90;
-export const TAG_FIELDS = ['identity', 'project', 'tags'] as const;
-export const OPTION_FIELDS = ['identity', 'project'] as const;
+export const TAG_FIELDS = ['identity', 'series', 'project', 'tags'] as const;
+export const OPTION_FIELDS = ['identity', 'series', 'project'] as const;
 export const SCENE_MAX_LENGTH = 80;
 export const GROUPING_MAX_LENGTH = 128;
 // W is a separately recorded audio track for the take, such as a safety recording or a music mix.
@@ -37,9 +37,73 @@ export interface ClipAttributes {
     // Stored only when set, so older Library records and receipts keep their signatures.
     role?: ClipRole;
     primaryAudio?: true;
+    // Identity → Series → Project. Stored only when set, like role.
+    series?: string;
 }
 export type ShotOrganization = ClipAttributes;
-export type TagVocabulary = Record<TagField, string[]>;
+// How Identities, Series and Projects relate. Each Identity has a four-letter code for folder names;
+// a Series belongs to one Identity; a Project belongs to an Identity, optionally through a Series.
+// A null parent is unknown, such as a Project whose clips name more than one Identity.
+export interface OptionLinks {
+    identities: Record<string, { code: string }>;
+    series: Record<string, { identity: string | null }>;
+    projects: Record<string, { identity: string | null; series: string | null }>;
+    // Sent with the options, never stored: Projects whose clips name more than one Identity.
+    mixedProjects?: string[];
+}
+// The Identity, Series and Project an export is for, by name.
+export interface ExportPrimary { identity: string | null; series: string | null; project: string | null }
+// The primary Identity, Series and Project for an export: the Project with the most footage, with its linked
+// Identity and Series, otherwise the Identity and then Series with the most footage. Seconds weigh each clip, or 1 when unknown.
+export function suggestPrimary(clips: { attributes: Pick<ClipAttributes, 'identity' | 'series' | 'project'> | undefined; seconds?: number | null }[], links?: OptionLinks): ExportPrimary {
+    const top = (field: 'identity' | 'series' | 'project', keep: (attributes: Pick<ClipAttributes, 'identity' | 'series' | 'project'>) => boolean = () => true) => {
+        const totals = new Map<string, number>();
+        for (const clip of clips) {
+            const value = clip.attributes?.[field];
+            if (value && keep(clip.attributes!)) totals.set(value, (totals.get(value) ?? 0) + (clip.seconds && clip.seconds > 0 ? clip.seconds : 1));
+        }
+        return [...totals].sort(([a, x], [b, y]) => y - x || a.localeCompare(b))[0]?.[0] ?? null;
+    };
+    const project = top('project');
+    const link = project ? links?.projects[project] : undefined;
+    const identity = link?.identity ?? (project ? top('identity', attributes => attributes.project === project) : null) ?? top('identity');
+    const series = project ? link?.series ?? (link ? null : top('series', attributes => attributes.project === project))
+        : top('series', attributes => !identity || attributes.identity === identity);
+    return { identity, series, project };
+}
+// Changes to the links from Configuration: Identity codes by name, and Series and Project parents by name.
+export interface OptionLinkChanges {
+    identities?: Record<string, string>;
+    series?: Record<string, string | null>;
+    projects?: Record<string, { identity: string | null; series: string | null }>;
+}
+export type TagVocabulary = Record<TagField, string[]> & { links?: OptionLinks };
+export const emptyLinks = (): OptionLinks => ({ identities: {}, series: {}, projects: {} });
+export const IDENTITY_CODE_PATTERN = /^[A-Z]{4}$/;
+export function normalizeIdentityCode(value: string): string {
+    const code = value.trim().toUpperCase();
+    if (!IDENTITY_CODE_PATTERN.test(code)) throw new Error('Use exactly four letters, A to Z.');
+    return code;
+}
+// Lowercase letters and digits joined by single hyphens, for folder names. Null when nothing is left.
+export function optionSlug(name: string): string | null {
+    const slug = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    return slug || null;
+}
+// A code from the name: the first word's letters, then the following words' letters, padded with X.
+// Avoids codes already taken where it can by changing the last letters.
+export function suggestIdentityCode(name: string, taken: Iterable<string> = []): string {
+    const used = new Set(taken);
+    const letters = name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^A-Z]+/g, '');
+    const base = (letters + 'XXXX').slice(0, 4);
+    if (!used.has(base)) return base;
+    for (const extra of letters.slice(4)) { const code = base.slice(0, 3) + extra; if (!used.has(code)) return code; }
+    for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
+        const code = base.slice(0, 2) + String.fromCharCode(a, b);
+        if (!used.has(code)) return code;
+    }
+    return base;
+}
 export interface OptionRemovalPlan {
     reviewToken: string;
     clips: { key: string; name: string; path?: string; status: 'active' | 'saved'; removals: TagVocabulary }[];
@@ -53,7 +117,7 @@ export type OrganizationAction =
     | { field: 'all' | TagField; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ identity: null, project: null, scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null });
 export const emptyOrganization = emptyAttributes;
-export const emptyVocabulary = (): TagVocabulary => ({ identity: [], project: [], tags: [] });
+export const emptyVocabulary = (): TagVocabulary => ({ identity: [], series: [], project: [], tags: [] });
 
 export function validateClipAttributes(value: unknown): ClipAttributes {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Library attributes.');
@@ -69,10 +133,11 @@ export function validateClipAttributes(value: unknown): ClipAttributes {
         !(data.rank === null || (typeof data.rank === 'string' && Object.hasOwn(rankLabels, data.rank))) ||
         !(data.role === undefined || (typeof data.role === 'string' && Object.hasOwn(roleLabels, data.role))) ||
         !(data.primaryAudio === undefined || typeof data.primaryAudio === 'boolean') ||
+        !(data.series === undefined || data.series === null || (typeof data.series === 'string' && normalizeOption(data.series) === data.series)) ||
         'group' in data || 'rating' in data) throw new Error('Invalid Library attributes.');
     return { identity: data.identity, project: data.project, scene: data.scene, notes: data.notes, tags: [...data.tags],
         sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank,
-        ...(data.role ? { role: data.role } : {}), ...(data.primaryAudio ? { primaryAudio: true } : {}) } as ClipAttributes;
+        ...(data.role ? { role: data.role } : {}), ...(data.primaryAudio ? { primaryAudio: true } : {}), ...(data.series ? { series: data.series } : {}) } as ClipAttributes;
 }
 
 export function normalizeGroupingText(value: string): string {
@@ -86,7 +151,7 @@ export function validateOptionRemovals(value: unknown): TagVocabulary {
     const lists = value as Record<string, unknown>;
     const result = emptyVocabulary();
     for (const field of TAG_FIELDS) {
-        const entries = lists[field];
+        const entries = field === 'series' ? lists[field] ?? [] : lists[field];
         if (!Array.isArray(entries) || entries.length > 1000 || entries.some(entry => typeof entry !== 'string')) throw new Error('Invalid option lists.');
         result[field] = [...new Set(entries.map(entry => field === 'tags' ? normalizeTag(entry) : normalizeOption(entry)))];
     }

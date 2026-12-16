@@ -43,7 +43,7 @@ const desktop: DesktopBridge = {
     ipcRenderer.on('sync:open-agent-context', handler)
     return () => ipcRenderer.removeListener('sync:open-agent-context', handler)
   },
-  startLibrarySync: (token, ids) => invoke('sync:start', token, ids),
+  startLibrarySync: (token, ids, primary) => invoke('sync:start', token, ids, primary),
   resumeLibraryPolling: () => invoke('configuration:resume-library'),
   retryProcessing: ids => invoke('library:retry-processing', ids),
   refreshCatalogue: () => invoke('library:refresh'),
@@ -110,6 +110,7 @@ const desktop: DesktopBridge = {
   browseCache: () => invoke('local-data:browse'),
   getCacheInventory: () => invoke('local-data:inventory'),
   getTagVocabulary: () => invoke('organization:vocabulary'),
+  saveOptionLinks: (changes) => invoke('configuration:save-links', changes),
   updateOrganization: (shotIds, action) => invoke('organization:update', shotIds, action),
   revertOrganization: shotIds => invoke('organization:revert', shotIds),
   getConfiguration: () => invoke('configuration:get'),
