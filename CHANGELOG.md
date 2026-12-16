@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.16.0 - 2026-12-16
+
+- **Sentences no longer hold seconds of silence at their edges.** WhisperX sometimes stretches a word over the pause beside it, so a 6 s "Okay." or a sentence that started 7 s early on "Hey". A sentence's or subtitle's first and last word now counts for at most 600 ms plus 70 ms per letter, which is above the 99th percentile for real words of that length. On the 73-clip Library, 60 of 1,312 digest sentences got tighter edges and none changed otherwise. Words inside a sentence and the `Context/Transcripts/` files are unchanged. Export again to update; no rebuild is needed.
+- **Analysis tags skip talk about the recording itself.** Starting or stopping a camera ("okay, A camera started"), camera letters, takes, slates and "filming B-roll" no longer become tags such as `broll`, and the presenter's own clothing and hair count as incidental. Dialogue and frames from the first and last 5 seconds of a shot (15% of very short shots), where cameras start and stop, count less than the middle. Hyphenated words with a one-letter part stay whole, so "T-shirt" becomes `tshirt` instead of `t` and `shirt`. Rebuild **Analysis** to retag existing shots; tags chosen by 0.15.0 or earlier stay valid until then.
+- The digest's conventions say tags are search terms, mostly suggested by analysis, not the shooter's intent or a clip's role, and explain the sentence-edge limit.
+
 ## 0.15.0 - 2026-12-15
 
 - **Dialogue is transcribed with WhisperX, so every word has a real start and end.** whisper.cpp gave each word a single time, about 140 ms late on average, with no end. WhisperX runs Whisper small.en and then aligns each word to the audio. On five Library clips, 79% of word starts landed within 100 ms of the audio (35% before), and transcript accuracy stayed about the same. New transcripts list each word's `startMs`, `endMs` and alignment score in `Context/Transcripts/`. The inspector's word confidence is now that alignment score.

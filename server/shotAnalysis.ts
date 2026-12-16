@@ -8,12 +8,13 @@ import { inspectProxySource } from './proxyMedia';
 import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript, whisperxRecipe,
     type TranscriptResult, type WhisperXWorker } from './transcript';
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
-import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
+import { tagJudgeVersion, validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 import { closeReadOnly } from './fileHandles';
 import { isShotType, type ShotType } from '../shared/shotTypes';
 
 const execute = promisify(execFile);
 export const analysisRecipe = 'shot-analysis-v1';
+const shotEdgeMs = 5000;
 // Analyses before 0.12 also ran a sound classifier. Its windows stay valid evidence for the tags they suggested.
 export interface SoundWindow { startMs: number; endMs: number; labels: { label: string; score: number }[] }
 interface Frame {
@@ -124,7 +125,8 @@ export async function analyzeShot(options: {
     const skippedVisual = report.visual?.result?.sampling === audioOnlySampling;
     if (!!options.audioOnly !== skippedVisual) { delete report.visual; delete report.synthesis; }
     if (options.audioOnly) report.visual = { status: 'complete', model: 'none', result: { sampling: audioOnlySampling, frames: [] } };
-    if (report.synthesis?.model !== textRecipe || !report.synthesis.result?.tagJudge || !options.transcript) delete report.synthesis;
+    // Tags chosen under earlier tagging rules are chosen again when the shot is analysed.
+    if (report.synthesis?.model !== textRecipe || report.synthesis.result?.tagJudge?.version !== tagJudgeVersion || !options.transcript) delete report.synthesis;
     // Sound classification is retired. Keep a resumed shot's windows only while its tags still cite them.
     if (!report.synthesis) delete report.sounds;
     report.status = 'partial';
@@ -204,7 +206,13 @@ export async function analyzeShot(options: {
                     passage.endIndex = index;
                 } else evidence.push({source: 'dialogue', index, text: cue.text});
             }
-            for (const [index, frame] of report.visual!.result!.frames.entries()) evidence.push({source: 'visual', index, text: frame.description});
+            // Starting and stopping cameras leaves a few seconds of setup and chatter at each end of a shot.
+            // Evidence wholly within them is marked edge and weighs less in tagging.
+            const edgeMs = Math.min(shotEdgeMs, durationMs * 0.15);
+            const atEdge = (startMs: number, endMs: number) => endMs <= edgeMs || startMs >= durationMs - edgeMs;
+            for (const row of evidence) if (atEdge(cues[row.index].startMs, cues[row.endIndex ?? row.index].endMs)) row.edge = true;
+            for (const [index, frame] of report.visual!.result!.frames.entries())
+                evidence.push({source: 'visual', index, text: frame.description, ...(atEdge(frame.timeMs, frame.timeMs) ? {edge: true as const} : {})});
             report.synthesis = {status: 'complete', model, result: await analyzer.summarize(evidence, signal)};
 
         } catch (error) { report.synthesis = failure(model, error); }

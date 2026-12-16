@@ -16,7 +16,7 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
         const loaded = new (require('node:module'))(__filename, module);
         loaded.paths = module.paths;
         loaded._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
-        const { alignedCues, whisperxCues, formatTranscript, validateTranscript, emptyTranscript, extractPictureAudio, packetPictureInterval,
+        const { alignedCues, whisperxCues, plausibleWordMs, formatTranscript, validateTranscript, emptyTranscript, extractPictureAudio, packetPictureInterval,
             inspectProxySource, recognizeAudio, workerRequirements, transcriptWords } = loaded.exports;
         const token = (text, t_dtw) => ({ text, t_dtw });
         const recognition = { transcription: [{ text: ' Hey there!', offsets: { from: 16780 },
@@ -87,6 +87,16 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
         assert.deepEqual(whisperxCues(leading, 2000), [{ text: '2024 was', start: 600, end: 1300, wordEnd: 900 }]);
         const instant = { ...aligned, segments: [{ startMs: 100, endMs: 100, text: 'a', words: [word('a', 100, 100)] }] };
         assert.deepEqual(whisperxCues(instant, 2000), [{ text: 'a', start: 100, end: 500, wordEnd: 500 }], 'A zero-length word keeps the tailed end');
+        // Alignment can stretch an edge word over silence. Cues count it as 600 ms plus 70 ms per letter at most.
+        const stretched = { ...aligned, segments: [
+            { startMs: 1000, endMs: 14000, text: 'Hey, okay. Right.', words: [word('Hey,', 1000, 8000), word('okay.', 8100, 8300), word('Right.', 8400, 14000)] },
+            { startMs: 15000, endMs: 21000, text: 'Okay.', words: [word('Okay.', 15000, 21000)] },
+            { startMs: 22000, endMs: 26000, text: 'I was there.', words: [word('I', 22000, 22100), word('was', 22200, 25000), word('there.', 25100, 25500)] }] };
+        assert.equal(plausibleWordMs('Hey,'), 810);
+        assert.deepEqual(whisperxCues(stretched, 30000), [
+            { text: 'Hey, okay. Right.', start: 7190, end: 9750, wordEnd: 9350 },
+            { text: 'Okay.', start: 15000, end: 16280, wordEnd: 15880 },
+            { text: 'I was there.', start: 22000, end: 25900, wordEnd: 25500 }], 'Edge words are trimmed, a lone word keeps its start, inner words keep their times');
         assert.deepEqual(validateTranscript({ ...marker, recognition: { ...aligned, segments: [] } }, fingerprint), []);
         assert.deepEqual(validateTranscript({ ...current, recognition: { ...aligned, segments: [aligned.segments[2]] } }, fingerprint), [],
             'An annotation alone stays a valid published speech result');

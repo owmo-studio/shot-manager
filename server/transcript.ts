@@ -119,19 +119,42 @@ export function alignedCues(json: LegacyRecognition, durationMs: number, warning
     return finishCues(cues, durationMs, warnings);
 }
 
-// Subtitle cues break at a pause of 1.25 s or at 42 characters.
-function groupWords(words: Cue[], cues: Cue[]) {
-    let group: Cue | undefined;
+// Forced alignment has to place every character inside Whisper's segment window, so WhisperX can stretch a
+// word over the silence or noise beside it, most often at a pause. A word longer than 600 ms plus 70 ms per
+// letter or digit (above the 99th percentile for its length on Library clips) counts at a cue's edge as only
+// that long: a cue's first word from its end, and its last word from its start. A cue of one word keeps its
+// start, since a stretched word more often runs on into a pause. Words inside a cue keep their times, and the
+// transcript itself is unchanged.
+export function plausibleWordMs(text: string) {
+    return 600 + 70 * Math.max(1, text.match(/[\p{L}\p{N}]/gu)?.length ?? 0);
+}
+const edgeStart = (word: Cue) => Math.max(word.start, word.end - plausibleWordMs(word.text));
+const edgeEnd = (word: Cue) => Math.min(word.end, word.start + plausibleWordMs(word.text));
+
+// Subtitle cues break at a pause of 1.25 s or at 42 characters. With trimEdges, a cue then starts and ends
+// on its edge words' plausible times. Breaks still use the aligned times, because a stretched word inside a
+// line could hide its pause on either side.
+function groupWords(words: Cue[], cues: Cue[], trimEdges = false) {
+    let group: Cue | undefined, first: Cue | undefined, last: Cue | undefined;
+    const close = () => {
+        if (!group || !last || !trimEdges) return;
+        if (first === last) group.start = last.start;
+        group.end = edgeEnd(last);
+    };
     for (const word of words) {
         const line = group ? group.text + ' ' + word.text : word.text;
         if (!group || word.start - group.end >= 1250 || [...line].length > 42) {
-            group = { ...word };
+            close();
+            group = { ...word, start: trimEdges ? edgeStart(word) : word.start };
+            first = word;
             cues.push(group);
         } else {
             group.text = line;
             group.end = word.end;
         }
+        last = word;
     }
+    close();
 }
 
 const timeOrNull = (value: unknown) => value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
@@ -165,7 +188,7 @@ export function whisperxCues(json: WhisperXRecognition, durationMs: number, warn
         if (pending && !words.length && segment.startMs !== null && segment.endMs !== null && segment.endMs >= segment.startMs)
             words.push({ text: pending, start: segment.startMs, end: segment.endMs });
         else if (pending && !words.length) continue;
-        groupWords(words, cues);
+        groupWords(words, cues, true);
     }
     return finishCues(cues, durationMs, warnings, true);
 }
