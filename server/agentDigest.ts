@@ -316,10 +316,24 @@ export function digestContents(digest: Digest | undefined): ExportContents | und
 }
 // Media copied beside a Context export's digest would make its clips look incomplete, and a Context
 // export into a full export folder would drop that folder's clips, so the two never share a folder.
-export function contentsMismatch(contents: ExportContents) {
+// The evidence, when known, names what was found so a refusal can be checked in Finder.
+export type MediaEvidence = 'media-folder' | 'resolve-csv' | 'full-digest' | 'legacy-digest';
+const mediaEvidence: Record<MediaEvidence, string> = {
+    'media-folder': 'it has a Media/ folder',
+    'resolve-csv': 'it has Media/Metadata/resolve-import.csv',
+    'full-digest': 'its Context/digest.json is from an Export with media',
+    'legacy-digest': 'its Context/digest.json was written before Agent Context exports, by 0.8 or earlier, so it counts as an Export with media',
+};
+export function contentsMismatch(contents: ExportContents, evidence?: MediaEvidence) {
     return contents === 'context'
-        ? 'This folder holds an Export with media. Choose an empty folder, or an earlier Context export, for Export Agent Context.'
+        ? `This folder holds an Export with media${evidence ? `: ${mediaEvidence[evidence]}` : ''}. Choose an empty folder, or an earlier Context export, for Export Agent Context.`
         : 'This folder holds a Context export. Choose another folder for an Export with media.';
+}
+// Why a folder counts as an Export with media for a Context export, or undefined when it does not.
+export function mediaEvidenceFor(digest: Digest | undefined, mediaFolder: boolean, resolveCsv: boolean): MediaEvidence | undefined {
+    if (mediaFolder) return 'media-folder';
+    if (resolveCsv) return 'resolve-csv';
+    if (digest && digestContents(digest) === 'full') return digest.contents ? 'full-digest' : 'legacy-digest';
 }
 export function parseDigest(content: string | undefined): Digest | undefined {
     if (content === undefined) return;
@@ -426,7 +440,7 @@ export interface DigestMerge { content: string; dropped: { id: string; media: st
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
     sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full', sessionFailures: DigestFailure[] = []): Promise<DigestMerge> {
-    if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents));
+    if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents, contents === 'context' ? mediaEvidenceFor(existing, false, false) : undefined));
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];

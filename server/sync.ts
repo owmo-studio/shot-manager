@@ -16,7 +16,7 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualFileName, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualFileName, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
@@ -100,9 +100,10 @@ export class LibrarySync {
             const directories = await inspectExportDirectories(destination.path);
             const document = await readExportDocument(destination.path, exportMetadataFilename, destination);
             this.formatter.manifest([], destination.path, document.content);
-            const folderContents = digestContents(parseDigest((await readExportDocument(destination.path, exportDigestFilename, destination)).content));
-            if ((folderContents && folderContents !== contents) || (contents === 'context' && (directories.Media || document.content !== undefined)))
-                throw new Error(contentsMismatch(contents));
+            const folderDigest = parseDigest((await readExportDocument(destination.path, exportDigestFilename, destination)).content);
+            const folderContents = digestContents(folderDigest);
+            const evidence = contents === 'context' ? mediaEvidenceFor(folderDigest, !!directories.Media, document.content !== undefined) : undefined;
+            if (evidence || (contents === 'full' && folderContents === 'context')) throw new Error(contentsMismatch(contents, evidence));
             const full = contents === 'full';
             const collection = await this.catalogue.refresh();
             if (collection.error) throw new Error(collection.error);
@@ -359,7 +360,7 @@ export class LibrarySync {
                         const document = await readExportDocument(review.destination.path, exportMetadataFilename, review.destination);
                         const digest = await readExportDocument(review.destination.path, exportDigestFilename, review.destination);
                         const existingDigest = parseDigest(digest.content);
-                        if (!full && document.content !== undefined) throw new Error(contentsMismatch('context'));
+                        if (!full && document.content !== undefined) throw new Error(contentsMismatch('context', 'resolve-csv'));
                         const insights = await completedInsights(review.library, capture.id);
                         if (!insights || insights.identity !== capture.insights!.identity) throw new Error('Analysis changed. Review Export again.');
                         const { metadata } = await readLibraryMetadata(review.library, capture.id);
