@@ -5,6 +5,8 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 ## Unreleased
 
 - **Export Agent Context says why it refuses a folder.** "This folder holds an Export with media" now names what it found: a `Media/` folder, `Media/Metadata/resolve-import.csv`, a `Context/digest.json` from an Export with media, or a digest from 0.8 or earlier, which counts as one. Re-exporting into an earlier Agent Context folder still updates it in place.
+- **The refused folder stays on screen.** When Export Agent Context or Export refuses a folder, the dialog still shows its path and offers **Change Destination**. The refusal no longer adds "This operation may already have completed; its outcome is unknown", since reviewing a folder writes nothing.
+- **The Export Agent Context dialog says less.** Its explanation is now one line: no media, and choose an empty folder or an earlier Agent Context folder to update.
 
 ## 0.16.0 - 2026-12-16
 
