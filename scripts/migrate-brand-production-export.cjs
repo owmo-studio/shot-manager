@@ -58,7 +58,18 @@ const rename = (object, names) => object && typeof object === 'object' && !Array
     Object.assign(digest, digestText('context', flat ? '' : 'Context/'));
     digest.warnings = (digest.warnings ?? []).map(text => text.replace(/\bIdentities\b/g, 'Brands').replace(/\bIdentity\b/g, 'Brand'));
     const content = JSON.stringify(digest, null, 2) + '\n';
-    if (/"identit|"project/i.test(content)) throw new Error('The migrated digest still names identity or project.');
+    // Keys only: dialogue and tags may say "project" and stay as they are.
+    const leftover = [];
+    const walk = (value, path) => {
+        if (Array.isArray(value)) value.forEach((item, index) => walk(item, `${path}[${index}]`));
+        else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) {
+            if (/^(identity|identities|project|projects)$/.test(key)) leftover.push(`${path}.${key}`);
+            walk(item, `${path}.${key}`);
+        }
+    };
+    walk(digest, 'digest');
+    if (leftover.length) throw new Error(`The migrated digest still has old keys: ${leftover.slice(0, 10).join(', ')}`);
+    if (/\bIdentit|\bProjects?\b/.test(JSON.stringify([digest.readingOrder, digest.conventions]))) throw new Error('The conventions still name Identity or Project.');
     if (digest.schemaVersion !== digestSchemaVersion) throw new Error('Unexpected schema version.');
 
     // Visual files name their frames by path, so they follow the digest.

@@ -40,16 +40,23 @@ def migrate(raw, name):
     if any(new in keys for new in RENAMED.values()) or any(keys.count(key) != 1 for key in RENAMED):
         raise ValueError("Mixed or repeated keys: " + name)
     text = raw.decode("utf-8")
-    for old, new in RENAMED.items():
+    if all(text.count('\n  "%s": ' % old) == 1 for old in RENAMED):
         # Shot Manager writes two-space JSON, so a top-level key starts its own line.
-        marker = '\n  "%s": ' % old
-        if text.count(marker) != 1:
-            raise ValueError("Unexpected layout for %s in %s" % (old, name))
-        text = text.replace(marker, '\n  "%s": ' % new)
-    new_raw = text.encode("utf-8")
+        for old, new in RENAMED.items():
+            text = text.replace('\n  "%s": ' % old, '\n  "%s": ' % new)
+        new_raw = text.encode("utf-8")
+    elif compact(json.loads(raw)) == raw:
+        # Records rewritten by migrate-shot-metadata.py are compact JSON. They are written back the same way.
+        new_raw = compact(dict(renamed(list(json.loads(raw).items()))))
+    else:
+        raise ValueError("Unexpected layout in " + name)
     if pairs(new_raw) != renamed(items):
         raise ValueError("Rename changed more than the keys: " + name)
     return new_raw
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
 
 
 def identity(info):
