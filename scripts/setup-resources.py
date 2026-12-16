@@ -214,11 +214,22 @@ def install_sony_lut(folder):
         print(f'Installed: {target}')
 
 
+def ollama_manifest_link(path, ollama):
+    # Ollama 0.40 and later keep a second manifest tree whose entries link to
+    # manifest blobs in the same store. Only those links are expected.
+    blobs = ollama / 'blobs'
+    if not path.is_relative_to(ollama / 'manifests-v2') or blobs.is_symlink():
+        return False
+    target = path.resolve()
+    return target.parent == blobs.resolve() and target.is_file()
+
+
 def prune_worker_models(resources):
     # The WhisperX environment links its interpreter on purpose, so only the retired and Ollama stores are checked.
     for name in ('Whisper', 'Ollama', 'YAMNet'):
         folder = resources / name
-        if resources.is_symlink() or folder.is_symlink() or any(path.is_symlink() for path in folder.rglob('*')):
+        if resources.is_symlink() or folder.is_symlink() or \
+                any(path.is_symlink() and not (name == 'Ollama' and ollama_manifest_link(path, folder)) for path in folder.rglob('*')):
             print(f'Skipped model cleanup because {folder} uses linked storage.')
             return
     # WhisperX replaced whisper.cpp in 0.15, so every whisper.cpp model is obsolete.
@@ -257,13 +268,14 @@ def prune_worker_models(resources):
     # Only the public library namespace is used by the installer. Let Ollama
     # remove models so it retains blobs still referenced by another tag.
     ollama = resources / 'Ollama'
-    registry = ollama / 'manifests/registry.ollama.ai/library'
     required = {model.casefold() for model, folder in worker_models.items() if folder == 'Ollama'}
     stale = []
-    for path in sorted(registry.glob('*/*')):
-        model = f'{path.parent.name}:{path.name}'
-        if path.is_file() and model.casefold() not in required and re.fullmatch(r'[\w][\w.-]*:[\w][\w.-]*', model):
-            stale.append(model)
+    for registry in [ollama / 'manifests/registry.ollama.ai/library', ollama / 'manifests-v2/ollama.com/library']:
+        for path in sorted(registry.glob('*/*')):
+            model = f'{path.parent.name}:{path.name}'
+            if path.is_file() and model.casefold() not in required and model not in stale and \
+                    re.fullmatch(r'[\w][\w.-]*:[\w][\w.-]*', model):
+                stale.append(model)
     if stale:
         with private_ollama(ollama) as env:
             # Ask the private server which entries are models. Stray files in
