@@ -98,7 +98,9 @@ if (!process.versions.electron) {
             ipcMain.handle("fixture:shots", () => collection);
             const vocabulary = {
                 identity: ["acme", "studio"],
+                series: [],
                 project: ["demo-project"],
+                links: { identities: { acme: { code: "ACME" }, studio: { code: "STUD" } }, series: {}, projects: {}, mixedProjects: [] },
                 tags: [
                     "music",
                     "music/edm",
@@ -116,6 +118,7 @@ if (!process.versions.electron) {
                     const data = shot.organization;
                     const removed = {
                         identity: data.identity && removals.identity.includes(data.identity) ? [data.identity] : [],
+                        series: data.series && removals.series.includes(data.series) ? [data.series] : [],
                         project: data.project && removals.project.includes(data.project) ? [data.project] : [],
                         tags: data.tags.filter((value) => removals.tags.includes(value)),
                     };
@@ -153,6 +156,7 @@ if (!process.versions.electron) {
                                 ? null
                                 : shot.organization.project,
                             tags: shot.organization.tags.filter((value) => !removals.tags.includes(value)),
+                            ...(shot.organization.series && removals.series?.includes(shot.organization.series) ? { series: undefined } : {}),
                         },
                     })),
                 };
@@ -160,8 +164,9 @@ if (!process.versions.electron) {
                     revision: collection.revision,
                     vocabularyRevision: collection.revision,
                 });
-                for (const field of ["identity", "project", "tags"])
+                for (const field of ["identity", "series", "project", "tags"])
                     vocabulary[field] = vocabulary[field].filter((value) => !removals[field].includes(value));
+                for (const name of removals.identity) delete vocabulary.links.identities[name];
                 return { vocabulary, collection };
             });
             const currentVocabulary = () => ({
@@ -176,7 +181,7 @@ if (!process.versions.electron) {
                     failedEdit = { ids, action };
                     throw new Error("Synthetic save failure");
                 }
-                if (["identity", "project"].includes(action.field))
+                if (["identity", "series", "project"].includes(action.field))
                     action = {
                         ...action,
                         value:
@@ -198,6 +203,10 @@ if (!process.versions.electron) {
                         else if (action.field === 'role') { if (action.value) data.role = action.value; else delete data.role; }
                         else if (action.field === "notes" || action.field === "scene" || action.field === 'shot' || action.field === 'camera')
                             data[action.field] = action.value;
+                        else if (action.field === "series") {
+                            if (action.operation === "add") data.series = action.value;
+                            else if (action.operation === "clear" || data.series === action.value) delete data.series;
+                        }
                         else if (action.field === "identity" || action.field === "project") {
                             if (action.operation === "add") data[action.field] = action.value;
                             else if (data[action.field] === action.value) data[action.field] = null;
@@ -896,6 +905,7 @@ if (!process.versions.electron) {
             );
             Object.assign(vocabulary, {
                 identity: ["acme", "studio"],
+                series: [],
                 project: ["demo-project"],
                 tags: [
                     "music",
