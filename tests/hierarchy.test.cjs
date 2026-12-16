@@ -59,10 +59,19 @@ const { tmpdir } = require('node:os');
 
         // Version 10 named Brand identity and Production project: the lists, the codes, each Series' and Production's parent, and the drafts.
         const v10File = join(root, 'v10.json');
+        // A receipt signed by 0.17 hashes the attributes under identity and project.
+        const { createHash } = require('node:crypto');
+        const thumbnailDigest = 'c'.repeat(64);
+        const legacyBaseline = { identity: 'OWMO Studio LTD', project: 'Pegboard', scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null, series: 'Tutorials' };
+        const sign = attributes => createHash('sha256').update(JSON.stringify([attributes, thumbnailDigest])).digest('hex');
+        const legacySigned = sign(legacyBaseline);
         await fs.writeFile(v10File, JSON.stringify({ version: 10, vocabulary: { identity: ['OWMO Studio LTD'], series: ['Tutorials'], project: ['Pegboard'], tags: [] },
             links: { identities: { 'OWMO Studio LTD': { code: 'OWST' } }, series: { Tutorials: { identity: 'OWMO Studio LTD' } },
                 projects: { Pegboard: { identity: 'OWMO Studio LTD', series: 'Tutorials' } } },
-            drafts: { [organizationKey(a)]: { ...draft({ identity: 'OWMO Studio LTD', series: 'Tutorials', project: 'Pegboard' }), previousProjects: ['Old Edit'] } } }));
+            drafts: { [organizationKey(a)]: { ...draft({ identity: 'OWMO Studio LTD', series: 'Tutorials', project: 'Pegboard' }), previousProjects: ['Old Edit'],
+                libraryBaseline: legacyBaseline, ingestion: { libraryPath: '/Volumes/NAS/library', ingestedAt: new Date(now).toISOString(), thumbnailDigest, signature: legacySigned } },
+                [organizationKey(b)]: { ...draft({ identity: 'OWMO Studio LTD' }), libraryBaseline: legacyBaseline,
+                ingestion: { libraryPath: '/Volumes/NAS/library', ingestedAt: new Date(now).toISOString(), thumbnailDigest, signature: 'f'.repeat(64) } } } }));
         const v10 = new OrganizationStore(v10File, () => now);
         options = await v10.vocabulary();
         assert.deepEqual(options.brand, ['OWMO Studio LTD']);
@@ -74,6 +83,10 @@ const { tmpdir } = require('node:os');
         assert.equal(migratedDraft.data.brand, 'OWMO Studio LTD');
         assert.equal(migratedDraft.data.production, 'Pegboard');
         assert.deepEqual(migratedDraft.previousProductions, ['Old Edit']);
+        const { brand, production, ...rest } = migratedDraft.libraryBaseline;
+        assert.deepEqual([brand, production], ['OWMO Studio LTD', 'Pegboard']);
+        assert.equal(migratedDraft.ingestion.signature, sign({ brand, production, ...rest }), 'A valid receipt is re-signed under the new names');
+        assert.equal((await v10.draftsFor([b]))[organizationKey(b)].ingestion.signature, 'f'.repeat(64), 'A stale receipt stays stale');
         await v10.update([a], { field: 'notes', operation: 'set', value: 'Saved' }, () => true);
         const saved = JSON.parse(await fs.readFile(v10File, 'utf8'));
         assert.equal(saved.version, 11);

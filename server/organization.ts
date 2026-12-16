@@ -44,6 +44,12 @@ function migrateToBrandAndProduction(state: Record<string, unknown>) {
     if (plainRecord(state.drafts)) for (const record of Object.values(state.drafts)) rename(record, 'previousProjects', 'previousProductions');
     state.version = 11;
 }
+// The signature 0.17 and earlier computed, with identity and project in brand's and production's places.
+function legacySignature(attributes: ClipAttributes, thumbnailDigest: string) {
+    const state = Object.fromEntries(Object.entries(ingestAttributes(attributes)).map(([key, value]) =>
+        [key === 'brand' ? 'identity' : key === 'production' ? 'project' : key, value]));
+    return createHash('sha256').update(JSON.stringify([state, thumbnailDigest])).digest('hex');
+}
 // The one value every clip with this option shares for another field, or null when they differ or have none.
 function sharedValue(drafts: Record<string, DraftRecord>, field: 'series' | 'production', name: string, of: 'brand' | 'series') {
     const values = new Set(Object.values(drafts).filter(record => record.data[field] === name).flatMap(record => record.data[of] ? [record.data[of]] : []));
@@ -105,7 +111,8 @@ export class OrganizationStore {
                 state = JSON.parse(await readFile(this.path, 'utf8'));
                 // Version 9 had no Series and no links between options. Links are inferred from the clips below.
                 if ((state.version as number) === 9 && state.vocabulary) { (state.version as number) = 10; state.vocabulary.series = []; state.links = emptyLinks(); }
-                if ((state.version as number) === 10) migrateToBrandAndProduction(state as unknown as Record<string, unknown>);
+                const renamedKeys = (state.version as number) === 10;
+                if (renamedKeys) migrateToBrandAndProduction(state as unknown as Record<string, unknown>);
                 if (state.version !== 11 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 for (const field of TAG_FIELDS) {
                     if (!Array.isArray(state.vocabulary[field]) || state.vocabulary[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid vocabulary');
@@ -123,6 +130,11 @@ export class OrganizationStore {
                         record.previousProductions.some(value => typeof value !== 'string' || normalizeOption(value) !== value))) throw new Error('Invalid retained productions');
                     if (record.clip && (typeof record.clip.name !== 'string' || typeof record.clip.path !== 'string')) throw new Error('Invalid shot reference');
                     record.data = validateClipAttributes(data);
+                    // A receipt's signature hashes the attributes with their key names. One that matched its baseline
+                    // under the old names is re-signed under the new ones; a stale receipt stays stale.
+                    if (renamedKeys && record.ingestion?.thumbnailDigest && record.libraryBaseline &&
+                        record.ingestion.signature === legacySignature(record.libraryBaseline, record.ingestion.thumbnailDigest))
+                        record.ingestion.signature = ingestionSignature(record.libraryBaseline, record.ingestion.thumbnailDigest);
                 }
                 state.vocabulary.tags = [];
                 reconcileLinks(state);

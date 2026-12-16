@@ -576,10 +576,13 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     return { content: assemble(contents, exportedAt, takes, ordered, notices, failed, hierarchy), dropped, visual };
 }
 
+// The reading order and conventions, with paths as they are where this export keeps its agent files.
+export function digestText(contents: ExportContents, contextRoot: '' | 'Context/' = 'Context/') {
+    const atRoot = (text: string) => contextRoot === '' ? text.replace('the folder that contains Context/', 'the folder that holds digest.json').replaceAll('Context/', '') : text;
+    return { readingOrder: readingOrders[contents].map(atRoot), conventions: Object.fromEntries(Object.entries(conventions).map(([key, text]) => [key, atRoot(text)])) };
+}
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
     notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1) {
-    // Paths in the text follow where this export keeps its agent files.
-    const atRoot = (text: string) => hierarchy.contextRoot === '' ? text.replace('the folder that contains Context/', 'the folder that holds digest.json').replaceAll('Context/', '') : text;
     const values = (field: 'brand' | 'series' | 'production') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const { links, primary } = hierarchy;
@@ -595,7 +598,7 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
     if (!primary.brand) notices.push('No primary Brand was chosen for this export.');
     const digest: Digest = {
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
-        readingOrder: readingOrders[contents].map(atRoot), conventions: Object.fromEntries(Object.entries(conventions).map(([key, text]) => [key, atRoot(text)])), scope: { brands: values('brand'), series: values('series'), productions: values('production') },
+        ...digestText(contents, hierarchy.contextRoot), scope: { brands: values('brand'), series: values('series'), productions: values('production') },
         primary: {
             brand: primary.brand ? { name: primary.brand, code: code(primary.brand) } : null,
             series: primary.series ? { name: primary.series, slug: optionSlug(primary.series) } : null,
