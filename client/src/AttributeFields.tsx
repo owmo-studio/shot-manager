@@ -10,15 +10,35 @@ import { AttributeLabel } from './AttributeLabel';
 import { ClipGroupingFields } from './ClipGroupingFields';
 import { libraryAttributeChanged } from './libraryDiff';
 
-const labels: Record<TagField, string> = { identity: 'Identity', project: 'Project', tags: 'Tags' };
+const labels: Record<TagField, string> = { identity: 'Identity', series: 'Series', project: 'Project', tags: 'Tags' };
+
+// The options a picker offers, narrowed by the Identity and Series the selected shots share.
+export function linkedOptions(field: 'identity' | 'series' | 'project', shots: VideoShot[], vocabulary: TagVocabulary) {
+    const links = vocabulary.links;
+    if (field === 'identity' || !links) return vocabulary[field];
+    const shared = (of: 'identity' | 'series') => {
+        const values = new Set(shots.map(shot => shot.organization?.[of] ?? null));
+        return values.size === 1 ? [...values][0] : null;
+    };
+    const identity = shared('identity'), series = shared('series');
+    if (field === 'series') return vocabulary.series.filter(name => !identity || !links.series[name]?.identity || links.series[name].identity === identity);
+    return vocabulary.project.filter(name => {
+        const link = links.projects[name];
+        if (!link) return true;
+        if (series) return link.series === series || (!link.series && (!link.identity || link.identity === identity));
+        return !identity || !link.identity || link.identity === identity;
+    });
+}
 
 function diffClass(changed: boolean) {
     return changed ? ' rounded-md p-1 -m-1 ring-1 ring-amber-400/50 bg-amber-400/5' : '';
 }
 
-function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
+function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
     field: TagField; shots: VideoShot[]; vocabulary: string[]; disabled: boolean;
     submit: (action: OrganizationAction) => void;
+    // A short marker shown after a value, such as an Identity's code.
+    badge?: (value: string) => string | undefined;
 }) {
     const single = field !== 'tags';
     const [query, setQuery] = useState('');
@@ -32,7 +52,8 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
     const counts = new Map<string, number>();
     for (const shot of shots) {
         const data = shot.organization;
-        const tags = single ? data?.[field] ? [data[field]] : [] : data?.tags ?? [];
+        const value = single ? data?.[field as 'identity' | 'series' | 'project'] : undefined;
+        const tags = single ? value ? [value] : [] : data?.tags ?? [];
         for (const tag of new Set(tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
     const mixed = [...counts.values()].some(count => count < shots.length);
@@ -67,6 +88,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
             title={partial ? `${count} selected ${count === 1 ? 'shot' : 'shots'}` : 'Shared by all selected shots'}
             className={`inline-flex max-w-full items-center gap-1 text-zinc-300 ${single ? 'text-xs' : `rounded-md border px-2 py-1 text-[11px] ${partial ? 'border-dashed border-white/25' : 'border-white/15 bg-white/8'} ${selectedTag === tag && focused && !disabled ? 'ring-1 ring-blue-300 bg-blue-400/15 text-blue-100' : ''}`}`}>
             <span className={single ? 'min-w-0 truncate' : 'min-w-0 break-all'} title={tag}>{tag}</span>
+            {badge?.(tag) && <span data-identity-code className="shrink-0 rounded bg-white/8 px-1 font-mono text-[10px] text-zinc-400">{badge(tag)}</span>}
             {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}</span>}
             {!single && <button type="button" disabled={disabled} aria-label={`Remove tag ${tag}`}
                 title="Remove from selected shots" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
@@ -140,6 +162,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                         onMouseEnter={() => { setHighlight(index); setOptionChosen(true); }}
                         className={`flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-zinc-300 ${index === active ? 'bg-white/10' : 'hover:bg-white/5'}`}>
                         <span className="min-w-0 flex-1 break-all">{option.create ? `Add “${option.tag}”` : option.tag}</span>
+                        {!option.create && badge?.(option.tag) && <span className="font-mono text-[10px] text-zinc-500">{badge(option.tag)}</span>}
                         {counts.get(option.tag) === shots.length ? <span aria-hidden="true" className="text-zinc-400">✓</span> : counts.has(option.tag) ? <span className="text-[10px] text-zinc-500">{counts.get(option.tag)}</span> : null}
                     </button>
                 </li>)}
@@ -244,7 +267,9 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
 
     return <div className="attribute-fields flex flex-1 flex-col gap-2">
         <fieldset disabled={disabled} className={`flex min-w-0 flex-col gap-2.5 ${disabled ? 'opacity-50' : ''}`}>
-            <div className="grid grid-cols-2 gap-3">{(['identity', 'project'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots} vocabulary={vocabulary[field]} disabled={disabled} submit={action => void submit(action)} />)}</div>
+            <div className="grid grid-cols-3 gap-2" data-identity-row>{(['identity', 'series', 'project'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots}
+                vocabulary={linkedOptions(field, shots, vocabulary)} disabled={disabled} submit={action => void submit(action)}
+                badge={field === 'identity' ? value => vocabulary.links?.identities[value]?.code : undefined} />)}</div>
             <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
                 flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="scene" data-library-diff={libraryAttributeChanged(shots, 'scene') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'scene'))}`}>

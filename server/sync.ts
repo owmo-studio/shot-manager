@@ -16,7 +16,8 @@ import { readLibraryAsset } from './library';
 import { withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualFileName, visualSpans, type DigestClip, type DigestFailure } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualFileName, visualSpans, type DigestClip, type DigestFailure, type DigestHierarchy, type DigestPrimary } from './agentDigest';
+import { emptyLinks, suggestPrimary } from '../shared/organization';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages } from './visualSampling';
@@ -291,7 +292,7 @@ export class LibrarySync {
             },
         };
     }
-    async submit(token: string, ids: string[]) {
+    async submit(token: string, ids: string[], chosen?: DigestPrimary) {
         if (this.busy) throw new Error('Wait for the current Export review.');
         this.busy = true;
         const waits = new Map<string, Awaited<ReturnType<LibrarySync['waitForMedia']>>>();
@@ -316,6 +317,18 @@ export class LibrarySync {
             const latest = await this.catalogue.snapshot();
             if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Commit or Revert, then review Export again.');
             if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
+            // The export's primary Identity, Series and Project, and the links that give their codes and parents.
+            const vocabulary = await this.catalogue.vocabulary();
+            const known = (field: 'identity' | 'series' | 'project', name: string | null) => {
+                if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer a ${field === 'identity' ? 'Identity' : field === 'series' ? 'Series' : 'Project'}. Choose again.`);
+                return name;
+            };
+            const primary: DigestPrimary = chosen
+                ? { identity: known('identity', chosen.identity), series: known('series', chosen.series), project: known('project', chosen.project) }
+                : suggestPrimary(captures.map(c => { const shot = latest.shots.find(s => s.id === c!.id); return { attributes: shot?.organization, seconds: shot?.durationSeconds }; }), vocabulary.links);
+            // Without any Identity to choose, the digest warns instead.
+            if (!primary.identity && vocabulary.identity.length) throw new Error('Choose the Identity this export is for.');
+            const hierarchy: DigestHierarchy = { primary, links: vocabulary.links ?? emptyLinks() };
             const storageWait = await this.configuredStorageWait();
             // One export session shares its time and its notices about reviewed clips left out.
             const exportedAt = new Date().toISOString();
@@ -337,7 +350,7 @@ export class LibrarySync {
                     await guard(signal);
                     const digest = await readExportDocument(review.destination.path, exportDigestFilename, review.destination);
                     if (!full && digest.content === undefined && (await readExportDocument(review.destination.path, exportMetadataFilename, review.destination)).content !== undefined) return;
-                    const content = recordFailure(parseDigest(digest.content), failure, exportedAt, failures, review.contents);
+                    const content = recordFailure(parseDigest(digest.content), failure, exportedAt, failures, review.contents, hierarchy);
                     if (content) await publishExportFile(review.destination.path, exportDigestFilename, content, digest.identity, signal, () => guard(signal), review.destination);
                 } catch { /* The failure itself is reported by the queue. */ }
             };
@@ -480,7 +493,7 @@ export class LibrarySync {
                                     await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
                                 await removeExportFrames(review.destination.path, id, frameGuard, review.destination);
                             },
-                        }, review.contents, failures);
+                        }, review.contents, failures, hierarchy);
                         // The CSV keeps other rows, except those of clips the digest dropped.
                         const droppedNames = merged.dropped.flatMap(clip => clip.media ? [basename(clip.media)] : []);
                         const content = !full ? '' : this.formatter.manifest([{ ...plan, fields: { ...plan.fields, ...mediaFields } }], review.destination.path, document.content, droppedNames);

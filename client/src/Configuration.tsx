@@ -3,8 +3,19 @@ import { useEffect, useRef, useState } from "react";
 import type { Ref } from 'react';
 import type { AppConfiguration, CacheInventory, LocationChoice } from "../../shared/desktop";
 import { errorMessage } from "../../shared/errors";
-import type { OptionRemovalPlan, TagField, TagVocabulary } from "../../shared/organization";
-import { emptyVocabulary, OPTION_FIELDS } from "../../shared/organization";
+import type { OptionLinkChanges, OptionRemovalPlan, TagField, TagVocabulary } from "../../shared/organization";
+import { emptyVocabulary, IDENTITY_CODE_PATTERN, OPTION_FIELDS } from "../../shared/organization";
+
+const optionTitles = { identity: "Identity", series: "Series", project: "Project", tags: "Tags" } as const;
+
+// Unsaved link edits minus those for options marked for removal.
+function keptLinks(edits: OptionLinkChanges, removals: TagVocabulary): OptionLinkChanges {
+    const keep = <T,>(entries: Record<string, T> | undefined, field: TagField) =>
+        Object.fromEntries(Object.entries(entries ?? {}).filter(([name]) => !removals[field].includes(name)));
+    return { identities: keep(edits.identities, "identity"), series: keep(edits.series, "series"), projects: keep(edits.projects, "project") };
+}
+const linkCount = (edits: OptionLinkChanges) =>
+    Object.keys(edits.identities ?? {}).length + Object.keys(edits.series ?? {}).length + Object.keys(edits.projects ?? {}).length;
 import { RemoveOptionsDialog } from "./RemoveOptionsDialog";
 
 import { ClearCacheButton } from "./ClearCacheButton";
@@ -26,6 +37,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const [removalPlan, setRemovalPlan] = useState<OptionRemovalPlan | null>(null);
     const [vocabulary, setVocabulary] = useState<TagVocabulary | null>(null);
     const [removals, setRemovals] = useState<TagVocabulary>(emptyVocabulary);
+    const [linkEdits, setLinkEdits] = useState<OptionLinkChanges>({});
     const [optionsError, setOptionsError] = useState<string | null>(null);
     const [vocabularyError, setVocabularyError] = useState<string | null>(null);
     const [cacheInventory, setCacheInventory] = useState<CacheInventory | null>(null);
@@ -34,7 +46,13 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
     const mutation = useRef(false);
     const requestVersion = useRef(0);
     const hasOptionChanges = OPTION_FIELDS.some((field) => removals[field].length > 0);
-    const hasChanges = cacheCleared || hasOptionChanges || !!libraryChoice || clearLibrary;
+    const pendingLinks = keptLinks(linkEdits, removals);
+    const hasLinkChanges = linkCount(pendingLinks) > 0;
+    const codeFor = (name: string) => linkEdits.identities?.[name] ?? vocabulary?.links?.identities[name]?.code ?? "";
+    const keptIdentities = vocabulary?.identity.filter((name) => !removals.identity.includes(name)) ?? [];
+    const keptCodes = keptIdentities.map(codeFor);
+    const codeProblem = keptIdentities.find((name, index) => !IDENTITY_CODE_PATTERN.test(keptCodes[index]) || keptCodes.indexOf(keptCodes[index]) !== index);
+    const hasChanges = cacheCleared || hasOptionChanges || hasLinkChanges || !!libraryChoice || clearLibrary;
 
     function closeConfiguration() {
         setOpen(false);
@@ -47,6 +65,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
         setLibraryError(null);
         setVocabulary(null);
         setRemovals(emptyVocabulary());
+        setLinkEdits({});
         setOptionsError(null);
         setVocabularyError(null);
         setOpen(true);
@@ -143,6 +162,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
 
     async function saveOptions(reviewToken?: string) {
         if ((mutation.current && !reviewToken) || !hasChanges || (hasOptionChanges && !vocabulary)) return;
+        if (hasLinkChanges && codeProblem) { setOptionsError(`Give ${codeProblem} a code of four letters that no other Identity uses.`); return; }
         mutation.current = true;
         requestVersion.current++;
         setBusy("save");
@@ -164,6 +184,12 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                 const result = await window.desktop.saveConfigurationOptions(removals, reviewToken!);
                 setVocabulary(result.vocabulary);
                 setRemovals(emptyVocabulary());
+                optionsSaved = true;
+                window.dispatchEvent(new Event("organization-options-changed"));
+            }
+            if (hasLinkChanges) {
+                setVocabulary(await window.desktop.saveOptionLinks(pendingLinks));
+                setLinkEdits({});
                 optionsSaved = true;
                 window.dispatchEvent(new Event("organization-options-changed"));
             }
@@ -312,26 +338,28 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                             )}
                         </div>
                     </div>
-                    <div className="mt-6 grid grid-cols-2 gap-4">
+                    <div className="mt-6 grid grid-cols-3 gap-3">
                         {OPTION_FIELDS.map((field) => (
                             <section key={field} aria-labelledby={`options-${field}-title`} className="min-w-0">
                                 <h3 id={`options-${field}-title`} className="mb-2 text-xs font-medium text-zinc-400">
-                                    {{ identity: "Identity", project: "Project", tags: "Tags" }[field]}
+                                    {optionTitles[field]}
                                 </h3>
                                 <ul
-                                    aria-label={`${{ identity: "Identity", project: "Project", tags: "Tags" }[field]} options`}
+                                    aria-label={`${optionTitles[field]} options`}
                                     className="h-48 overflow-y-auto rounded-lg border border-white/10 bg-black/10 py-1"
                                 >
                                     {vocabulary?.[field]
                                         .filter((value) => !removals[field].includes(value))
                                         .map((value) => (
                                             <li key={value} className="flex items-start gap-2 px-2 py-1.5 text-xs">
-                                                <span className="min-w-0 flex-1 break-all py-0.5 text-zinc-300">
-                                                    {value}
+                                                <span className="min-w-0 flex-1 py-0.5">
+                                                    <span className="block break-all text-zinc-300">{value}</span>
+                                                    {vocabulary?.links && <OptionLinkControl field={field} name={value} vocabulary={vocabulary}
+                                                        removals={removals} edits={linkEdits} code={codeFor(value)} disabled={!!busy} onEdit={setLinkEdits} />}
                                                 </span>
                                                 <button
                                                     type="button"
-                                                    aria-label={`Delete ${field === "project" ? "Project" : field === "identity" ? "Identity" : "Tag"} option ${value}`}
+                                                    aria-label={`Delete ${optionTitles[field]} option ${value}`}
                                                     disabled={!!busy}
                                                     onClick={() => removeOption(field, value)}
                                                     className="grid size-5 shrink-0 place-items-center rounded text-base text-zinc-500 hover:bg-red-500/10 hover:text-red-300 disabled:opacity-40"
@@ -425,4 +453,46 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             )}
         </>
     );
+}
+
+// Under each option: an Identity's code, a Series' Identity, or a Project's Identity or Series. Saved with Save.
+function OptionLinkControl({ field, name, vocabulary, removals, edits, code, disabled, onEdit }: {
+    field: "identity" | "series" | "project"; name: string; vocabulary: TagVocabulary; removals: TagVocabulary;
+    edits: OptionLinkChanges; code: string; disabled: boolean; onEdit: (edits: OptionLinkChanges) => void;
+}) {
+    const links = vocabulary.links!;
+    const identities = vocabulary.identity.filter((value) => !removals.identity.includes(value));
+    const series = vocabulary.series.filter((value) => !removals.series.includes(value));
+    const control = "mt-1 h-6 rounded border border-white/10 bg-black/20 px-1 text-[11px] text-zinc-300 outline-none focus:border-blue-400/50";
+    if (field === "identity") {
+        const valid = IDENTITY_CODE_PATTERN.test(code);
+        return <input aria-label={`Code for ${name}`} title="Four letters, A to Z, used in folder names" value={code} maxLength={4} disabled={disabled}
+            aria-invalid={!valid} spellCheck={false} autoComplete="off"
+            onChange={(event) => onEdit({ ...edits, identities: { ...edits.identities, [name]: event.target.value.toUpperCase().replace(/[^A-Z]/g, "") } })}
+            className={`${control} w-14 font-mono uppercase ${valid ? "" : "border-red-400/60"}`} />;
+    }
+    if (field === "series") {
+        const identity = edits.series?.[name] !== undefined ? edits.series[name] : links.series[name]?.identity ?? null;
+        return <select aria-label={`Identity for ${name}`} value={identity ?? ""} disabled={disabled} className={`${control} w-full`}
+            onChange={(event) => onEdit({ ...edits, series: { ...edits.series, [name]: event.target.value || null } })}>
+            <option value="">No Identity</option>
+            {identities.map((value) => <option key={value} value={value}>{value}</option>)}
+        </select>;
+    }
+    const link = edits.projects?.[name] ?? links.projects[name] ?? { identity: null, series: null };
+    const parent = link.series ? `s:${link.series}` : link.identity ? `i:${link.identity}` : "";
+    const seriesIdentity = (value: string) => (edits.series?.[value] !== undefined ? edits.series[value] : links.series[value]?.identity) ?? null;
+    return <>
+        <select aria-label={`Parent for ${name}`} value={parent} disabled={disabled} className={`${control} w-full`}
+            onChange={(event) => {
+                const [kind, value] = [event.target.value.slice(0, 2), event.target.value.slice(2)];
+                const next = kind === "s:" ? { identity: seriesIdentity(value), series: value } : { identity: kind === "i:" ? value : null, series: null };
+                onEdit({ ...edits, projects: { ...edits.projects, [name]: next } });
+            }}>
+            <option value="">No Identity</option>
+            {identities.map((value) => <option key={value} value={`i:${value}`}>{value}</option>)}
+            {series.map((value) => <option key={value} value={`s:${value}`}>{seriesIdentity(value) ? `${seriesIdentity(value)} › ${value}` : value}</option>)}
+        </select>
+        {links.mixedProjects?.includes(name) && <span className="mt-1 block text-[10px] text-amber-300" title="Its shots name more than one Identity">Mixed Identities</span>}
+    </>;
 }

@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import { roleLabels, type ClipAttributes, type ClipRole } from '../shared/organization';
+import { emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
@@ -45,7 +45,12 @@ export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
 }
-export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role'> & { primaryAudio: boolean; role: ClipRole | null };
+export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role' | 'series'> & { primaryAudio: boolean; role: ClipRole | null; series?: string | null };
+// The Identity, Series and Project an export is for, chosen when exporting, by name. Series and Project may be null.
+export type DigestPrimary = ExportPrimary;
+// What the export session knows about Identities, Series and Projects: the chosen primaries and the stored links.
+export interface DigestHierarchy { primary: DigestPrimary; links: OptionLinks }
+export const emptyHierarchy = (): DigestHierarchy => ({ primary: { identity: null, series: null, project: null }, links: emptyLinks() });
 export interface DigestClip {
     originalFilename: string;
     exportedAt: string;
@@ -96,7 +101,13 @@ export interface Digest {
     contents?: ExportContents;
     readingOrder: string[];
     conventions: Record<string, string>;
-    scope: { identities: string[]; projects: string[] };
+    // series is absent in digests written before Shot Manager 0.17.
+    scope: { identities: string[]; series?: string[]; projects: string[] };
+    // The rest of this group is absent in digests written before Shot Manager 0.17.
+    primary?: { identity: { name: string; code: string | null } | null; series: { name: string; slug: string | null } | null; project: { name: string; slug: string | null } | null };
+    identities?: Record<string, { code: string | null }>;
+    series?: Record<string, { slug: string | null; identity: string | null }>;
+    projects?: Record<string, { slug: string | null; identity: string | null; series: string | null }>;
     // How many clips have each role. Absent in digests written before roles.
     roles?: Record<ClipRole | 'unassigned', number>;
     // What each role value means, from the labels a person picks in Shot Manager. Absent in digests written before it.
@@ -140,7 +151,9 @@ const conventions = {
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
-    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
+    metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the identity, series and project they belong to, and the sequence, shot, take and camera grouping.',
+    hierarchy: 'Footage belongs to Identity → Series → Project → Sequence → Shot → Take. attributes.identity, attributes.series and attributes.project name them for each clip. Only Identity is guaranteed to be set: series and project may be null, so handle both. identities gives each Identity its code, four capital letters used in folder names. series and projects give each a slug, lowercase letters and digits joined by hyphens, for folder names, and the Identity, and for a project the Series, it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a project, such as building something and then using it; an empty sequence means none was set.',
+    primary: 'primary names the Identity, Series and Project this export is for, chosen in Shot Manager when exporting, with the code and slugs to name the edit\'s workspace. A clip from another identity, series or project is footage borrowed to tell a larger story. primary.series and primary.project may be null. primary describes the most recent export session.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
@@ -159,7 +172,7 @@ const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { le
     [key, { letter, name: title, definition }])) as Record<ClipRole, { letter: string; name: string; definition: string }>;
 
 function attributes(metadata: ClipAttributes): DigestAttributes {
-    return { identity: metadata.identity, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
+    return { identity: metadata.identity, series: metadata.series ?? null, project: metadata.project, sequence: metadata.sequence, shot: metadata.shot,
         take: metadata.take, camera: metadata.camera, rank: metadata.rank, role: metadata.role ?? null,
         primaryAudio: metadata.primaryAudio === true,
         scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
@@ -439,7 +452,8 @@ export interface DigestMerge { content: string; dropped: { id: string; media: st
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
-    sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full', sessionFailures: DigestFailure[] = []): Promise<DigestMerge> {
+    sessionNotices: string[], folder: DigestFolder, contents: ExportContents = 'full', sessionFailures: DigestFailure[] = [],
+    hierarchy: DigestHierarchy = emptyHierarchy()): Promise<DigestMerge> {
     if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents, contents === 'context' ? mediaEvidenceFor(existing, false, false) : undefined));
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
@@ -545,16 +559,35 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         takes.push([group.label, take]);
     }
     for (const [, take] of takes) addTimecodes(take, clips);
-    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed), dropped, visual };
+    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed, hierarchy), dropped, visual };
 }
 
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
-    notices: string[], failed: DigestFailure[], legacyVersion?: 1) {
-    const values = (field: 'identity' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
+    notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1) {
+    const values = (field: 'identity' | 'series' | 'project') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
+    const { links, primary } = hierarchy;
+    notices = [...notices];
+    const identityNames = [...new Set([...values('identity'), ...(primary.identity ? [primary.identity] : [])])].sort();
+    const seriesNames = [...new Set([...values('series'), ...(primary.series ? [primary.series] : [])])].sort();
+    const projectNames = [...new Set([...values('project'), ...(primary.project ? [primary.project] : [])])].sort();
+    const code = (name: string) => links.identities[name]?.code ?? null;
+    const named = <T,>(names: string[], entry: (name: string) => T) => Object.fromEntries(names.map(name => [name, entry(name)]));
+    for (const name of identityNames) if (!code(name)) notices.push(`Identity ${name} has no code. Set one in Shot Manager's Configuration and export again.`);
+    const unnamed = ordered.filter(([, entry]) => !entry.attributes.identity).map(([key, entry]) => `${entry.originalFilename} (${key.slice(0, 8)})`);
+    if (unnamed.length) notices.push(`${unnamed.length === 1 ? 'This clip has' : `${unnamed.length} clips have`} no Identity: ${unnamed.slice(0, 10).join(', ')}${unnamed.length > 10 ? ', …' : ''}.`);
+    if (!primary.identity) notices.push('No primary Identity was chosen for this export.');
     const digest: Digest = {
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
-        readingOrder: readingOrders[contents], conventions, scope: { identities: values('identity'), projects: values('project') },
+        readingOrder: readingOrders[contents], conventions, scope: { identities: values('identity'), series: values('series'), projects: values('project') },
+        primary: {
+            identity: primary.identity ? { name: primary.identity, code: code(primary.identity) } : null,
+            series: primary.series ? { name: primary.series, slug: optionSlug(primary.series) } : null,
+            project: primary.project ? { name: primary.project, slug: optionSlug(primary.project) } : null,
+        },
+        identities: named(identityNames, name => ({ code: code(name) })),
+        series: named(seriesNames, name => ({ slug: optionSlug(name), identity: links.series[name]?.identity ?? null })),
+        projects: named(projectNames, name => ({ slug: optionSlug(name), identity: links.projects[name]?.identity ?? null, series: links.projects[name]?.series ?? null })),
         roles: ordered.reduce((counts, [, entry]) => { counts[entry.attributes.role ?? 'unassigned']++; return counts; },
             Object.fromEntries([...Object.keys(roleLabels), 'unassigned'].map(key => [key, 0])) as Record<ClipRole | 'unassigned', number>),
         roleLegend,
@@ -579,7 +612,7 @@ function sessionFailed(existing: Digest | undefined, exportedAt: string, session
 // Returns undefined when there is nothing to write: the folder holds the other kind of export, or this
 // session already published the clip, so the error came after its digest entry was written.
 export function recordFailure(existing: Digest | undefined, failure: DigestFailure, exportedAt: string,
-    sessionFailures: DigestFailure[], contents: ExportContents): string | undefined {
+    sessionFailures: DigestFailure[], contents: ExportContents, hierarchy: DigestHierarchy = emptyHierarchy()): string | undefined {
     if (existing && digestContents(existing) !== contents) return;
     if (existing?.clips?.[failure.clip]?.exportedAt === exportedAt) return;
     const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
@@ -588,7 +621,7 @@ export function recordFailure(existing: Digest | undefined, failure: DigestFailu
     const ordered = Object.entries(existing?.clips ?? {}).filter(([, entry]) => entry?.attributes && entry.technical)
         .sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
     // A version 1 digest keeps its schema version, and its spans, until a clip is exported into it.
-    return assemble(contents, exportedAt, Object.entries(existing?.takes ?? {}), ordered, notices, failed, (existing?.schemaVersion as number | undefined) === 1 ? 1 : undefined);
+    return assemble(contents, exportedAt, Object.entries(existing?.takes ?? {}), ordered, notices, failed, hierarchy, (existing?.schemaVersion as number | undefined) === 1 ? 1 : undefined);
 }
 
 function timecodeAt(timing: Partial<DigestClip['time']> | undefined) {

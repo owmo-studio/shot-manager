@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
-import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyOrganization, emptyVocabulary, normalizeOption, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
-import type { ClipAttributes, ClipRole, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
+import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, IDENTITY_CODE_PATTERN, normalizeIdentityCode, normalizeOption, suggestIdentityCode, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
+import type { ClipAttributes, ClipRole, OptionLinkChanges, OptionLinks, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
 import type { VideoFingerprint } from '../shared/shots';
@@ -15,7 +15,54 @@ const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
 export interface ThumbnailDraft { digest: string; revision: number }
 interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProjects?: string[]; clip?: { name: string; path: string } }
-interface OrganizationState { version: 9; vocabulary: TagVocabulary; drafts: Record<string, DraftRecord> }
+interface OrganizationState { version: 10; vocabulary: TagVocabulary; links: OptionLinks; drafts: Record<string, DraftRecord> }
+export type LinkChanges = OptionLinkChanges;
+const singleField = (field: string): field is 'identity' | 'series' | 'project' => field === 'identity' || field === 'series' || field === 'project';
+const emptyState = (): OrganizationState => ({ version: 10, vocabulary: emptyVocabulary(), links: emptyLinks(), drafts: {} });
+const plainRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+function validLinks(value: unknown): value is OptionLinks {
+    if (!plainRecord(value) || !plainRecord(value.identities) || !plainRecord(value.series) || !plainRecord(value.projects)) return false;
+    const name = (item: unknown) => item === null || (typeof item === 'string' && !!item);
+    return Object.values(value.identities).every(entry => plainRecord(entry) && typeof entry.code === 'string' && IDENTITY_CODE_PATTERN.test(entry.code)) &&
+        Object.values(value.series).every(entry => plainRecord(entry) && name(entry.identity)) &&
+        Object.values(value.projects).every(entry => plainRecord(entry) && name(entry.identity) && name(entry.series));
+}
+// The one value every clip with this option shares for another field, or null when they differ or have none.
+function sharedValue(drafts: Record<string, DraftRecord>, field: 'series' | 'project', name: string, of: 'identity' | 'series') {
+    const values = new Set(Object.values(drafts).filter(record => record.data[field] === name).flatMap(record => record.data[of] ? [record.data[of]] : []));
+    return values.size === 1 ? [...values][0] : null;
+}
+/** Projects whose clips name more than one Identity, so their Identity could not be inferred. */
+function mixedProjects(state: OrganizationState) {
+    const identities = new Map<string, Set<string>>();
+    for (const record of Object.values(state.drafts)) {
+        if (!record.data.project || !record.data.identity) continue;
+        identities.set(record.data.project, (identities.get(record.data.project) ?? new Set()).add(record.data.identity));
+    }
+    return [...identities].filter(([, set]) => set.size > 1).map(([name]) => name).sort();
+}
+/** Keeps the links in step with the option lists: every Identity has a code, every Series and Project a parent entry,
+ * inferred from the clips that use it when it is first seen, and no link names a removed option. */
+function reconcileLinks(state: OrganizationState) {
+    const { vocabulary, drafts } = state;
+    const links = state.links;
+    for (const [field, key] of [['identity', 'identities'], ['series', 'series'], ['project', 'projects']] as const)
+        for (const name of Object.keys(links[key])) if (!vocabulary[field].includes(name)) delete links[key][name];
+    const codes = Object.values(links.identities).map(entry => entry.code);
+    for (const name of vocabulary.identity) if (!links.identities[name]) { const code = suggestIdentityCode(name, codes); codes.push(code); links.identities[name] = { code }; }
+    const identity = (value: string | null | undefined) => value && links.identities[value] ? value : null;
+    for (const name of vocabulary.series) {
+        links.series[name] ??= { identity: sharedValue(drafts, 'series', name, 'identity') };
+        links.series[name].identity = identity(links.series[name].identity);
+    }
+    for (const name of vocabulary.project) {
+        links.projects[name] ??= { identity: sharedValue(drafts, 'project', name, 'identity'), series: sharedValue(drafts, 'project', name, 'series') };
+        const link = links.projects[name];
+        link.identity = identity(link.identity);
+        if (link.series && !links.series[link.series]) link.series = null;
+        if (link.series && links.series[link.series].identity) link.identity = links.series[link.series].identity;
+    }
+}
 
 export class OrganizationStore {
     onChange?: () => void;
@@ -35,11 +82,13 @@ export class OrganizationStore {
 
     private async load() {
         if (this.state) return this.state;
-        let state: OrganizationState = { version: 9, vocabulary: emptyVocabulary(), drafts: {} };
+        let state: OrganizationState = emptyState();
         if (this.path) {
             try {
                 state = JSON.parse(await readFile(this.path, 'utf8'));
-                if (state.version !== 9 || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
+                // Version 9 had no Series and no links between options. Links are inferred from the clips below.
+                if ((state.version as number) === 9 && state.vocabulary) { state.version = 10; state.vocabulary.series = []; state.links = emptyLinks(); }
+                if (state.version !== 10 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 for (const field of TAG_FIELDS) {
                     if (!Array.isArray(state.vocabulary[field]) || state.vocabulary[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid vocabulary');
                 }
@@ -58,12 +107,13 @@ export class OrganizationStore {
                     record.data = validateClipAttributes(data);
                 }
                 state.vocabulary.tags = [];
+                reconcileLinks(state);
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Could not read saved tags. Existing data has been preserved.');
             }
         }
         this.state = state;
-        this.vocabularyKey = JSON.stringify([state.vocabulary.identity, state.vocabulary.project]);
+        this.vocabularyKey = JSON.stringify([state.vocabulary.identity, state.vocabulary.series, state.vocabulary.project, state.links]);
         return state;
     }
 
@@ -87,6 +137,7 @@ export class OrganizationStore {
     private async save(next: OrganizationState, validate: () => boolean = () => true) {
         if (!validate()) throw new Error('Selected shots are now locked.');
         next.vocabulary.tags = [];
+        reconcileLinks(next);
         if (this.path) {
             await this.assertWritable?.();
             await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
@@ -100,13 +151,39 @@ export class OrganizationStore {
         }
         this.state = next;
         this.scanTouches.clear();
-        const key = JSON.stringify([next.vocabulary.identity, next.vocabulary.project]);
+        const key = JSON.stringify([next.vocabulary.identity, next.vocabulary.series, next.vocabulary.project, next.links]);
         if (key !== this.vocabularyKey) { this.vocabularyKey = key; this.optionsRevision++; }
         this.onChange?.();
     }
 
     private options(state: OrganizationState): TagVocabulary {
-        return { ...structuredClone(state.vocabulary), tags: [] };
+        return { ...structuredClone(state.vocabulary), tags: [], links: { ...structuredClone(state.links), mixedProjects: mixedProjects(state) } };
+    }
+
+    /** Sets Identity codes and the parents of Series and Projects. Clips keep their own values. */
+    setLinks(changes: LinkChanges) {
+        return this.serialize(async () => {
+            const next = await this.nextState();
+            const { links, vocabulary } = next;
+            const known = (field: 'identity' | 'series' | 'project', name: string | null) => {
+                if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer an option. Refresh and try again.`);
+                return name;
+            };
+            for (const [name, code] of Object.entries(changes.identities ?? {})) { known('identity', name); links.identities[name] = { code: normalizeIdentityCode(code) }; }
+            const codes = Object.entries(links.identities).map(([, entry]) => entry.code);
+            const repeated = codes.find((code, index) => codes.indexOf(code) !== index);
+            if (repeated) throw new Error(`Two Identities use the code ${repeated}. Give each its own code.`);
+            for (const [name, identity] of Object.entries(changes.series ?? {})) { known('series', name); links.series[name] = { identity: known('identity', identity) }; }
+            for (const [name, link] of Object.entries(changes.projects ?? {})) {
+                known('project', name);
+                const series = known('series', link.series);
+                const parent = series ? links.series[series]?.identity ?? null : null;
+                if (parent && link.identity && parent !== link.identity) throw new Error(`${series} belongs to ${parent}, not ${link.identity}.`);
+                links.projects[name] = { identity: parent ?? known('identity', link.identity), series };
+            }
+            await this.save(next);
+            return this.options(next);
+        });
     }
 
     vocabulary() { return this.serialize(async () => this.options(await this.load())); }
@@ -115,7 +192,7 @@ export class OrganizationStore {
 
     reset() {
         return this.serialize(async () => {
-            await this.save({ version: 9, vocabulary: emptyVocabulary(), drafts: {} });
+            await this.save(emptyState());
         });
     }
 
@@ -147,6 +224,7 @@ export class OrganizationStore {
             const data = state.drafts[key]?.data ?? emptyOrganization();
             this.scanTouches.set(key, { scannedAt: this.now(), clip });
             const missingOptions = (data.identity && !state.vocabulary.identity.includes(data.identity)) ||
+                (data.series && !state.vocabulary.series.includes(data.series)) ||
                 (data.project && !state.vocabulary.project.includes(data.project));
             if (this.scanTouches.size >= 64 || missingOptions) {
                 const next = await this.nextState();
@@ -161,9 +239,10 @@ export class OrganizationStore {
         return this.serialize(async () => {
             let action = validateOrganizationAction(change);
             const next = await this.nextState();
-            if ((action.field === 'identity' || action.field === 'project') && action.operation !== 'clear') {
-                const existing = next.vocabulary[action.field].find(value => value.toLocaleLowerCase() === action.value.toLocaleLowerCase());
-                if (existing) action = { ...action, value: existing };
+            if (singleField(action.field) && action.operation !== 'clear') {
+                const value = action.value;
+                const existing = next.vocabulary[action.field].find(option => option.toLocaleLowerCase() === value.toLocaleLowerCase());
+                if (existing) action = { field: action.field, operation: action.operation as 'add' | 'remove', value: existing };
             }
             if (!validate()) throw new Error('Selected shots are now locked.');
             const keys = [...new Set(fingerprints.map(organizationKey))];
@@ -174,6 +253,7 @@ export class OrganizationStore {
                 if (action.field === 'all') { record.data = emptyAttributes(); delete record.previousProjects; }
                 else if (action.operation === 'clear') {
                     if (action.field === 'tags') record.data.tags = [];
+                    else if (action.field === 'series') delete record.data.series;
                     else record.data[action.field] = null;
                 }
                 else if (action.field === 'notes' || action.field === 'scene') record.data[action.field] = action.value;
@@ -187,9 +267,15 @@ export class OrganizationStore {
                 else if (action.field === 'primaryAudio') {
                     if (action.value) record.data.primaryAudio = true; else delete record.data.primaryAudio;
                 }
+                else if (action.field === 'series') {
+                    if (action.operation === 'add') record.data.series = action.value;
+                    else if (record.data.series === action.value) delete record.data.series;
+                    if (action.operation === 'add') this.followLinks(next.links, record.data, 'series');
+                }
                 else if (action.field === 'identity' || action.field === 'project') {
                     if (action.operation === 'add') record.data[action.field] = action.value;
                     else if (record.data[action.field] === action.value) record.data[action.field] = null;
+                    if (action.operation === 'add') this.followLinks(next.links, record.data, action.field);
                 } else {
                     record.data[action.field] = action.operation === 'add'
                         ? [...new Set([...record.data[action.field], action.value])]
@@ -198,7 +284,7 @@ export class OrganizationStore {
                 record.lastEditedAt = this.now();
                 record.pendingAttributes = attributesChanged(record.data, record.libraryBaseline);
             }
-            if ((action.field === 'identity' || action.field === 'project' || action.field === 'tags') && action.operation === 'add') {
+            if ((singleField(action.field) || action.field === 'tags') && action.operation === 'add') {
                 next.vocabulary[action.field] = [...new Set([...next.vocabulary[action.field], action.value])].sort();
             }
             await this.save(next, validate);
@@ -346,6 +432,7 @@ export class OrganizationStore {
         for (const [key, record] of Object.entries(state.drafts).sort(([a], [b]) => a.localeCompare(b))) {
             const removed = emptyVocabulary();
             removed.identity = record.data.identity && removals.identity.includes(record.data.identity) ? [record.data.identity] : [];
+            removed.series = record.data.series && removals.series.includes(record.data.series) ? [record.data.series] : [];
             removed.project = [...new Set([...(record.data.project ? [record.data.project] : []), ...(record.previousProjects ?? [])])].filter(value => removals.project.includes(value));
             removed.tags = record.data.tags.filter(value => removals.tags.includes(value));
             if (!TAG_FIELDS.some(field => removed[field].length)) continue;
@@ -373,6 +460,7 @@ export class OrganizationStore {
                 const record = next.drafts[key];
                 if (record.data.identity && removals.identity.includes(record.data.identity)) record.data.identity = null;
                 if (record.data.project && removals.project.includes(record.data.project)) record.data.project = null;
+                if (record.data.series && removals.series.includes(record.data.series)) delete record.data.series;
                 record.data.tags = record.data.tags.filter(value => !removals.tags.includes(value));
                 if (record.previousProjects) record.previousProjects = record.previousProjects.filter(value => !removals.project.includes(value));
                 record.lastEditedAt = this.now();
@@ -381,6 +469,30 @@ export class OrganizationStore {
             await this.save(next, validate);
             return { vocabulary: this.options(next), drafts: Object.fromEntries(Object.entries(next.drafts).map(([key, record]) => [key, structuredClone(record.data)])) };
         });
+    }
+
+    /** After a clip picks an option, fills in or clears the related fields from the stored links:
+     * a Project brings its Identity and Series, a Series its Identity, and an Identity clears a Series or Project of another Identity. */
+    private followLinks(links: OptionLinks, data: ShotOrganization, field: 'identity' | 'series' | 'project') {
+        if (field === 'project' && data.project && links.projects[data.project]) {
+            const link = links.projects[data.project];
+            if (link.identity) data.identity = link.identity;
+            if (link.series) data.series = link.series; else if (link.identity) delete data.series;
+            return;
+        }
+        if (field === 'series' && data.series && links.series[data.series]) {
+            const identity = links.series[data.series].identity;
+            if (identity) data.identity = identity;
+            const project = data.project ? links.projects[data.project] : undefined;
+            if (project?.series && project.series !== data.series) data.project = null;
+            return;
+        }
+        if (field === 'identity' && data.identity) {
+            const series = data.series ? links.series[data.series] : undefined;
+            if (series?.identity && series.identity !== data.identity) delete data.series;
+            const project = data.project ? links.projects[data.project] : undefined;
+            if (project?.identity && project.identity !== data.identity) data.project = null;
+        }
     }
 
     private collectOptions(vocabulary: TagVocabulary, data: ShotOrganization) {

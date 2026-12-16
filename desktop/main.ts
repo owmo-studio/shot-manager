@@ -14,7 +14,7 @@ import { assertCacheReady, cacheFiles, cacheInventory, clearSelectedCache, manag
 import type { CacheSelection } from '../server/cacheFiles'
 import { readConfiguration, saveConfiguration } from './configuration'
 import { validateOptionRemovals, validateOrganizationAction } from '../shared/organization'
-import type { OrganizationAction } from '../shared/organization'
+import type { ExportPrimary, OrganizationAction } from '../shared/organization'
 import { DebouncedWrites, RetainedWrites, WriteQueue } from './writeQueue'
 import { createMenuBarIcon, installApplicationMenu } from './menu'
 import { isConnectionFailure, requestBackend } from './backendRequest'
@@ -369,14 +369,18 @@ if (!app.requestSingleInstanceLock()) {
       if (result.canceled || !result.filePaths[0]) return null
       return backendRequest('/api/sync/destinations', { method: 'POST', body: JSON.stringify({ path: await realpath(result.filePaths[0]) }) })
     })
-    for (const action of ['review', 'start'] as const) handle(`sync:${action}`, async (event, first: unknown, second: unknown, third: unknown = 'full') => {
+    for (const action of ['review', 'start'] as const) handle(`sync:${action}`, async (event, first: unknown, second: unknown, third: unknown = action === 'review' ? 'full' : undefined) => {
       requireMainWindow(event)
       const shotIds = validateIngestIds(action === 'review' ? first : second)
       const token = action === 'review' ? second : first
       if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token)) throw new Error('Invalid Export review or destination')
       if (action === 'review' && !exportContents.includes(third as ExportContents)) throw new Error('Invalid Export contents')
+      const primary = action === 'start' ? third : undefined
+      if (primary !== undefined && (!primary || typeof primary !== 'object' || Array.isArray(primary) ||
+        (['identity', 'series', 'project'] as const).some(key => { const value = (primary as Record<string, unknown>)[key]; return value !== null && typeof value !== 'string' }))) throw new Error('Invalid Export primary')
       await flushDrafts()
-      return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third } : { shotIds, token }) }))
+      return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third }
+        : { shotIds, token, ...(primary ? { primary: { identity: (primary as ExportPrimary).identity, series: (primary as ExportPrimary).series, project: (primary as ExportPrimary).project } } : {}) }) }))
     })
     // Advanced menu items that act on the Library tab follow the renderer's selection.
     for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context'], ['shot-list:selection-enabled', 'select-by-shot-list']] as const) {
@@ -536,6 +540,12 @@ if (!app.requestSingleInstanceLock()) {
       return organizationWrites.run(() => backendRequest('/api/organization/vocabulary', {
         method: 'PATCH', body: JSON.stringify({ ...removals, reviewToken })
       }))
+    })
+    handle('configuration:save-links', async (event, value: unknown) => {
+      requireMainWindow(event)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid option links.')
+      await flushDrafts()
+      return organizationWrites.run(() => backendRequest('/api/organization/links', { method: 'PATCH', body: JSON.stringify(value) }))
     })
     handle('local-data:summary', (event) => {
       requireMainWindow(event)

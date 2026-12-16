@@ -22,6 +22,8 @@ import { findWorkerTool } from './transcript'
 import type { ViewingProfile } from '../shared/viewing'
 import { validateOptionRemovals, validateOrganizationAction } from '../shared/organization'
 import type { OrganizationAction, TagVocabulary } from '../shared/organization'
+import type { LinkChanges } from './organization'
+import type { DigestPrimary } from './agentDigest'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
 
 export function createServer(token: string, onShotsChanged?: (change: ShotChange) => void, thumbnailCacheDirectory?: string, fingerprintDirectory?: string, organizationFile?: string, configurationFile?: string, onIngestChanged?: (status: IngestStatus) => void, onLibraryChanged?: (change: ShotChange) => void, onDiagnostic?: (operation: string, message: string, shot?: string, shotId?: string) => void, onReprocessProgress?: (progress: ReprocessProgress) => void) {
@@ -103,7 +105,9 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   // Only main calls this authenticated registration route after a native picker.
   server.post<{ Body: { path: string } }>('/api/sync/destinations', { schema: { body: { type: 'object', required: ['path'], additionalProperties: false, properties: { path: { type: 'string', minLength: 1, maxLength: 4096 } } } } }, request => sync.choose(request.body.path))
   server.post<{ Body: { shotIds: string[]; destinationToken: string; contents?: ExportContents } }>('/api/sync/review', { schema: { body: { type: 'object', required: ['shotIds', 'destinationToken'], additionalProperties: false, properties: { shotIds: ids, destinationToken: { type: 'string', maxLength: 64 }, contents: { type: 'string', enum: [...exportContents] } } } } }, request => sync.preview(request.body.shotIds, request.body.destinationToken, request.body.contents))
-  server.post<{ Body: { shotIds: string[]; token: string } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 } } } } }, request => sync.submit(request.body.token, request.body.shotIds))
+  const primaryName = { anyOf: [{ type: 'string', minLength: 1, maxLength: 512 }, { type: 'null' }] }
+  server.post<{ Body: { shotIds: string[]; token: string; primary?: DigestPrimary } }>('/api/sync/start', { schema: { body: { type: 'object', required: ['shotIds', 'token'], additionalProperties: false, properties: { shotIds: ids, token: { type: 'string', maxLength: 64 },
+    primary: { type: 'object', required: ['identity', 'series', 'project'], additionalProperties: false, properties: { identity: primaryName, series: primaryName, project: primaryName } } } } } }, request => sync.submit(request.body.token, request.body.shotIds, request.body.primary))
   server.post('/api/library/resume-polling', async () => { deferLibrary = false; application.invalidate(); return { resumed: true } })
   server.get('/api/library', () => catalogue.snapshot())
   server.post<{ Body: { shotIds: string[] } }>('/api/library/processing/retry-selected', { schema: clipIdsBody },
@@ -175,7 +179,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/library/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: { shotIds: ids,
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
+        field: { type: 'string', enum: ['identity', 'series', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] }, operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } } } } }
   }, request => catalogue.update(request.body.shotIds, validateOrganizationAction(request.body.action)))
   server.get<{ Params: { id: string } }>('/api/library/:id/thumbnail', { schema: assetParams }, async request => ({ dataUrl: await catalogue.thumbnail(request.params.id) }))
@@ -309,7 +313,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
 
   server.get('/api/application-status', () => application.status())
   server.get('/api/organization/vocabulary', () => workspace.scanner.vocabulary())
-  const optionProperties = Object.fromEntries(['identity', 'project', 'tags'].map(field => [field, {
+  const optionProperties = Object.fromEntries(['identity', 'series', 'project', 'tags'].map(field => [field, {
     type: 'array', maxItems: 1000, items: { type: 'string', maxLength: 128 }
   }]))
   server.post<{ Body: TagVocabulary }>('/api/organization/vocabulary/preview', {
@@ -330,11 +334,24 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     catch (error) { throw Object.assign(error as Error, { statusCode: 400 }) }
     return workspace.saveOptions(removals, reviewToken)
   })
+  const optionName = { type: 'string', minLength: 1, maxLength: 512 }
+  const nullableName = { anyOf: [optionName, { type: 'null' }] }
+  server.patch<{ Body: LinkChanges }>('/api/organization/links', {
+    schema: { body: { type: 'object', additionalProperties: false, properties: {
+      identities: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'string', maxLength: 8 } },
+      series: { type: 'object', maxProperties: 1000, additionalProperties: nullableName },
+      projects: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'object', required: ['identity', 'series'], additionalProperties: false,
+        properties: { identity: nullableName, series: nullableName } } },
+    } } }
+  }, async request => {
+    try { return await workspace.scanner.organization.setLinks(request.body) }
+    catch (error) { throw Object.assign(error as Error, { statusCode: (error as { statusCode?: number }).statusCode ?? 400 }) }
+  })
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: {
       shotIds: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
       action: { type: 'object', required: ['field', 'operation', 'value'], additionalProperties: false, properties: {
-        field: { type: 'string', enum: ['identity', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] },
+        field: { type: 'string', enum: ['identity', 'series', 'project', 'scene', 'sequence', 'shot', 'take', 'camera', 'rank', 'role', 'primaryAudio', 'tags', 'notes', 'all'] },
         operation: { type: 'string', enum: ['add', 'remove', 'set', 'clear'] }, value: { type: 'string', maxLength: 10000 }
       } }
     } } }
