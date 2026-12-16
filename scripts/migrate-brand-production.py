@@ -45,9 +45,9 @@ def migrate(raw, name):
         for old, new in RENAMED.items():
             text = text.replace('\n  "%s": ' % old, '\n  "%s": ' % new)
         new_raw = text.encode("utf-8")
-    elif compact(json.loads(raw)) == raw:
-        # Records rewritten by migrate-shot-metadata.py are compact JSON. They are written back the same way.
-        new_raw = compact(dict(renamed(list(json.loads(raw).items()))))
+    elif compact(json.loads(raw)) + raw[len(raw.rstrip(b"\n")):] == raw:
+        # Some records are compact JSON, some without a final newline. They are written back the same way.
+        new_raw = compact(dict(renamed(list(json.loads(raw).items())))) + raw[len(raw.rstrip(b"\n")):]
     else:
         raise ValueError("Unexpected layout in " + name)
     if pairs(new_raw) != renamed(items):
@@ -56,7 +56,7 @@ def migrate(raw, name):
 
 
 def compact(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode() + b"\n"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
 def identity(info):
