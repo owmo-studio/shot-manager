@@ -33,6 +33,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -71,11 +72,14 @@ WHISPERX_MODEL_FILES = {
 def install_verified(url, target, expected):
     if target.exists() or target.is_symlink():
         if target.is_file() and not target.is_symlink() and sha256(target) == expected:
+            print(f'  Verified {target.name}')
             return
         raise SystemExit(f'Unexpected file at {target}. Move it aside before installing.')
     target.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=target.parent) as temporary:
-        subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', temporary.name, url], check=True)
+        print(f'  Downloading {target.name} from {urllib.parse.urlsplit(url).hostname}')
+        subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--progress-bar', '--output', temporary.name, url], check=True)
+        print(f'  Verifying {target.name}')
         if sha256(Path(temporary.name)) != expected:
             raise SystemExit(f'Checksum verification failed for {url}.')
         try:
@@ -109,9 +113,12 @@ def install_whisperx(folder):
             print(f'Replacing the WhisperX environment at {venv}, which uses another Python.')
             shutil.rmtree(venv)
     if not venv.exists():
-        subprocess.run([uv, 'venv', '--quiet', '--managed-python', '--python', WHISPERX_PYTHON, str(venv)], env=env, check=True)
-    subprocess.run([uv, 'pip', 'sync', '--quiet', '--python', str(venv / 'bin/python'), '--require-hashes', str(WHISPERX_REQUIREMENTS)],
+        print(f'Installing Python {WHISPERX_PYTHON} for WhisperX (about 20 MB on first run)')
+        subprocess.run([uv, 'venv', '--managed-python', '--python', WHISPERX_PYTHON, str(venv)], env=env, check=True)
+    print('Installing WhisperX packages (a few hundred MB to download on first run; this can take several minutes)')
+    subprocess.run([uv, 'pip', 'sync', '--python', str(venv / 'bin/python'), '--require-hashes', str(WHISPERX_REQUIREMENTS)],
                    env=env, check=True)
+    print('Installing WhisperX models (about 830 MB on first run)')
     for directory, (base, files) in WHISPERX_MODEL_FILES.items():
         for name, expected in files.items():
             install_verified(base + name, folder / 'models' / directory / name, expected)
@@ -140,9 +147,11 @@ def install_ollama_model(folder, model):
                 raise ValueError(f'Ollama model verification failed: {blob}')
 
     if manifest.exists():
+        print(f'Verifying {model}')
         verify()
         print(f'Already installed: {model} in {folder}')
         return
+    print(f'Downloading {model} with Ollama')
     with private_ollama(folder) as env:
         subprocess.run(['ollama', 'pull', model], env=env, check=True)
     verify()
@@ -304,8 +313,11 @@ def setup_worker(resources):
     directory = os.open(resources, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
-        for resource, folder in worker_models.items():
+        print(f'Setting up Worker resources in {resources}')
+        for number, (resource, folder) in enumerate(worker_models.items(), 1):
+            print(f'\n[{number}/{len(worker_models) + 1}] {resource}')
             install_resource(resources / folder, resource)
+        print(f'\n[{len(worker_models) + 1}/{len(worker_models) + 1}] Removing obsolete models')
         prune_worker_models(resources)
         # Preserve virtual environment paths, including their interpreter symlinks.
         record = NamedTemporaryFile(mode='w', dir=resources, delete=False)
@@ -329,6 +341,8 @@ def install_resource(folder, resource):
 
 
 def main():
+    # Show each step as it starts, also when the output goes to a pipe or log.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('resource', nargs='?', choices=['worker', *worker_models, 'sony-lut'], default='sony-lut',
                         help='Use worker for the full Worker model set (default: sony-lut).')
