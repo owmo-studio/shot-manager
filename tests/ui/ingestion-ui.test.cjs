@@ -652,7 +652,7 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`),0,'Agent Context has no checkbox either');
             await until(()=>!agentContextItem.enabled && !shotListItem.enabled,'Advanced Library items wait while the dialog is open');
             wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Choose Export Destination'?{canceled:false,filePaths:[agentContextFolder]}:pickers.showOpenDialog(owner,options)};
-            await click('Choose Destination');
+            await click('Change Destination');
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && Array.from(document.querySelectorAll('dialog[open] button')).find(el=>el.textContent.trim()==='Export Agent Context')?.disabled===false`),'Agent Context plan ready');
             await click('Export Agent Context');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'Context','digest.json')),'Agent Context export completes');
