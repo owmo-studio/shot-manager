@@ -27,6 +27,10 @@ const { resolve } = require('node:path');
     await assert.rejects(requestBackend('http://127.0.0.1:1234', 'dummy-token', reviewPath, {method:'POST'},
         async () => { reviews++; throw new Error('Connection lost'); }), error => error.outcome === 'failed');
     assert.equal(reviews, 1);
+    await assert.rejects(requestBackend('http://127.0.0.1:1234', 'dummy-token', '/api/sync/review', {method:'POST'},
+        async () => new Response('{"message":"This folder holds an Export with media."}', {status:500})),
+        error => error.outcome === 'failed' && error.message === 'This folder holds an Export with media.',
+        'A refused Export review writes nothing, so its outcome is known');
     let attempts = 0;
     assert.deepEqual(await request({}, async () => {
         if (++attempts === 1) throw new TypeError('fetch failed');

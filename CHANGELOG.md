@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **Export Agent Context says why it refuses a folder.** "This folder holds an Export with media" now names what it found: a `Media/` folder, `Media/Metadata/resolve-import.csv`, a `Context/digest.json` from an Export with media, or a digest from 0.8 or earlier, which counts as one. Re-exporting into an earlier Agent Context folder still updates it in place.
+- **The refused folder stays on screen.** When Export Agent Context or Export refuses a folder, the dialog still shows its path and offers **Change Destination**. The refusal no longer adds "This operation may already have completed; its outcome is unknown", since reviewing a folder writes nothing.
+- **The Export Agent Context dialog says less.** Its explanation is now one line: no media, and choose an empty folder or an earlier Agent Context folder to update.
+
 ## 0.16.0 - 2026-12-16
 
 - **Sentences no longer hold seconds of silence at their edges.** WhisperX sometimes stretches a word over the pause beside it, so a 6 s "Okay." or a sentence that started 7 s early on "Hey". A sentence's or subtitle's first and last word now counts for at most 600 ms plus 70 ms per letter, which is above the 99th percentile for real words of that length. On the 73-clip Library, 60 of 1,312 digest sentences got tighter edges and none changed otherwise. Words inside a sentence and the `Context/Transcripts/` files are unchanged. Export again to update; no rebuild is needed.

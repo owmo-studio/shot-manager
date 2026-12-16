@@ -125,11 +125,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(digest.clips[ids[0]].paths.media, `Media/${ids[0]}.mp4`);
         assert.ok(await exists(join(fullFolder, 'Media', 'Metadata', 'resolve-import.csv')));
         choice = await sync.choose(fullFolder);
-        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: it has a Media\/ folder\./);
+        // A digest from an Export with media, without its Media/ folder, is named as the reason.
+        await fs.rename(join(fullFolder, 'Media'), join(root, 'full-media'));
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: its Context\/digest\.json is from an Export with media\./);
+        await fs.rename(join(root, 'full-media'), join(fullFolder, 'Media'));
         // A folder that already has Media/, even without a digest, is not a Context folder.
         await fs.mkdir(join(mixedFolder, 'Media'));
         choice = await sync.choose(mixedFolder);
-        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: it has a Media\/ folder\./);
         // Media/ appearing after review stops the Context export before it writes.
         await fs.rmdir(join(mixedFolder, 'Media'));
         review = await sync.preview([ids[0]], choice.token, 'context');
@@ -140,7 +144,13 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const legacy = await readDigest(fullFolder); delete legacy.contents;
         await fs.writeFile(join(fullFolder, 'Context', 'digest.json'), JSON.stringify(legacy));
         choice = await sync.choose(fullFolder);
-        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media/);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: it has a Media\/ folder\./);
+        const legacyFolder = join(root, 'legacy');
+        await fs.mkdir(join(legacyFolder, 'Context'), { recursive: true });
+        await fs.writeFile(join(legacyFolder, 'Context', 'digest.json'), JSON.stringify(legacy));
+        choice = await sync.choose(legacyFolder);
+        await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: its Context\/digest\.json was written before Agent Context exports/);
+        choice = await sync.choose(fullFolder);
         assert.equal((await sync.preview([ids[0]], choice.token, 'full')).contents, 'full');
         // A clip that fails to export is listed in the digest, so an agent knows it is missing.
         const failedFolder = join(root, 'failed');

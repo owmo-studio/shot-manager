@@ -1,5 +1,7 @@
 import { AppError } from '../shared/errors';
 
+const writeFreeReviews = new Set(['/api/library/reprocess/review', '/api/sync/review']);
+
 export function isConnectionFailure(error: unknown) {
     return error instanceof AppError && (error.code === 'BACKEND_CONNECTION' || error.code === 'READ_TIMEOUT');
 }
@@ -9,9 +11,10 @@ export async function requestBackend<T = unknown>(baseURL: string | null, token:
     options: RequestInit = {}, fetcher: typeof fetch = fetch, readTimeoutMs = 15000): Promise<T> {
     if (!baseURL) throw new AppError('Backend is not ready.', 'BACKEND_UNAVAILABLE');
     const read = ['GET', 'HEAD'].includes((options.method ?? 'GET').toUpperCase());
-    // A Reprocess review issues a token, but can never clear any files. Keep the
-    // single request and allow large reviews to finish without a read deadline.
-    const mutation = !read && path !== '/api/library/reprocess/review';
+    // A Reprocess or Export review issues a token, but never writes, moves or clears any files. Keep
+    // the single request and allow large reviews to finish without a read deadline. A refused review
+    // has a known outcome: nothing happened.
+    const mutation = !read && !writeFreeReviews.has(path);
     const headers = new Headers(options.headers);
     headers.set('Authorization', `Bearer ${token}`);
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');

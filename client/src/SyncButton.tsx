@@ -25,6 +25,8 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
 export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[]; contents: ExportContents; onClose: () => void }) {
     const [selection, setSelection] = useState<VideoShot[] | null>(null);
     const [review, setReview] = useState<SyncReview | null>(null);
+    // The folder last chosen, shown even when its review is refused, so the message names a visible folder.
+    const [chosenPath, setChosenPath] = useState<string | null>(null);
     const [excluded, setExcluded] = useState<string[]>([]);
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
         try {
             const destination = await window.desktop.chooseSyncDestination();
             if (!destination) { if (initial) onClose(); return; }
+            setChosenPath(destination.path);
             await prepare(clips, destination.token);
         } catch (reason) { setSelection(clips); setError(errorMessage(reason, `Could not prepare ${noun}.`)); }
         finally { setBusy(false); }
@@ -73,13 +76,10 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
     return <>
         {busy && !selection && <PreparingBackdrop label={context ? 'Preparing Agent Context Export' : 'Preparing Export'} />}
         {selection && <ModalDialog titleId="sync-title" title={context ? 'Ready to Export Agent Context?' : 'Ready to Export?'} busy={busy} onCancel={onClose}>
-            {context && <p className="mt-4 text-sm text-zinc-300">
-                Exports only context formatted for an agent: the digest, transcripts and frame images, for drafting a Paper Edit and Shot List.
-                <span className="mt-1 block text-xs text-zinc-500">No source or proxy media, subtitles or Resolve CSV is copied. Choose a folder of its own: a Context folder never shares a folder with an Export with media. Advanced → Select by Shot List later selects the shots the script uses for a full Export.</span>
-            </p>}
+            {context && <p className="mt-4 text-sm text-zinc-400">No media. Choose an empty folder or an earlier Agent Context folder to update.</p>}
             <div className="mt-4 flex items-center gap-3">
-                <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review ? 'Change Destination' : 'Choose Destination'}</button>
-                {review && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review.destinationPath}</p>}
+                <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review || chosenPath ? 'Change Destination' : 'Choose Destination'}</button>
+                {(review?.destinationPath ?? chosenPath) && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review?.destinationPath ?? chosenPath}</p>}
             </div>
             {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {context ? 'Context only' : sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0))}</p>}
             <ShotList label="Export shots">

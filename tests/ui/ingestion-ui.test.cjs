@@ -647,7 +647,8 @@ if (!process.versions.electron) {
             const pickers=wrapped.dialog;
             agentContextItem.click(agentContextItem,window);
             await until(()=>js(`document.getElementById('sync-title')?.textContent==='Ready to Export Agent Context?' && document.querySelector('dialog[open]').textContent.includes('holds an Export with media')`),'Agent Context refuses the folder with media');
-            assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('Exports only context formatted for an agent')`),'The dialog states it exports only agent context');
+            assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('No media.')`),'The dialog states it exports no media');
+            assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('Change Destination')`),'A refused folder still counts as chosen');
             assert.equal(await js(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`),0,'Agent Context has no checkbox either');
             await until(()=>!agentContextItem.enabled && !shotListItem.enabled,'Advanced Library items wait while the dialog is open');
             wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Choose Export Destination'?{canceled:false,filePaths:[agentContextFolder]}:pickers.showOpenDialog(owner,options)};
