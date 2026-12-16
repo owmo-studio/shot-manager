@@ -75,6 +75,26 @@ class ModelCleanup(unittest.TestCase):
         setup.prune_worker_models(self.resources)
         self.assertEqual((outside / 'saved_model.pb').read_bytes(), b'keep')
 
+    def test_ollama_manifest_links_allow_cleanup(self):
+        manifest = self.manifest('qwen3:4b-instruct', b'weights')
+        blob = self.write('Ollama/blobs/sha256-' + hashlib.sha256(manifest.read_bytes()).hexdigest(), manifest.read_bytes())
+        link = self.store / 'manifests-v2/ollama.com/library/qwen3/4b-instruct'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(os.path.relpath(blob, link.parent))
+        setup.prune_worker_models(self.resources)
+        self.assertFalse(self.retired_whisper.exists(), 'Ollama manifest links do not block cleanup')
+        self.assertTrue(blob.is_file())
+
+    def test_ollama_links_outside_blobs_preserved(self):
+        outside = self.root / 'elsewhere'
+        outside.mkdir()
+        (outside / 'manifest').write_bytes(b'{}')
+        link = self.store / 'manifests-v2/ollama.com/library/qwen3/4b-instruct'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside / 'manifest')
+        setup.prune_worker_models(self.resources)
+        self.assertTrue(self.retired_whisper.exists(), 'A link out of the store still blocks cleanup')
+
     @unittest.skipUnless(shutil.which('ollama'), 'Ollama CLI required for private store integration')
     def test_full_install_removes_obsolete_models_and_keeps_shared_layers(self):
         current = [self.manifest(model, b'shared') for model, kind in setup.worker_models.items() if kind == 'Ollama']
