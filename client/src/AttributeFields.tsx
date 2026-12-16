@@ -2,7 +2,7 @@ import { useClipView } from "./ClipViewContext";
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ShotCollection, VideoShot } from '../../shared/shots';
-import { emptyVocabulary, normalizeOption, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
+import { emptyVocabulary, normalizeOption, withOptionDefaults, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
 import type { OrganizationAction, TagField, TagVocabulary } from '../../shared/organization';
 import { ClearOrganizationButton } from './ClearOrganizationButton';
 import { RevertOrganizationButton } from './RevertOrganizationButton';
@@ -219,7 +219,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
         let disposed = false;
         const reload = () => {
             const request = ++generation;
-            api.getTagVocabulary().then(value => { if (!disposed && request === generation) setVocabulary(value); }).catch(() => undefined);
+            api.getTagVocabulary().then(value => { if (!disposed && request === generation) setVocabulary(withOptionDefaults(value)); }).catch(() => undefined);
         };
         const cleared = (event: Event) => {
             const ids = (event as CustomEvent<string[]>).detail;
@@ -256,7 +256,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
         try {
             const result = await api.updateOrganization(shots.map(shot => shot.id), action);
             onUpdated(result.collection);
-            if (mounted.current) setVocabulary(result.vocabulary);
+            if (mounted.current) setVocabulary(withOptionDefaults(result.vocabulary));
         } catch (error) {
             if (mounted.current) setFailure(errorMessage(error, 'Could not save this change. Your saved information has been preserved.'));
         } finally {
@@ -309,7 +309,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
                 try {
                     await api.retryOrganizationSaves();
                     await refreshRetriedText();
-                    setVocabulary(await api.getTagVocabulary());
+                    setVocabulary(withOptionDefaults(await api.getTagVocabulary()));
                     setFailure(null);
                 } catch { /* Both the inspector and app-level banner keep the failure visible. */ }
             }} className="ml-2 underline hover:text-red-100">Retry</button>
@@ -322,7 +322,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
                     const drafts = shots.map(shot => result.collection.shots.find(current => current.id === shot.id)?.organization);
                     setNotes(drafts.every(draft => draft?.notes === drafts[0]?.notes) ? drafts[0]?.notes ?? '' : '');
                     setScene(drafts.every(draft => draft?.scene === drafts[0]?.scene) ? drafts[0]?.scene ?? '' : '');
-                    setSceneError(null); setFailure(null); setVocabulary(result.vocabulary);
+                    setSceneError(null); setFailure(null); setVocabulary(withOptionDefaults(result.vocabulary));
                     onUpdated(result.collection);
                 }} />
             </div>

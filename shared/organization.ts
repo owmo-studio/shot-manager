@@ -78,6 +78,9 @@ export interface OptionLinkChanges {
     projects?: Record<string, { identity: string | null; series: string | null }>;
 }
 export type TagVocabulary = Record<TagField, string[]> & { links?: OptionLinks };
+// Fills in the lists and links an older or partial response leaves out.
+export const withOptionDefaults = (vocabulary: TagVocabulary): TagVocabulary =>
+    ({ ...vocabulary, identity: vocabulary.identity ?? [], series: vocabulary.series ?? [], project: vocabulary.project ?? [], tags: vocabulary.tags ?? [], links: vocabulary.links ?? emptyLinks() });
 export const emptyLinks = (): OptionLinks => ({ identities: {}, series: {}, projects: {} });
 export const IDENTITY_CODE_PATTERN = /^[A-Z]{4}$/;
 export function normalizeIdentityCode(value: string): string {

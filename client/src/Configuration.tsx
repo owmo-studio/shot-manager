@@ -4,7 +4,7 @@ import type { Ref } from 'react';
 import type { AppConfiguration, CacheInventory, LocationChoice } from "../../shared/desktop";
 import { errorMessage } from "../../shared/errors";
 import type { OptionLinkChanges, OptionRemovalPlan, TagField, TagVocabulary } from "../../shared/organization";
-import { emptyVocabulary, IDENTITY_CODE_PATTERN, OPTION_FIELDS } from "../../shared/organization";
+import { emptyVocabulary, IDENTITY_CODE_PATTERN, OPTION_FIELDS, withOptionDefaults } from "../../shared/organization";
 
 const optionTitles = { identity: "Identity", series: "Series", project: "Project", tags: "Tags" } as const;
 
@@ -100,7 +100,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                 const [options] = await Promise.allSettled([window.desktop.getTagVocabulary()]);
                 if (!disposed && version === requestVersion.current) {
                     if (options.status === "fulfilled") {
-                        setVocabulary(options.value);
+                        setVocabulary(withOptionDefaults(options.value));
                         setVocabularyError(null);
                     } else setVocabularyError("Could not load saved options.");
                 }
@@ -182,13 +182,13 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
             }
             if (hasOptionChanges) {
                 const result = await window.desktop.saveConfigurationOptions(removals, reviewToken!);
-                setVocabulary(result.vocabulary);
+                setVocabulary(withOptionDefaults(result.vocabulary));
                 setRemovals(emptyVocabulary());
                 optionsSaved = true;
                 window.dispatchEvent(new Event("organization-options-changed"));
             }
             if (hasLinkChanges) {
-                setVocabulary(await window.desktop.saveOptionLinks(pendingLinks));
+                setVocabulary(withOptionDefaults(await window.desktop.saveOptionLinks(pendingLinks)));
                 setLinkEdits({});
                 optionsSaved = true;
                 window.dispatchEvent(new Event("organization-options-changed"));

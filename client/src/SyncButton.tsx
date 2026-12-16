@@ -6,7 +6,7 @@ import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
 import { PreparingBackdrop } from './PreparingBackdrop';
 import { primaryButton, secondaryButton } from './buttonStyles';
-import { suggestPrimary, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
+import { suggestPrimary, withOptionDefaults, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
 
@@ -41,7 +41,7 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
         if (started.current) return;
         started.current = true;
         void choose(shots, true);
-        void window.desktop.getLibraryVocabulary().then(value => {
+        void window.desktop.getLibraryVocabulary().then(withOptionDefaults).then(value => {
             setVocabulary(value);
             setPrimary(suggestPrimary(shots.map(shot => ({ attributes: shot.organization, seconds: shot.durationSeconds })), value.links));
         }).catch(() => setError('Could not load Identities. Close and try again.'));
