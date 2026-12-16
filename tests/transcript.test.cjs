@@ -77,13 +77,16 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             { startMs: 8000, endMs: 8800, text: 'Unaligned words', words: [word('Unaligned', null, null, null), word('words', null, null, null)] },
         ] };
         assert.deepEqual(whisperxCues(aligned, 30000), [
-            { text: 'Hey there!', start: 2300, end: 3050 }, { text: 'Take 2 now.', start: 5000, end: 6300 }, { text: 'Unaligned words', start: 8000, end: 9200 }]);
+            { text: 'Hey there!', start: 2300, end: 3050, wordEnd: 2650 }, { text: 'Take 2 now.', start: 5000, end: 6300, wordEnd: 5900 },
+            { text: 'Unaligned words', start: 8000, end: 9200, wordEnd: 8800 }]);
         const current = { ...marker, durationMs: 30000, outcome: 'speech', recognizerVersion: 'whisperx 3.8.6', recognition: aligned };
         assert.deepEqual(validateTranscript(current, fingerprint), whisperxCues(aligned, 30000));
         assert.deepEqual(transcriptWords(current).slice(0, 4), [{ text: 'Hey', confidence: 0.9 }, { text: 'there!', confidence: 0.4 },
             { text: 'Take', confidence: 0.9 }, { text: '2', confidence: null }]);
         const leading = { ...aligned, segments: [{ startMs: 100, endMs: 900, text: '2024 was', words: [word('2024', null, null, null), word('was', 600, 900)] }] };
-        assert.deepEqual(whisperxCues(leading, 2000), [{ text: '2024 was', start: 600, end: 1300 }]);
+        assert.deepEqual(whisperxCues(leading, 2000), [{ text: '2024 was', start: 600, end: 1300, wordEnd: 900 }]);
+        const instant = { ...aligned, segments: [{ startMs: 100, endMs: 100, text: 'a', words: [word('a', 100, 100)] }] };
+        assert.deepEqual(whisperxCues(instant, 2000), [{ text: 'a', start: 100, end: 500, wordEnd: 500 }], 'A zero-length word keeps the tailed end');
         assert.deepEqual(validateTranscript({ ...marker, recognition: { ...aligned, segments: [] } }, fingerprint), []);
         assert.deepEqual(validateTranscript({ ...current, recognition: { ...aligned, segments: [aligned.segments[2]] } }, fingerprint), [],
             'An annotation alone stays a valid published speech result');

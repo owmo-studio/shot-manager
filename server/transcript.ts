@@ -74,7 +74,8 @@ interface LegacyRecognition { transcription: { text: string; tokens: Token[]; of
 export interface AlignedWord { text: string; startMs: number | null; endMs: number | null; score: number | null }
 export interface AlignedSegment { startMs: number | null; endMs: number | null; text: string; words: AlignedWord[] }
 export interface WhisperXRecognition { engine: 'whisperx'; version: string; segments: AlignedSegment[] }
-interface Cue { text: string; start: number; end: number }
+// end includes the subtitle tail. wordEnd, for WhisperX only, is the last word's aligned end.
+interface Cue { text: string; start: number; end: number; wordEnd?: number }
 export interface TranscriptResult {
     version: 1; fingerprint: string; recipe: string; buildCommit?: string; recognizerVersion?: string; stream: '0:a:0'; model: string;
     durationMs: number; outcome: 'speech' | 'empty'; recognition?: LegacyRecognition | WhisperXRecognition; executableSha256?: string;
@@ -166,10 +167,10 @@ export function whisperxCues(json: WhisperXRecognition, durationMs: number, warn
         else if (pending && !words.length) continue;
         groupWords(words, cues);
     }
-    return finishCues(cues, durationMs, warnings);
+    return finishCues(cues, durationMs, warnings, true);
 }
 
-function finishCues(cues: Cue[], durationMs: number, warnings?: string[]): Cue[] {
+function finishCues(cues: Cue[], durationMs: number, warnings?: string[], alignedEnds = false): Cue[] {
     // A pause or line break can also split a standalone annotation from dialogue.
     const dialogue: Cue[] = [];
     for (const cue of cues) {
@@ -187,8 +188,11 @@ function finishCues(cues: Cue[], durationMs: number, warnings?: string[]): Cue[]
     const final = dialogue.length > 0 && dialogue[0].start >= durationMs;
     if (final) dialogue[0].start = Math.max(0, durationMs - 400);
     for (const [index, cue] of dialogue.entries()) {
+        const wordEnd = cue.end;
         cue.end = Math.min(cue.end + 400, dialogue[index + 1]?.start ?? durationMs, durationMs);
         if (cue.end <= cue.start) throw new Error('Transcript cue alignment falls outside the playable interval.');
+        // A zero-length last word keeps the tailed end, so every interval stays non-empty.
+        if (alignedEnds) cue.wordEnd = wordEnd > cue.start && wordEnd <= cue.end ? wordEnd : cue.end;
     }
     if (final) warnings?.push('The recognizer timed all dialogue at or after the end of the picture. It is shown as a short subtitle ending with the picture.');
     return dialogue;

@@ -142,6 +142,18 @@ const { tmpdir } = require('node:os');
             { text: ' [laughs]', offsets: { from: 12000, to: 14000 }, tokens: [] },
         ] } };
         assert.deepEqual(dialogueLines(transcript, a), [{ startMs: 12000, endMs: 14000, text: '[laughs]', nonSpeech: true }]);
+        // WhisperX sentences end at their last aligned word, so the gap between sentences is the real pause.
+        // A 1.5 s pause without closing punctuation stays one sentence; 2.1 s splits it.
+        const w = (text, startMs, endMs) => ({ text, startMs, endMs, score: 0.9 });
+        const aligned = { ...emptyTranscript(a, 14000), outcome: 'speech', recognizerVersion: 'whisperx 3.8.6', recognition: { engine: 'whisperx', version: '3.8.6', segments: [
+            { startMs: 1000, endMs: 1600, text: 'So we start', words: [w('So', 1000, 1100), w('we', 1150, 1250), w('start', 1300, 1600)] },
+            { startMs: 3100, endMs: 3500, text: 'right here.', words: [w('right', 3100, 3250), w('here.', 3300, 3500)] },
+            { startMs: 5600, endMs: 6000, text: 'Then this', words: [w('Then', 5600, 5800), w('this', 5850, 6000)] },
+            { startMs: 8100, endMs: 8400, text: 'part.', words: [w('part.', 8100, 8400)] },
+        ] } };
+        assert.deepEqual(dialogueLines(aligned, a), [
+            { startMs: 1000, endMs: 3500, text: 'So we start right here.' },
+            { startMs: 5600, endMs: 6000, text: 'Then this' }, { startMs: 8100, endMs: 8400, text: 'part.' }]);
 
         // Shot List entries may name a range and a note; selection still uses the clip.
         const ranged = JSON.stringify({ shots: [{ clip: a.slice(0, 8), startMs: 12000, endMs: 18500, startTimecode: '04:25:05;28', endTimecode: '04:25:12;13', note: 'Opening line' }, b, { clip: a, startMs: 30000, endMs: 32000 }] });
