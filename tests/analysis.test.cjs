@@ -112,16 +112,20 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             return JSON.stringify({grades,preferred:['usb-c','stand']});
         });
         assert.equal(pass,2,'Only dialogue and visual evidence is nominated');
-        assert.equal(judged.tagJudge.version,2);
+        assert.equal(judged.tagJudge.version,3);
         assert.equal(judged.tagJudge.selectedEntries.length,10);
         assert.ok(judged.tagJudge.selectedEntries.includes('doors and drawers'));
-        assert.deepEqual(judged.tags,['usb','c','stand','audio','troubleshooting','mic','blue','café','録音','camera','doors','drawers','guitar','lamp'],
-            'Filler words of multi-word entries are left out of search tags');
+        assert.deepEqual(judged.tags,['usbc','stand','audio','troubleshooting','mic','blue','café','録音','camera','doors','drawers','guitar','lamp'],
+            'Filler words are left out, and a one-character hyphen part joins its word');
         assert.ok(validTagSelection(judged));
-        assert.ok(!validTagSelection({...judged,tags:[...judged.tags.slice(0,11),'and',...judged.tags.slice(11)]}),
-            'A version 2 selection must not keep filler words');
+        assert.ok(!validTagSelection({...judged,tags:[...judged.tags.slice(0,10),'and',...judged.tags.slice(10)]}),
+            'A version 3 selection must not keep filler words');
+        const version2 = ['usb','c','stand','audio','troubleshooting','mic','blue','café','録音','camera','doors','drawers','guitar','lamp'];
+        assert.ok(validTagSelection({...judged,tagJudge:{...judged.tagJudge,version:2},tags:version2}),
+            'Version 2 selections published before the hyphen rule stay valid');
+        assert.ok(!validTagSelection({...judged,tagJudge:{...judged.tagJudge,version:2}}));
         const legacyJudge = {...judged.tagJudge,version:1};
-        assert.ok(validTagSelection({...judged,tagJudge:legacyJudge,tags:[...judged.tags.slice(0,11),'and',...judged.tags.slice(11)]}),
+        assert.ok(validTagSelection({...judged,tagJudge:legacyJudge,tags:[...version2.slice(0,11),'and',...version2.slice(11)]}),
             'Version 1 selections published before the filler filter stay valid');
         assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='cough').score,0);
         assert.equal(judged.tagJudge.candidates.find(c=>c.entry==='camera').findingIndexes.length,2);
@@ -129,6 +133,26 @@ async function checkAnalysisSetup(TranscriptAnalyzer, root) {
             s=>s.tags.pop(), s=>s.tagJudge.candidates[0].findingIndexes=[99],
             s=>s.tagJudge.selectedEntries[0]='cough', s=>s.tagJudge.selectedEntries.push('eleventh'),
         ]) {const broken=structuredClone(judged);corrupt(broken);assert.equal(validTagSelection(broken),false);}
+        // Talk about the recording itself is never a tag, and evidence from the ends of a shot is marked for the model.
+        const takeTalk = [{source:'dialogue',index:0,text:'Okay, A camera started.',edge:true},{source:'dialogue',index:1,text:'This bracket holds the light. Just filming B-roll.'},
+            {source:'visual',index:0,text:'A man in a black t-shirt holds a bracket.'}];
+        const seen = [];
+        const filtered = await judgeTags(takeTalk, async (prompt,schema,input) => {
+            const rows = JSON.parse(input);
+            if (schema.properties.nominations) {
+                seen.push(...rows);
+                const speech = rows[0].text.startsWith('Okay');
+                if (speech) assert.match(prompt, /A camera started/); else assert.match(prompt, /clothing, hair and appearance/);
+                const entries = speech ? [[0,'a camera'],[1,'b-roll'],[1,'footage'],[1,'bracket']] : [[0,'t-shirt'],[0,'bracket']];
+                return JSON.stringify({nominations:entries.map(([ref,entry])=>({ref,entry,importance:3,description:'Model interpretation'}))});
+            }
+            assert.deepEqual(rows.map(r=>r.term),['bracket','t-shirt']);
+            assert.match(prompt, /recording itself/);
+            return JSON.stringify({grades:{bracket:5,'t-shirt':4},preferred:['bracket']});
+        });
+        assert.deepEqual(seen.map(r=>!!r.edge),[true,false,false],'Only evidence marked edge carries the flag');
+        assert.deepEqual(filtered.tags,['bracket','tshirt']);
+        assert.ok(validTagSelection(filtered));
         assert.deepEqual((await judgeTags([],()=>assert.fail('Empty evidence requires no inference'))).tags,[]);
         for (const bad of ['a,b','four word long phrase']) {
             await assert.rejects(judgeTags(evidence,async()=>JSON.stringify({nominations:[{ref:0,entry:bad,description:'Invalid',importance:5}]})));
