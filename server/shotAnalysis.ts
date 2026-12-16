@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { extractFrames, visualSamplingMethod, type SampleSpan } from './visualSampling';
 import { inspectProxySource } from './proxyMedia';
-import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript,
-    type TranscriptResult } from './transcript';
+import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript, whisperxRecipe,
+    type TranscriptResult, type WhisperXWorker } from './transcript';
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
 import { validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 import { closeReadOnly } from './fileHandles';
@@ -99,7 +99,7 @@ export function isComplete(insights: Insights, id: string, identity: string) {
 
 export async function analyzeShot(options: {
     input: string; id: string; identity: string; scratch: string; previous?: Insights; transcript?: TranscriptResult; audioOnly?: boolean;
-    analyzer: TranscriptAnalyzer; whisper: {cli: string; model: string}; signal: AbortSignal;
+    analyzer: TranscriptAnalyzer; whisperx: WhisperXWorker; signal: AbortSignal;
     publish: (role: 'transcript' | 'insights', value: TranscriptResult | Insights) => Promise<void>;
     progress: (value: number, stage: string) => void;
 }) {
@@ -148,14 +148,14 @@ export async function analyzeShot(options: {
     }
     if (needsSpeech) {
         progress(15, 'Transcribing dialogue');
-        const model = 'whisper.cpp/small.en-dtw-v1';
+        const model = whisperxRecipe;
         try {
             if (audioError) throw audioError;
             const transcript = emptyTranscript(id, durationMs);
             if (source.hasAudio) {
                 const mono16 = join(scratch, 'whisper.wav');
                 await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',wav,'-ar','16000','-c:a','pcm_s16le',mono16], {signal});
-                await recognizeAudio(mono16, transcript, join(scratch,'recognition'), options.whisper.cli, options.whisper.model, signal);
+                await recognizeAudio(mono16, transcript, join(scratch,'recognition.json'), options.whisperx, signal);
             }
             const warnings: string[] = [];
             const cues = validateTranscript(transcript, id, warnings).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text }));

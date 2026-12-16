@@ -10,7 +10,7 @@ import { isShotType, shotTypeCues, shotTypes, type ShotType } from '../shared/sh
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
 import { offsetTimecode } from './sourceTimecode';
-import { isBracketOnly, transcriptWords, validateTranscript, type TranscriptResult } from './transcript';
+import { isBracketOnly, transcriptSegments, transcriptWords, validateTranscript, type TranscriptResult } from './transcript';
 import { rational } from './videoMetadata';
 
 export const digestSchema = 'shot-manager/agent-digest';
@@ -139,7 +139,7 @@ const conventions = {
         'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
-    transcripts: "Context/Transcripts/<fingerprint>.json is the complete whisper.cpp output for the analysed audio. Token offsets are milliseconds from the clip's first frame, and t_dtw word times are in 10 ms units, so t_dtw × 10 is milliseconds. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
+    transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time and the project, sequence, shot, take and camera grouping.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
@@ -208,11 +208,10 @@ function sentences(cues: { startMs: number; endMs: number; text: string }[]) {
 // such as [laughs]. Silence markers are dropped. Subtitle files are filtered separately.
 export function dialogueLines(transcript: TranscriptResult, id: string): DigestLine[] {
     const lines = sentences(validateTranscript(transcript, id).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text })));
-    const segments = (transcript.recognition?.transcription ?? []) as { text: string; offsets?: { from?: unknown; to?: unknown } }[];
-    for (const segment of segments) {
+    for (const segment of transcriptSegments(transcript)) {
         if (typeof segment?.text !== 'string' || !isBracketOnly(segment.text)) continue;
         const text = (segment.text.match(/\[[^\[\]]+\]|\([^()]+\)/gu) ?? []).filter(marker => !silenceMarker.test(marker.slice(1, -1).trim())).join(' ');
-        const from = Number(segment.offsets?.from), to = Number(segment.offsets?.to);
+        const from = Number(segment.startMs), to = Number(segment.endMs);
         if (!text || !Number.isFinite(from) || !Number.isFinite(to)) continue;
         const startMs = Math.min(Math.max(0, Math.round(from)), transcript.durationMs);
         lines.push({ startMs, endMs: Math.min(Math.max(startMs, Math.round(to)), transcript.durationMs), text, nonSpeech: true });

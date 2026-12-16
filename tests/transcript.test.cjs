@@ -9,12 +9,15 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
     const signal = new AbortController().signal;
     const fingerprint = 'a'.repeat(64);
     try {
+        const entry = join(root, 'entry.ts');
+        await fs.writeFile(entry, ['server/transcript.ts', 'server/proxyMedia.ts'].map(file => 'export * from ' + JSON.stringify(resolve(file)) + ';').join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent',
-            build: { ssr: true, write: false, rollupOptions: { input: resolve('server/transcript.ts'), output: { format: 'cjs' } } } });
+            build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module);
         loaded.paths = module.paths;
         loaded._compile(bundle.output.find(chunk => chunk.isEntry).code, __filename);
-        const { alignedCues, formatTranscript, validateTranscript, emptyTranscript, extractPictureAudio, transcribe } = loaded.exports;
+        const { alignedCues, whisperxCues, formatTranscript, validateTranscript, emptyTranscript, extractPictureAudio, packetPictureInterval,
+            inspectProxySource, recognizeAudio, workerRequirements, transcriptWords } = loaded.exports;
         const token = (text, t_dtw) => ({ text, t_dtw });
         const recognition = { transcription: [{ text: ' Hey there!', offsets: { from: 16780 },
             tokens: [token('[_BEG_]', -1), token(' Hey', 2300), token(' the', 2400), token('re', 2530), token('!', 2580)] }] };
@@ -55,10 +58,38 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
         assert.equal(pcm.stdout.length,9600*3); assert.ok(pcm.stdout.every(byte=>byte===0),'Right safety channel is discarded');
         const marker = emptyTranscript(fingerprint, 8000);
         assert.deepEqual(validateTranscript(marker, fingerprint), []);
-        const legacy = { ...marker, buildCommit: '4979e04f5dcaccb36057e059bbaed8a2f5288315',
+        // whisper.cpp transcripts from before 0.15 stay valid.
+        const legacyMarker = { ...marker, recipe: 'small.en-dtw-v1', model: 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d' };
+        assert.deepEqual(validateTranscript(legacyMarker, fingerprint), []);
+        const legacy = { ...legacyMarker, buildCommit: '4979e04f5dcaccb36057e059bbaed8a2f5288315',
             outcome: 'speech', durationMs: 30000, executableSha256: 'a'.repeat(64), recognition };
         assert.deepEqual(validateTranscript(legacy, fingerprint), cues);
-        assert.deepEqual(validateTranscript({ ...marker, recognition: { transcription: [] }, executableSha256: 'a'.repeat(64) }, fingerprint), []);
+        assert.deepEqual(validateTranscript({ ...legacyMarker, recognition: { transcription: [] }, executableSha256: 'a'.repeat(64) }, fingerprint), []);
+        assert.throws(() => validateTranscript({ ...legacy, recipe: 'whisperx-small.en-v1' }, fingerprint), 'A recipe must match its model');
+        assert.throws(() => validateTranscript({ ...marker, model: legacyMarker.model }, fingerprint));
+
+        // WhisperX words carry their own start and end, so cues end at the last word plus the 400 ms subtitle tail.
+        const word = (text, startMs, endMs, score = 0.9) => ({ text, startMs, endMs, score });
+        const aligned = { engine: 'whisperx', version: '3.8.6', segments: [
+            { startMs: 2300, endMs: 2650, text: 'Hey there!', words: [word('Hey', 2300, 2390), word('there!', 2420, 2650, 0.4)] },
+            { startMs: 5000, endMs: 5900, text: 'Take 2 now.', words: [word('Take', 5000, 5200), word('2', null, null, null), word('now.', 5500, 5900)] },
+            { startMs: 7000, endMs: 7600, text: '[laughs]', words: [word('[laughs]', 7000, 7600)] },
+            { startMs: 8000, endMs: 8800, text: 'Unaligned words', words: [word('Unaligned', null, null, null), word('words', null, null, null)] },
+        ] };
+        assert.deepEqual(whisperxCues(aligned, 30000), [
+            { text: 'Hey there!', start: 2300, end: 3050 }, { text: 'Take 2 now.', start: 5000, end: 6300 }, { text: 'Unaligned words', start: 8000, end: 9200 }]);
+        const current = { ...marker, durationMs: 30000, outcome: 'speech', recognizerVersion: 'whisperx 3.8.6', recognition: aligned };
+        assert.deepEqual(validateTranscript(current, fingerprint), whisperxCues(aligned, 30000));
+        assert.deepEqual(transcriptWords(current).slice(0, 4), [{ text: 'Hey', confidence: 0.9 }, { text: 'there!', confidence: 0.4 },
+            { text: 'Take', confidence: 0.9 }, { text: '2', confidence: null }]);
+        const leading = { ...aligned, segments: [{ startMs: 100, endMs: 900, text: '2024 was', words: [word('2024', null, null, null), word('was', 600, 900)] }] };
+        assert.deepEqual(whisperxCues(leading, 2000), [{ text: '2024 was', start: 600, end: 1300 }]);
+        assert.deepEqual(validateTranscript({ ...marker, recognition: { ...aligned, segments: [] } }, fingerprint), []);
+        assert.deepEqual(validateTranscript({ ...current, recognition: { ...aligned, segments: [aligned.segments[2]] } }, fingerprint), [],
+            'An annotation alone stays a valid published speech result');
+        assert.throws(() => validateTranscript({ ...current, executableSha256: 'a'.repeat(64), recognition }, fingerprint), /Incomplete/);
+        assert.throws(() => whisperxCues({ ...aligned, segments: [{ ...aligned.segments[0], words: [word('Hey', -5, 10)] }] }, 30000), /Invalid WhisperX word/);
+        assert.throws(() => whisperxCues({ ...aligned, segments: [{ ...aligned.segments[0], words: [word('Hey', 1.5, 10)] }] }, 30000), /Invalid WhisperX word/);
         const blank = { text:' [BLANK_AUDIO] ', tokens:[token(' [',10),token('BLANK',11),token('_AUDIO]',12)] };
         const blanks = { transcription:[blank,blank] };
         assert.deepEqual(alignedCues(blanks,8000),[]);
@@ -126,18 +157,14 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
         assert.equal(video.readUInt32BE(edit+12),1200);
         video.writeUInt32BE(1199,edit+12);
         await fs.writeFile(trimmed, video);
-        const emptyPath = join(root,'trimmed.json');
-        await transcribe(trimmed,emptyPath,{id:fingerprint},signal,()=>{});
-        assert.deepEqual(JSON.parse(await fs.readFile(emptyPath)),emptyTranscript(fingerprint,1998));
+        assert.equal(Math.round((await inspectProxySource(trimmed, signal)).durationSeconds * 1000), 1998, 'The movie edit sets the picture length');
         const packetTimed = join(root,'packets.mkv');
         await exec('ffmpeg',['-v','error','-i',trimmed,'-an','-c:v','copy',packetTimed]);
-        const packetResult = join(root,'packets.json');
-        await transcribe(packetTimed,packetResult,{id:fingerprint},signal,()=>{});
-        assert.equal(JSON.parse(await fs.readFile(packetResult)).durationMs,2000);
+        assert.equal(Math.round((await packetPictureInterval(packetTimed, signal)).durationSeconds * 1000), 2000);
 
         // Supply the installed CLI and model to exercise recognition as well as the deterministic checks.
         if (process.env.SHOT_MANAGER_TEST_WHISPER === '1') {
-            const speech = join(root,'speech.aiff'), movie = join(root,'speech.mov'), published = join(root,'result.json');
+            const speech = join(root,'speech.aiff'), movie = join(root,'speech.mov'), published = join(root,'recognition.json');
             await exec('/usr/bin/say',['-v','Samantha','-o',speech,'The blue camera records a clear picture.']);
             const leadIn = join(root, 'stream.wav');
             await exec('ffmpeg',['-v','error','-i',speech,'-ar','16000','-af','adelay=3000:all=1',leadIn]);
@@ -151,23 +178,25 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
             assert.ok(pcm.subarray(0, 2 * 32000).every(byte => byte === 0));
             assert.deepEqual(pcm.subarray(2 * 32000, 2 * 32000 + streamPcm.length), streamPcm);
             assert.ok(pcm.subarray(2 * 80000, 2 * 88000).some(byte => byte !== 0));
-            await transcribe(movie,published,{id:fingerprint},signal,()=>{});
-            const result = JSON.parse(await fs.readFile(published));
+            const { whisperx, missing } = await workerRequirements();
+            assert.ok(whisperx, 'Set SHOT_MANAGER_WHISPERX_HOME to an installed WhisperX folder: ' + missing.join(', '));
+            const mono16 = join(root, 'speech16.wav');
+            await extractPictureAudio(movie, mono16, 0, 128000, signal);
+            const result = emptyTranscript(fingerprint, 8000);
+            await recognizeAudio(mono16, result, published, whisperx, signal);
             const recognized = validateTranscript(result, fingerprint);
             assert.match(recognized.map(c => c.text).join(' '), /camera/i);
-            assert.ok(recognized[0].start >= 4700);
-            for (const file of ['audio.wav','recognition.json','recognition.srt']) await assert.rejects(fs.stat(join(root,file)),{code:'ENOENT'});
-            // A one-frame silent shot produces a successful full JSON document with no recognized words with the tested CPU recipe.
-            const silence = join(root,'silence.mov'), empty = join(root,'empty.json');
-            await exec('ffmpeg',['-v','error','-f','lavfi','-i','color=s=32x32:r=25:d=0.04','-f','lavfi','-i',
-                'anullsrc=r=16000:cl=mono','-t','0.04','-c:v','libx264','-c:a','pcm_s16le',silence]);
-            await transcribe(silence,empty,{id:fingerprint},signal,()=>{});
-            const noWords = JSON.parse(await fs.readFile(empty));
-            assert.deepEqual(noWords.recognition.transcription,[]);
-            assert.equal(noWords.outcome,'empty');
-            assert.deepEqual(validateTranscript(noWords,fingerprint),[]);
-            console.log('PASS: small.en inference on delayed synthesized speech and a successful zero-word result.');
+            assert.ok(recognized[0].start >= 4700 && recognized[0].start <= 5300, 'The first word starts where the speech does: ' + recognized[0].start);
+            const words = result.recognition.segments.flatMap(segment => segment.words);
+            assert.ok(words.every(w => w.endMs === null || w.endMs > w.startMs), 'Aligned words have real end times');
+            const silence = join(root, 'silence.wav'), empty = emptyTranscript(fingerprint, 1000);
+            await exec('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=r=16000:cl=mono','-t','1','-c:a','pcm_s16le',silence]);
+            await recognizeAudio(silence, empty, join(root, 'empty.json'), whisperx, signal);
+            assert.deepEqual(empty.recognition.segments, []);
+            assert.equal(empty.outcome, 'empty');
+            assert.deepEqual(validateTranscript(empty, fingerprint), []);
+            console.log('PASS: WhisperX inference and alignment on delayed synthesized speech and a successful zero-word result.');
         }
-        console.log('PASS: first-stream picture-length PCM, silence and trims, DTW grouping, exact source alignment, VFR and empty results.');
+        console.log('PASS: first-stream picture-length PCM, silence and trims, DTW and WhisperX grouping, exact source alignment, VFR and empty results.');
     } finally { await fs.rm(root,{recursive:true,force:true}); }
 })().catch(error=>{console.error(error);process.exitCode=1});

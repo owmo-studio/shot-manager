@@ -34,7 +34,7 @@ async function until(read, label) {
         const { createServer, inspectLibrary, readProcessing, ProcessingStore } = moduleFile.exports;
         if (!speech) {
             const {ProxyQueue, TranscriptAnalyzer} = moduleFile.exports;
-            ProxyQueue.prototype.inspectCapabilities = async () => ({python:'/usr/bin/python3',requirements:{cli:'unused',model:'unused'}, missing:[]});
+            ProxyQueue.prototype.inspectCapabilities = async () => ({requirements:{whisperx:{python:'unused',script:'unused',home:'unused'}}, missing:[]});
             TranscriptAnalyzer.prototype.describeFrame = async () => ({description:'A colored test frame.',shotType:'detail'});
             TranscriptAnalyzer.prototype.summarize = async () => ({tags:[],findings:[]});
         }

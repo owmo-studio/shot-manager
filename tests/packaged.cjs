@@ -18,7 +18,7 @@ if (!process.versions.electron) {
         const audio = join(root,'speech.aiff');
         if (testSpeech) {
             execFileSync('/usr/bin/say',['-v','Samantha','-o',audio,'The blue camera records a clear picture.']);
-            fs.symlinkSync(process.env.SHOT_MANAGER_WHISPER_MODEL,join(root,'fixture-model.bin'));
+            fs.symlinkSync(process.env.SHOT_MANAGER_WHISPERX_HOME,join(root,'fixture-whisperx'));
         }
         // The left channel has speech and an early chime. Only the discarded safety channel rings at six seconds.
         const stereo = '[1:a]aresample=44100,adelay=2000:all=1,apad,atrim=duration=8[speech];' +
@@ -30,7 +30,7 @@ if (!process.versions.electron) {
                 '-map','0:v:0','-map','[audio]','-c:a','alac','-vf',"select='lt(t,1)+gte(t,1)*mod(n,2)'",'-fps_mode','passthrough','-bf','0'] : []),
             '-t',testSpeech ? '8' : '0.3','-c:v','libx264','-pix_fmt','yuv420p',join(root,'source','sample.mp4')]);
         const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,...require('./worker-fixture.cjs').workerEnv(root, '/usr/bin:/bin:/usr/sbin:/sbin')};
-        delete env.SHOT_MANAGER_WHISPER_MODEL;
+        delete env.SHOT_MANAGER_WHISPERX_HOME;
         delete env.ELECTRON_RUN_AS_NODE; env.ELECTRON_RENDERER_URL='about:blank';
         const result=spawnSync(require('electron'),[__filename],{env,stdio:'inherit',timeout:checkTimeout + 5000});
         if(result.error)console.error(result.error);
@@ -58,7 +58,9 @@ if (!process.versions.electron) {
         utilityProcess:{...electron.utilityProcess,fork(path,args,options){
             assert.ok(options.env.PATH.split(':').includes('/opt/homebrew/bin'));
             assert.equal(options.env.SHOT_MANAGER_LUT_DIRECTORY,join(userResources,'LUT'));
-            assert.equal(options.env.SHOT_MANAGER_WHISPER_MODEL,join(userResources,'Whisper','ggml-small.en.bin'));
+            assert.equal(options.env.SHOT_MANAGER_WHISPERX_HOME,join(userResources,'WhisperX'));
+            assert.equal(options.env.SHOT_MANAGER_WHISPERX_SCRIPT,join(resources,'whisperx-transcribe.py'));
+            assert.ok(fs.existsSync(join(resources,'whisperx-transcribe.py')) && fs.existsSync(join(resources,'whisperx-requirements.txt')));
             assert.equal(options.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
             backend=fork(path,args,options);return backend;
         }},
@@ -111,6 +113,7 @@ if (!process.versions.electron) {
             assert.equal(fs.existsSync(join(userResources,'install-small-en.command')),false);
             assert.equal(fs.existsSync(join(archive,'resources','install-small-en.command')),false);
             assert.equal(fs.existsSync(join(archive,'resources','Whisper','ggml-small.en.bin')),false);
+            assert.equal(fs.existsSync(join(archive,'resources','WhisperX')),false);
             assert.equal(fs.existsSync(join(archive,'resources','Ollama')),false);
             assert.equal((await js('window.desktop.getConfiguration()')).libraryPath,null,'Never load real configuration');
             await until(()=>js(`document.querySelector('section[aria-label="Shot cards"] h2')?.textContent==='Library Not Configured'`),'Import must use the unconfigured Library wording');
@@ -189,7 +192,7 @@ if (!process.versions.electron) {
             await until(() => js(`!!document.querySelector('${setupDialog}[open]')`), 'Missing requirements show the Worker setup dialog');
             const commands = await js(`Array.from(document.querySelectorAll('${setupDialog} pre code'), node => node.textContent)`);
             assert.equal(commands.length, 2);
-            assert.equal(commands[0], 'brew install ffmpeg whisper.cpp ollama');
+            assert.equal(commands[0], 'brew install ffmpeg uv ollama');
             assert.ok(!await js(`document.querySelector('${setupDialog}').textContent.includes('ggml-small.en.bin')`));
             // Capture writes inside the isolated renderer so the test preserves the user's clipboard.
             await js(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async text=>{window.copiedCommand=text}}})`);
@@ -212,12 +215,13 @@ if (!process.versions.electron) {
             const setupHelp = execFileSync('/bin/zsh', ['-c', setupCommand + ' --help'], {cwd:root, encoding:'utf8', env:setupEnvironment});
             assert.match(setupHelp, /full Worker model set/);
             // A bad fixture stops setup before downloads or a change of Worker interpreter.
-            fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
-            const stagedWhisper = join(userResources,'Whisper','ggml-small.en.bin');
+            fs.mkdirSync(join(userResources,'WhisperX'), {recursive:true});
+            const stagedWhisper = join(userResources,'WhisperX','venv');
             fs.writeFileSync(stagedWhisper,'invalid fixture');
             const setupRun = spawnSync('/bin/zsh', ['-c', setupCommand], {cwd:root, encoding:'utf8', env:setupEnvironment});
-            assert.match(setupRun.stderr, /Unexpected file/);
+            assert.match(setupRun.stderr, /Unexpected item/);
             fs.unlinkSync(stagedWhisper);
+            fs.rmdirSync(join(userResources,'WhisperX'));
             const settings = join(userResources,'worker-python.json');
             assert.equal(fs.existsSync(settings), false, 'Failed setup must not publish a new interpreter');
             // Exercise the bundled setup in the selected interpreter without downloading models.
@@ -236,7 +240,7 @@ if (!process.versions.electron) {
             await js(`Array.from(document.querySelectorAll('${setupDialog} button')).find(button=>button.textContent==='Dismiss').click()`);
             await js('window.desktop.refreshCatalogue()');
             assert.deepEqual(await js(`window.desktop.getDiagnostics().then(entries =>
-                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('ggml-small.en.bin') && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
+                entries.filter(entry => entry.operation === 'Worker setup' && entry.message.includes('WhisperX') && entry.message.includes('worker --destination')).map(entry => entry.count))`), [testSpeech ? 1 : 2]);
             assert.equal(fs.existsSync(target),false,'An incomplete Worker leaves the proxy queued');
             assert.equal(await js('window.desktop.getIngestStatus().then(s => s.work.libraryProcessingCount)'),1);
             await until(() => js(`!!document.querySelector('[aria-label="Refresh Processing"]:enabled') &&
@@ -254,8 +258,7 @@ if (!process.versions.electron) {
             const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
             if (testSpeech) {
                 fs.symlinkSync(process.env.SHOT_MANAGER_OLLAMA_MODELS,join(userResources,'Ollama'));
-                fs.mkdirSync(join(userResources,'Whisper'), {recursive:true});
-                fs.renameSync(join(root,'fixture-model.bin'),join(userResources,'Whisper','ggml-small.en.bin'));
+                fs.renameSync(join(root,'fixture-whisperx'),join(userResources,'WhisperX'));
                 await setWorker(true);
             } else peerProxy();
             window.close();

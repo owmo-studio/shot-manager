@@ -37,6 +37,7 @@ const shellQuote = (path: string) => "'" + path.replaceAll("'", "'\\''") + "'"
 const setupScript = app.isPackaged
   ? join(process.resourcesPath, 'setup-resources.py')
   : join(app.getAppPath(), 'scripts', 'setup-resources.py')
+const whisperxScript = join(dirname(setupScript), 'whisperx-transcribe.py')
 const standardProfile = join(app.getPath('home'), 'Library', 'Application Support', 'shot-manager')
 const setupDestination = app.isPackaged && profilePath === standardProfile ? '--installed'
   : '--destination ' + shellQuote(dirname(lutDirectory))
@@ -189,7 +190,8 @@ async function startBackend(): Promise<void> {
       SHOT_MANAGER_CONFIGURATION_FILE: configurationPath, SHOT_MANAGER_LUT_DIRECTORY: lutDirectory,
       SHOT_MANAGER_FALLBACK_LUT_DIRECTORY: app.isPackaged ? '' : join(profilePath, 'Resources', 'LUT'),
       SHOT_MANAGER_OLLAMA_MODELS: join(dirname(lutDirectory), 'Ollama'),
-      SHOT_MANAGER_WHISPER_MODEL: process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(dirname(lutDirectory), 'Whisper', 'ggml-small.en.bin') }
+      SHOT_MANAGER_WHISPERX_HOME: process.env.SHOT_MANAGER_WHISPERX_HOME ?? join(dirname(lutDirectory), 'WhisperX'),
+      SHOT_MANAGER_WHISPERX_SCRIPT: whisperxScript }
   })
   const started = new Promise<void>((resolve, reject) => {
     backend!.on('message', (message: unknown) => { if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'ready') resolve() })

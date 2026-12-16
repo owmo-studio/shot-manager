@@ -136,7 +136,7 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(next.failed, [], 'A new session starts without the old failures');
 
         // Silence markers such as [no speech detected] are not dialogue; other annotations are.
-        const transcript = { ...emptyTranscript(a, 14000), outcome: 'speech', executableSha256: 'a'.repeat(64), recognition: { transcription: [
+        const transcript = { ...emptyTranscript(a, 14000), recipe: 'small.en-dtw-v1', model: 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', outcome: 'speech', executableSha256: 'a'.repeat(64), recognition: { transcription: [
             { text: ' [no speech detected]', offsets: { from: 0, to: 5000 }, tokens: [] },
             { text: ' [No speech detected]', offsets: { from: 5000, to: 12000 }, tokens: [] },
             { text: ' [laughs]', offsets: { from: 12000, to: 14000 }, tokens: [] },

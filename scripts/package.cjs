@@ -30,6 +30,8 @@ const { build, Platform, Arch } = require('electron-builder');
             electronDist: join(dirname(require.resolve('electron')), 'dist'),
             files: ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*', 'resources/icon/menuBarTemplate*.png', 'package.json', 'LICENSE'],
             extraResources: [{ from: 'scripts/setup-resources.py', to: 'setup-resources.py' },
+                { from: 'scripts/whisperx-transcribe.py', to: 'whisperx-transcribe.py' },
+                { from: 'scripts/whisperx-requirements.txt', to: 'whisperx-requirements.txt' },
                 { from: 'scripts/migrate-shot-metadata.py', to: 'migrate-shot-metadata.py' }],
             dmg: { contents: [{ x: 140, y: 155, type: 'file' }, { x: 420, y: 155, type: 'link', path: '/Applications' }] },
             afterPack: async ({ appOutDir }) => {

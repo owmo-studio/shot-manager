@@ -1,26 +1,30 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { access, readFile, stat, unlink, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { access, readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import type { VideoShot } from '../shared/shots';
-import { inspectProxySource } from './proxyMedia';
 import { parseTimecode } from './sourceTimecode';
 import { rational } from './videoMetadata';
 
 const execute = promisify(execFile);
 export const transcriptSizeLimit = 128 * 1024 * 1024;
+// Transcripts before 0.15 came from whisper.cpp small.en with DTW token times. They stay valid and readable.
 const modelDigest = 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d';
 const legacyBuildCommit = '4979e04f5dcaccb36057e059bbaed8a2f5288315';
-const recipe = 'small.en-dtw-v1';
-const workerHome = join(homedir(), 'Library', 'Application Support', 'Shot Manager', 'Whisper');
+const legacyRecipe = 'small.en-dtw-v1';
+// WhisperX: faster-whisper small.en recognition, then wav2vec2 forced alignment for each word's start and end.
+// Keep the recipe in step with scripts/setup-resources.py, which installs the pinned environment and models.
+export const whisperxRecipe = 'whisperx-small.en-v1';
+const whisperxModels = {
+    'faster-whisper-small.en/model.bin': '62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a',
+    'torch/wav2vec2_fairseq_base_ls960_asr_ls960.pth': '488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d',
+};
+const whisperxModelDigest = whisperxModels['faster-whisper-small.en/model.bin'];
 
 export async function findWorkerTool(name: string) {
     const paths = (process.env.PATH ?? '').split(':').filter(path => path.startsWith('/')).map(path => join(path, name));
-    if (name === 'whisper-cli') paths.push(join(workerHome, 'bin', name));
     for (const path of paths) {
         try {
             await access(path, constants.X_OK);
@@ -29,21 +33,22 @@ export async function findWorkerTool(name: string) {
     }
 }
 
+// The Worker runs WhisperX only through the pinned Python environment that setup installed in this folder.
+export interface WhisperXWorker { python: string; script: string; home: string }
 export async function workerRequirements() {
     const missing: string[] = [];
-    const commands = ['ffmpeg', 'ffprobe', 'whisper-cli'];
-    let cli: string | undefined;
-    for (const name of commands) {
-        const found = await findWorkerTool(name);
-        if (!found) missing.push(name);
-        if (name === 'whisper-cli') cli = found;
-    }
-    const model = process.env.SHOT_MANAGER_WHISPER_MODEL ?? join(process.cwd(), 'resources', 'Whisper', 'ggml-small.en.bin');
+    for (const name of ['ffmpeg', 'ffprobe']) if (!await findWorkerTool(name)) missing.push(name);
+    const home = process.env.SHOT_MANAGER_WHISPERX_HOME ?? join(process.cwd(), 'resources', 'WhisperX');
+    const worker: WhisperXWorker = { home, python: join(home, 'venv', 'bin', 'python'),
+        script: process.env.SHOT_MANAGER_WHISPERX_SCRIPT ?? join(process.cwd(), 'scripts', 'whisperx-transcribe.py') };
     try {
-        await access(model, constants.R_OK);
-        if (!(await stat(model)).isFile()) throw new Error();
-    } catch { missing.push('ggml-small.en.bin'); }
-    return { missing, cli, model };
+        // Setup writes this record last, so an interrupted install reads as missing.
+        const record = JSON.parse(await readFile(join(home, 'installed.json'), 'utf8'));
+        if (record?.recipe !== whisperxRecipe) throw new Error();
+        await access(worker.python, constants.X_OK);
+        await access(worker.script, constants.R_OK);
+    } catch { missing.push('WhisperX'); }
+    return { missing, whisperx: missing.includes('WhisperX') ? undefined : worker };
 }
 
 async function digest(path: string, signal: AbortSignal) {
@@ -51,30 +56,39 @@ async function digest(path: string, signal: AbortSignal) {
     for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
     return hash.digest('hex');
 }
-let checkedModel: string | undefined;
-export async function verifyModel(path: string, signal: AbortSignal) {
-    const info = await stat(path, { bigint: true });
-    const identity = [path, info.dev, info.ino, info.size, info.ctimeNs].join(':');
-    if (identity !== checkedModel) {
-        if (await digest(path, signal) !== modelDigest) throw new Error('Invalid small.en model checksum. Reinstall ggml-small.en.bin.');
-        checkedModel = identity;
+const checkedModels = new Set<string>();
+export async function verifyWhisperXModels(home: string, signal: AbortSignal) {
+    for (const [name, expected] of Object.entries(whisperxModels)) {
+        const path = join(home, 'models', name);
+        const info = await stat(path, { bigint: true }).catch(() => undefined);
+        const identity = [path, info?.dev, info?.ino, info?.size, info?.ctimeNs].join(':');
+        if (checkedModels.has(identity)) continue;
+        if (!info?.isFile() || await digest(path, signal) !== expected) throw new Error('Invalid WhisperX model checksum. Run Worker setup again.');
+        checkedModels.add(identity);
     }
 }
 
 interface Token { text: string; t_dtw: number; p?: number }
-interface Whisper { transcription: { text: string; tokens: Token[] }[] }
+interface LegacyRecognition { transcription: { text: string; tokens: Token[]; offsets?: { from?: number; to?: number } }[] }
+// Times are integer milliseconds from the first frame. A word WhisperX could not align has null times.
+export interface AlignedWord { text: string; startMs: number | null; endMs: number | null; score: number | null }
+export interface AlignedSegment { startMs: number | null; endMs: number | null; text: string; words: AlignedWord[] }
+export interface WhisperXRecognition { engine: 'whisperx'; version: string; segments: AlignedSegment[] }
 interface Cue { text: string; start: number; end: number }
 export interface TranscriptResult {
     version: 1; fingerprint: string; recipe: string; buildCommit?: string; recognizerVersion?: string; stream: '0:a:0'; model: string;
-    durationMs: number; outcome: 'speech' | 'empty'; recognition?: Whisper; executableSha256?: string;
+    durationMs: number; outcome: 'speech' | 'empty'; recognition?: LegacyRecognition | WhisperXRecognition; executableSha256?: string;
 }
 export function emptyTranscript(fingerprint: string, durationMs: number): TranscriptResult {
-    return { version: 1, fingerprint, recipe, stream: '0:a:0', model: modelDigest, durationMs, outcome: 'empty' };
+    return { version: 1, fingerprint, recipe: whisperxRecipe, stream: '0:a:0', model: whisperxModelDigest, durationMs, outcome: 'empty' };
 }
+const isWhisperX = (recognition: TranscriptResult['recognition']): recognition is WhisperXRecognition =>
+    (recognition as WhisperXRecognition | undefined)?.engine === 'whisperx';
 export function isBracketOnly(text: string): boolean {
     return /^(?:(?:\[[^\[\]]+\]|\([^()]+\))\s*)+$/u.test(text.trim());
 }
-export function alignedCues(json: Whisper, durationMs: number, warnings?: string[]): Cue[] {
+// whisper.cpp transcripts: each token has one DTW time, so a word's start and end are points, not boundaries.
+export function alignedCues(json: LegacyRecognition, durationMs: number, warnings?: string[]): Cue[] {
     if (!Array.isArray(json?.transcription) || !Number.isSafeInteger(durationMs) || durationMs <= 0)
         throw new Error('Invalid recognition result or picture duration.');
     const cues: Cue[] = [];
@@ -99,18 +113,63 @@ export function alignedCues(json: Whisper, durationMs: number, warnings?: string
         }
         if (words.map(word => word.text).join(' ').trim() !== segment.text.trim())
             throw new Error('Aligned tokens cannot reproduce the recognized words.');
-        let group: Cue | undefined;
-        for (const word of words) {
-            const line = group ? group.text + ' ' + word.text : word.text;
-            if (!group || word.start - group.end >= 1250 || [...line].length > 42) {
-                group = { ...word };
-                cues.push(group);
-            } else {
-                group.text = line;
-                group.end = word.end;
-            }
+        groupWords(words, cues);
+    }
+    return finishCues(cues, durationMs, warnings);
+}
+
+// Subtitle cues break at a pause of 1.25 s or at 42 characters.
+function groupWords(words: Cue[], cues: Cue[]) {
+    let group: Cue | undefined;
+    for (const word of words) {
+        const line = group ? group.text + ' ' + word.text : word.text;
+        if (!group || word.start - group.end >= 1250 || [...line].length > 42) {
+            group = { ...word };
+            cues.push(group);
+        } else {
+            group.text = line;
+            group.end = word.end;
         }
     }
+}
+
+const timeOrNull = (value: unknown) => value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
+// WhisperX transcripts: each aligned word has its own start and end. A word without times (WhisperX could
+// not align it, for example a number) joins the timed word before it, or the segment's start when it leads.
+export function whisperxCues(json: WhisperXRecognition, durationMs: number, warnings?: string[]): Cue[] {
+    if (!Array.isArray(json?.segments) || !Number.isSafeInteger(durationMs) || durationMs <= 0)
+        throw new Error('Invalid recognition result or picture duration.');
+    const cues: Cue[] = [];
+    for (const segment of json.segments) {
+        if (typeof segment?.text !== 'string' || !Array.isArray(segment.words) || !timeOrNull(segment.startMs) || !timeOrNull(segment.endMs))
+            throw new Error('Incomplete WhisperX segment.');
+        if (!segment.text.trim() || isBracketOnly(segment.text)) continue;
+        const words: Cue[] = [];
+        let pending = '';
+        for (const word of segment.words) {
+            if (typeof word?.text !== 'string' || !timeOrNull(word.startMs) || !timeOrNull(word.endMs) ||
+                !(word.score === null || (Number.isFinite(word.score) && word.score >= 0 && word.score <= 1)))
+                throw new Error('Invalid WhisperX word.');
+            const text = word.text.trim();
+            if (!text) continue;
+            if (word.startMs === null || word.endMs === null || word.endMs < word.startMs) {
+                const previous = words.at(-1);
+                if (previous) previous.text += ' ' + text; else pending += (pending ? ' ' : '') + text;
+                continue;
+            }
+            words.push({ text: pending ? pending + ' ' + text : text, start: word.startMs, end: word.endMs });
+            pending = '';
+        }
+        // A segment WhisperX could not align keeps only its recognition times.
+        if (pending && !words.length && segment.startMs !== null && segment.endMs !== null && segment.endMs >= segment.startMs)
+            words.push({ text: pending, start: segment.startMs, end: segment.endMs });
+        else if (pending && !words.length) continue;
+        groupWords(words, cues);
+    }
+    return finishCues(cues, durationMs, warnings);
+}
+
+function finishCues(cues: Cue[], durationMs: number, warnings?: string[]): Cue[] {
     // A pause or line break can also split a standalone annotation from dialogue.
     const dialogue: Cue[] = [];
     for (const cue of cues) {
@@ -129,15 +188,26 @@ export function alignedCues(json: Whisper, durationMs: number, warnings?: string
     if (final) dialogue[0].start = Math.max(0, durationMs - 400);
     for (const [index, cue] of dialogue.entries()) {
         cue.end = Math.min(cue.end + 400, dialogue[index + 1]?.start ?? durationMs, durationMs);
-        if (cue.end <= cue.start) throw new Error('Whisper cue alignment falls outside the playable interval.');
+        if (cue.end <= cue.start) throw new Error('Transcript cue alignment falls outside the playable interval.');
     }
-    if (final) warnings?.push('Whisper timed all dialogue at or after the end of the picture. It is shown as a short subtitle ending with the picture.');
+    if (final) warnings?.push('The recognizer timed all dialogue at or after the end of the picture. It is shown as a short subtitle ending with the picture.');
     return dialogue;
 }
-// Recognized words in order, each with Whisper's confidence: the lowest token probability among the
-// word's letter or number tokens, so punctuation does not count. Bracketed annotations are left out.
+// Recognized words in order, each with a confidence from 0 to 1. Bracketed annotations are left out.
+// WhisperX gives each word's alignment score. For whisper.cpp it is the lowest token probability among
+// the word's letter or number tokens, so punctuation does not count.
 export function transcriptWords(transcript: TranscriptResult) {
     const words: { text: string; confidence: number | null }[] = [];
+    if (isWhisperX(transcript.recognition)) {
+        for (const segment of transcript.recognition.segments) {
+            if (typeof segment?.text !== 'string' || isBracketOnly(segment.text) || !Array.isArray(segment.words)) continue;
+            for (const word of segment.words) {
+                const text = typeof word?.text === 'string' ? word.text.trim() : '';
+                if (text) words.push({ text, confidence: typeof word.score === 'number' && Number.isFinite(word.score) ? word.score : null });
+            }
+        }
+        return words;
+    }
     for (const segment of transcript.recognition?.transcription ?? []) {
         if (typeof segment?.text !== 'string' || isBracketOnly(segment.text) || !Array.isArray(segment.tokens)) continue;
         for (const token of segment.tokens) {
@@ -154,16 +224,29 @@ export function transcriptWords(transcript: TranscriptResult) {
     return words;
 }
 
+// Each recognized segment's text and times, whichever recognizer wrote the transcript.
+export function transcriptSegments(transcript: TranscriptResult): { text: string; startMs?: number; endMs?: number }[] {
+    const recognition = transcript.recognition;
+    if (isWhisperX(recognition)) return (recognition.segments ?? []).map(segment => ({ text: segment?.text,
+        startMs: segment?.startMs ?? undefined, endMs: segment?.endMs ?? undefined }));
+    return (recognition?.transcription ?? []).map(segment => ({ text: segment?.text,
+        startMs: Number.isFinite(segment?.offsets?.from) ? segment.offsets!.from : undefined,
+        endMs: Number.isFinite(segment?.offsets?.to) ? segment.offsets!.to : undefined }));
+}
+
 export function validateTranscript(data: TranscriptResult, id: string, warnings?: string[]) {
-    if (data?.fingerprint !== id || data.version !== 1 || data.recipe !== recipe || (data.buildCommit !== undefined && data.buildCommit !== legacyBuildCommit) || data.model !== modelDigest ||
-        data.stream !== '0:a:0' || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0)
+    const legacy = data?.recipe === legacyRecipe;
+    if (data?.fingerprint !== id || data.version !== 1 || data.stream !== '0:a:0' || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0 ||
+        !(legacy ? (data.buildCommit === undefined || data.buildCommit === legacyBuildCommit) && data.model === modelDigest
+            : data.recipe === whisperxRecipe && data.model === whisperxModelDigest && data.buildCommit === undefined))
         throw new Error('Invalid or incompatible Library transcript.');
     if (data.outcome === 'empty' && !data.recognition) return [];
-    if (!['speech', 'empty'].includes(data.outcome) || !data.recognition || !/^[a-f0-9]{64}$/.test(data.executableSha256 ?? ''))
+    if (!['speech', 'empty'].includes(data.outcome) || !data.recognition || (legacy ? !/^[a-f0-9]{64}$/.test(data.executableSha256 ?? '') || isWhisperX(data.recognition)
+        : !isWhisperX(data.recognition) || typeof data.recognition.version !== 'string'))
         throw new Error('Incomplete Library transcript.');
-    const cues = alignedCues(data.recognition, data.durationMs, warnings);
+    const cues = isWhisperX(data.recognition) ? whisperxCues(data.recognition, data.durationMs, warnings) : alignedCues(data.recognition, data.durationMs, warnings);
     // Earlier Workers published standalone sound descriptions as speech.
-    if (data.outcome === 'speech' && !cues.length && data.recognition.transcription.some(segment => isBracketOnly(segment.text))) return cues;
+    if (data.outcome === 'speech' && !cues.length && transcriptSegments(data).some(segment => isBracketOnly(segment.text))) return cues;
     if ((data.outcome === 'speech') !== !!cues.length)
         throw new Error('Published transcript outcome disagrees with the aligned cues.');
     return cues;
@@ -207,50 +290,20 @@ export async function packetPictureInterval(input: string, signal: AbortSignal) 
     return { pictureStart: start, durationSeconds: last - start + lastDuration };
 }
 
-export async function transcribe(input: string, output: string, shot: VideoShot, signal: AbortSignal, progress: (n: number) => void) {
-    const source = await inspectProxySource(input, signal);
-    // Prefer the edited stream interval. A raw last frame can extend past an iPhone movie's edit.
-    const { pictureStart, durationSeconds: duration } = Number.isFinite(source.pictureStart) && source.durationSeconds > 0
-        ? source : await packetPictureInterval(input, signal);
-    const result = emptyTranscript(shot.id, Math.round(duration * 1000));
-    if (!Number.isSafeInteger(result.durationMs) || result.durationMs <= 0) throw new Error('Unknown playable picture duration.');
-    if (!source.hasAudio || source.unresolvedTimecode) {
-        await writeFile(output, JSON.stringify(result), { flag: 'wx' });
-        return;
-    }
-    const { cli, model, missing } = await workerRequirements();
-    if (!cli || missing.length) throw new Error('Missing worker requirements: ' + missing.join(', '));
-    await verifyModel(model, signal);
-    const wav = join(dirname(output), 'audio.wav');
-    const prefix = join(dirname(output), 'recognition');
-    try {
-        await extractPictureAudio(input, wav, pictureStart, Math.round(duration * 16000), signal);
-        progress(15);
-        await recognizeAudio(wav, result, prefix, cli, model, signal);
+// Recognize a 16 kHz mono WAV with WhisperX. The script writes its JSON to output, which the caller's scratch folder owns.
+export async function recognizeAudio(wav: string, result: TranscriptResult, output: string, worker: WhisperXWorker, signal: AbortSignal) {
+    await execute(worker.python, ['-I', worker.script, worker.home, wav, output],
+        { signal, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PYTHONWARNINGS: 'ignore', TOKENIZERS_PARALLELISM: 'false' } }).catch(error => {
         signal.throwIfAborted();
-        const json = JSON.stringify(result);
-        if (Buffer.byteLength(json) > transcriptSizeLimit) throw new Error('Library transcript exceeds the supported size.');
-        await writeFile(output, json, { flag: 'wx' });
-        progress(99);
-    } finally {
-        for (const file of [wav, prefix + '.json', prefix + '.srt'])
-            await unlink(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    }
-}
-
-export async function recognizeAudio(wav: string, result: TranscriptResult, prefix: string, cli: string, model: string, signal: AbortSignal) {
-    const executableSha256 = await digest(cli, signal);
-    // Older CLIs lack --version. The executable digest identifies those builds too.
-    const version = await execute(cli, ['--version'], { signal, timeout: 5000 }).catch(() => undefined);
-    signal.throwIfAborted();
-    result.recognizerVersion = /whisper\.cpp version:\s*([\w.+-]+)/i.exec((version?.stdout ?? '') + (version?.stderr ?? ''))?.[1];
-    await execute(cli, ['-m', model, '-f', wav, '-ng', '-t', '4', '-l', 'en', '-ml', '64', '-sow', '-dtw', 'small.en',
-        '-nfa', '-np', '-ojf', '-osrt', '-of', prefix], { signal, maxBuffer: 32 * 1024 * 1024 });
-    if ((await stat(prefix + '.json')).size > transcriptSizeLimit) throw new Error('Whisper JSON exceeds the supported transcript size.');
-    const recognition: Whisper = JSON.parse(await readFile(prefix + '.json', 'utf8'));
+        const detail = String(error.stderr ?? '').trim().split('\n').filter(line => !/warn/i.test(line)).at(-1);
+        throw new Error('WhisperX transcription failed: ' + (detail || error.message));
+    });
+    if ((await stat(output)).size > transcriptSizeLimit) throw new Error('WhisperX output exceeds the supported transcript size.');
+    const recognition: WhisperXRecognition = JSON.parse(await readFile(output, 'utf8'));
+    if (!isWhisperX(recognition) || typeof recognition.version !== 'string') throw new Error('Unexpected WhisperX output.');
     result.recognition = recognition;
-    if (alignedCues(recognition, result.durationMs).length) result.outcome = 'speech';
-    result.executableSha256 = executableSha256;
+    result.recognizerVersion = 'whisperx ' + recognition.version;
+    if (whisperxCues(recognition, result.durationMs).length) result.outcome = 'speech';
 }
 
 export function formatTranscript(cues: Cue[], start?: string, rate?: string) {

@@ -34,9 +34,10 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await fs.writeFile(join(library, `${id}.metadata.json`), JSON.stringify(metadata));
             await fs.copyFile(fixtureSources[ids.indexOf(id)].path, join(library, `${id}.source.mp4`));
             const result = loaded.exports.emptyTranscript(id, 100);
-            if (id === ids[0]) Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
-                recognition: { transcription: [{ text: 'Hello', tokens: [{ text: ' Hello', t_dtw: 1 }] }] } });
-            else Object.assign(result, { outcome: 'speech', executableSha256: 'a'.repeat(64),
+            // A WhisperX transcript beside one that whisper.cpp made before 0.15.
+            if (id === ids[0]) Object.assign(result, { outcome: 'speech', recognizerVersion: 'whisperx 3.8.6', recognition: { engine: 'whisperx', version: '3.8.6',
+                segments: [{ startMs: 10, endMs: 60, text: 'Hello', words: [{ text: 'Hello', startMs: 10, endMs: 60, score: 0.9 }] }] } });
+            else Object.assign(result, { recipe: 'small.en-dtw-v1', model: 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d', outcome: 'speech', executableSha256: 'a'.repeat(64),
                 recognition: { transcription: [{ text: '[BLANK_AUDIO]', tokens: [{ text: ' [BLANK_AUDIO]', t_dtw: 1 }] }] } });
             await fs.writeFile(join(library, id + '.transcript.json'), JSON.stringify(result));
             // The first clip has a playable proxy, so its frame images can be extracted.

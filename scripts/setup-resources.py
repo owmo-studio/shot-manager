@@ -45,39 +45,83 @@ def sha256(path):
     return digest.hexdigest()
 
 
+# whisper.cpp small.en transcribed dialogue before 0.15. Its model is now obsolete and setup removes it.
 WHISPER_FILENAME = 'ggml-small.en.bin'
 
+# WhisperX: faster-whisper small.en recognition with wav2vec2 forced alignment for word start and end times.
+# Setup gives it its own pinned Python and packages inside the Resources folder, so the Worker never depends on
+# the Mac's own Python. Changing a pin below or in whisperx-requirements.txt needs a new WHISPERX_RECIPE.
+WHISPERX_RECIPE = 'whisperx-small.en-v1'
+WHISPERX_PYTHON = '3.12.16'
+WHISPERX_REQUIREMENTS = Path(__file__).resolve().with_name('whisperx-requirements.txt')
+WHISPERX_MODEL_FILES = {
+    'faster-whisper-small.en': ('https://huggingface.co/Systran/faster-whisper-small.en/resolve/d1d751a5f8271d482d14ca55d9e2deeebbae577f/', {
+        'config.json': '666a9605530ac1f61fa8177f3702b4dacec9966749e42610839fcc32661d5fae',
+        'model.bin': '62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a',
+        'tokenizer.json': '929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df',
+        'vocabulary.txt': 'ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf',
+    }),
+    # torchaudio's WAV2VEC2_ASR_BASE_960H bundle, which WhisperX uses to align English.
+    'torch': ('https://download.pytorch.org/torchaudio/models/', {
+        'wav2vec2_fairseq_base_ls960_asr_ls960.pth': '488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d',
+    }),
+}
 
-def install_small_en(folder):
-    name = WHISPER_FILENAME
-    expected = 'c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d'
 
-    target = folder / name
+def install_verified(url, target, expected):
     if target.exists() or target.is_symlink():
-        if target.is_file() and sha256(target) == expected:
-            print(f'Already installed: {target}')
+        if target.is_file() and not target.is_symlink() and sha256(target) == expected:
             return
-        raise SystemExit(f'Unexpected file at {target}. Move it aside before installing the model.')
-
-    folder.mkdir(parents=True, exist_ok=True)
-    previous = Path.home() / 'Library/Application Support/Shot Manager/Whisper' / name
-    with NamedTemporaryFile(dir=folder) as temporary:
-        if previous.is_file() and sha256(previous) == expected:
-            print('Reusing the verified model from the earlier worker setup.')
-            with previous.open('rb') as source:
-                shutil.copyfileobj(source, temporary)
-            temporary.flush()
-        else:
-            subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', temporary.name,
-                            f'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{name}'], check=True)
+        raise SystemExit(f'Unexpected file at {target}. Move it aside before installing.')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent) as temporary:
+        subprocess.run(['curl', '--fail', '--location', '--retry', '2', '--output', temporary.name, url], check=True)
         if sha256(Path(temporary.name)) != expected:
-            raise SystemExit('Model checksum verification failed.')
+            raise SystemExit(f'Checksum verification failed for {url}.')
         try:
             os.link(temporary.name, target)
         except FileExistsError:
             if not target.is_file() or sha256(target) != expected:
                 raise SystemExit(f'Another file appeared at {target} during setup.')
-    print(f'Installed: {target}')
+
+
+def install_whisperx(folder):
+    if folder.is_symlink():
+        raise SystemExit(f'{folder} is a link. Move it aside before installing WhisperX.')
+    python_home = folder / 'python'
+    venv = folder / 'venv'
+    configuration = venv / 'pyvenv.cfg'
+    if (venv.exists() or venv.is_symlink()) and not configuration.is_file():
+        raise SystemExit(f'Unexpected item at {venv}. Move it aside before installing WhisperX.')
+    uv = shutil.which('uv')
+    if not uv:
+        raise SystemExit('Install uv with brew install uv, then run setup again.')
+    folder.mkdir(parents=True, exist_ok=True)
+    record = folder / 'installed.json'
+    # The record marks a finished install. Remove it first, so an interrupted setup reads as missing.
+    record.unlink(missing_ok=True)
+    env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(python_home), UV_NO_CONFIG='1', UV_PYTHON_DOWNLOADS='automatic')
+    if configuration.is_file():
+        home = re.search(r'^home\s*=\s*(.+)$', configuration.read_text(), re.MULTILINE)
+        interpreter = Path(home[1].strip()) if home else None
+        if venv.is_symlink() or not interpreter or not interpreter.is_relative_to(python_home) or f'python{WHISPERX_PYTHON[:4]}' not in \
+                {path.name for path in (venv / 'bin').iterdir()}:
+            print(f'Replacing the WhisperX environment at {venv}, which uses another Python.')
+            shutil.rmtree(venv)
+    if not venv.exists():
+        subprocess.run([uv, 'venv', '--quiet', '--managed-python', '--python', WHISPERX_PYTHON, str(venv)], env=env, check=True)
+    subprocess.run([uv, 'pip', 'sync', '--quiet', '--python', str(venv / 'bin/python'), '--require-hashes', str(WHISPERX_REQUIREMENTS)],
+                   env=env, check=True)
+    for directory, (base, files) in WHISPERX_MODEL_FILES.items():
+        for name, expected in files.items():
+            install_verified(base + name, folder / 'models' / directory / name, expected)
+    version = subprocess.run([str(venv / 'bin/python'), '-c', 'from importlib import metadata; print(metadata.version("whisperx"))'],
+                             env=env, check=True, capture_output=True, text=True).stdout.strip()
+    with NamedTemporaryFile(mode='w', dir=folder, delete=False) as temporary:
+        json.dump({'recipe': WHISPERX_RECIPE, 'python': WHISPERX_PYTHON, 'whisperx': version,
+                   'requirementsSha256': sha256(WHISPERX_REQUIREMENTS)}, temporary)
+    os.replace(temporary.name, record)
+    print(f'Installed: WhisperX {version} in {folder}')
 
 
 def install_ollama_model(folder, model):
@@ -171,16 +215,23 @@ def install_sony_lut(folder):
 
 
 def prune_worker_models(resources):
-    for name in {*worker_models.values(), 'YAMNet'}:
+    # The WhisperX environment links its interpreter on purpose, so only the retired and Ollama stores are checked.
+    for name in ('Whisper', 'Ollama', 'YAMNet'):
         folder = resources / name
         if resources.is_symlink() or folder.is_symlink() or any(path.is_symlink() for path in folder.rglob('*')):
             print(f'Skipped model cleanup because {folder} uses linked storage.')
             return
+    # WhisperX replaced whisper.cpp in 0.15, so every whisper.cpp model is obsolete.
     whisper = resources / 'Whisper'
     for path in sorted(whisper.glob('ggml-*.bin')):
-        if path.name.casefold() != WHISPER_FILENAME.casefold() and path.is_file():
+        if path.is_file():
             path.unlink()
             print(f'Removed obsolete Whisper model: {path}')
+    try:
+        whisper.rmdir()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+            raise
 
     yamnet = resources / 'YAMNet'
     for version in sorted(yamnet.iterdir()) if yamnet.is_dir() else []:
@@ -231,7 +282,7 @@ def prune_worker_models(resources):
                 print(f'Removed obsolete Ollama model: {model}')
 
 
-worker_models = {'small.en': 'Whisper', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
+worker_models = {'whisperx': 'WhisperX', 'qwen3:4b-instruct': 'Ollama', 'qwen3-vl:4b-instruct': 'Ollama'}
 
 
 def setup_worker(resources):
@@ -257,8 +308,8 @@ def setup_worker(resources):
 
 
 def install_resource(folder, resource):
-    if resource == 'small.en':
-        install_small_en(folder)
+    if resource == 'whisperx':
+        install_whisperx(folder)
     elif resource == 'sony-lut':
         install_sony_lut(folder)
     else:
