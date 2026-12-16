@@ -2,6 +2,13 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.15.0 - 2026-12-15
+
+- **Dialogue is transcribed with WhisperX, so every word has a real start and end.** whisper.cpp gave each word a single time, about 140 ms late on average, with no end. WhisperX runs Whisper small.en and then aligns each word to the audio. On five Library clips, 79% of word starts landed within 100 ms of the audio (35% before), and transcript accuracy stayed about the same. New transcripts list each word's `startMs`, `endMs` and alignment score in `Context/Transcripts/`. The inspector's word confidence is now that alignment score.
+- **Digest sentences end on their last word.** For WhisperX clips, `dialogue` sentence ends and end timecodes come from the last word's aligned end instead of a 400 ms subtitle tail, so the gap to the next sentence is the actual pause. Subtitles keep the tail for readability.
+- **Worker setup installs WhisperX into its own folder.** `setup-resources.py worker` puts a pinned Python 3.12, hash-pinned packages and checksummed models into `Resources/WhisperX/` (about 1.8 GB), and the Worker always runs WhisperX from there, never from the Mac's own Python. Homebrew now needs `brew install ffmpeg uv ollama`; whisper.cpp is no longer used, and a full setup removes its old model. Run Worker setup again after updating.
+- Clips transcribed by 0.14.0 or earlier keep their whisper.cpp transcripts and still export. Rebuild their **Analysis** to get WhisperX word timing.
+
 ## 0.14.0 - 2026-12-14
 
 - **Each frame gets a shot type instead of free-text framing and angle.** Analysis now labels every sampled frame as one of eight types, judged from the picture alone: **talking** (speaking to camera, looking into the lens, selfies included), **action** (doing something, not addressing camera), **person** (in the scene, looking away, not clearly doing a task), **overhead** (straight down at a surface), **pov** (what the person sees, hands in frame from the bottom), **detail** (no person: an object, animal or the space), **screen** (a monitor, phone or display fills the frame) and **unusable** (blurry, mid-whip, lens covered or badly exposed). The vision prompt gives each type a one-line cue. Shot size (close, medium, wide) is no longer asked for, because the model answered "medium" for most frames.
