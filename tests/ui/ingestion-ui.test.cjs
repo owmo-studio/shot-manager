@@ -54,6 +54,7 @@ if (!process.versions.electron) {
 } else {
     const assert = require("node:assert/strict");
     const electron = require("electron");
+    require("../offscreen.cjs")(electron);
     const { app } = electron;
     const root = process.env.SHOT_MANAGER_INGEST_UI_ROOT;
     if (!root) throw new Error("Missing isolated profile");
