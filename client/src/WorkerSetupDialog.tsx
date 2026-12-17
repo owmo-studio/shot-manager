@@ -20,10 +20,10 @@ export function WorkerSetupDialog({ commands, pythonFallback, onClose }: WorkerS
 
     return <ModalDialog title="Worker setup" titleId="worker-setup-title" role="alertdialog" busy={false}
         onCancel={onClose} width="w-[min(560px,90vw)]">
-        <p className="mt-3 text-sm leading-6 text-zinc-300">Tools are missing. Run these in Terminal, then turn Worker Mode on again.</p>
+        <p className="mt-3 text-sm leading-6 text-zinc-300">Required tools or models are missing. Run these commands in Terminal, then turn Worker Mode on again.</p>
         <div className="mt-4 space-y-2">
             {[...commands, ...(pythonFallback ?? [])].map((command, index) => <Fragment key={command}>
-                {index === commands.length && <p className="pt-2 text-sm text-zinc-300">No working Python? Use this Homebrew version.</p>}
+                {index === commands.length && <p className="pt-2 text-sm text-zinc-300">Python check failed. If you need a working Python, use this Homebrew alternative.</p>}
                 <div className="flex items-start gap-2 rounded-lg border border-white/10 bg-zinc-950/60 p-3">
                 <pre className="min-w-0 flex-1 select-text whitespace-pre-wrap break-all text-xs leading-5"><code>{command}</code></pre>
                 <button type="button" aria-label={`Copy command ${index + 1}`} title={copied === index ? 'Copied' : 'Copy command'}

@@ -2,7 +2,7 @@ import { useClipView } from "./ClipViewContext";
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ShotCollection, VideoShot } from '../../shared/shots';
-import { offeredFor, emptyVocabulary, normalizeBrand, normalizeOption, withOptionDefaults, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
+import { brandKey, offeredFor, emptyVocabulary, normalizeBrand, normalizeOption, withOptionDefaults, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
 import type { OrganizationAction, TagField, TagVocabulary } from '../../shared/organization';
 import { ClearOrganizationButton } from './ClearOrganizationButton';
 import { RevertOrganizationButton } from './RevertOrganizationButton';
@@ -34,10 +34,11 @@ function diffClass(changed: boolean) {
     return changed ? ' rounded-md p-1 -m-1 ring-1 ring-amber-400/50 bg-amber-400/5' : '';
 }
 
-function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
+function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
     field: TagField; shots: VideoShot[]; vocabulary: string[]; disabled: boolean;
     submit: (action: OrganizationAction) => void;
     // A short marker shown after a value, such as a Brand's key.
+    badge?: (value: string) => string | undefined;
 }) {
     const single = field !== 'tags';
     const [query, setQuery] = useState('');
@@ -88,6 +89,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
             title={partial ? `${count} selected ${count === 1 ? 'shot' : 'shots'}` : 'Shared by all selected shots'}
             className={`inline-flex max-w-full items-center gap-1 text-zinc-300 ${single ? 'text-xs' : `rounded-md border px-2 py-1 text-[11px] ${partial ? 'border-dashed border-white/25' : 'border-white/15 bg-white/8'} ${selectedTag === tag && focused && !disabled ? 'ring-1 ring-blue-300 bg-blue-400/15 text-blue-100' : ''}`}`}>
             <span className={single ? 'min-w-0 truncate' : 'min-w-0 break-all'} title={tag}>{tag}</span>
+            {badge?.(tag) && <span data-brand-key className="shrink-0 rounded bg-white/8 px-1 font-mono text-[10px] text-zinc-400">{badge(tag)}</span>}
             {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}</span>}
             {!single && <button type="button" disabled={disabled} aria-label={`Remove tag ${tag}`}
                 title="Remove from selected shots" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
@@ -161,10 +163,11 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                         onMouseEnter={() => { setHighlight(index); setOptionChosen(true); }}
                         className={`flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-zinc-300 ${index === active ? 'bg-white/10' : 'hover:bg-white/5'}`}>
                         <span className="min-w-0 flex-1 break-all">{option.create ? `Add “${option.tag}”` : option.tag}</span>
+                        {!option.create && badge?.(option.tag) && <span className="font-mono text-[10px] text-zinc-500">{badge(option.tag)}</span>}
                         {counts.get(option.tag) === shots.length ? <span aria-hidden="true" className="text-zinc-400">✓</span> : counts.has(option.tag) ? <span className="text-[10px] text-zinc-500">{counts.get(option.tag)}</span> : null}
                     </button>
                 </li>)}
-                {!options.length && <li className="px-2 py-2 text-xs text-zinc-500">{query ? 'No matches' : single ? 'Type to add' : 'Type to add'}</li>}
+                {!options.length && <li className="px-2 py-2 text-xs text-zinc-500">{query ? 'No matches' : single ? 'No options yet — type to add one' : 'No tags yet — type to add one'}</li>}
             </ul>
         </div>}
         {selectedTag && focused && !disabled && counts.has(selectedTag) && <span role="status" className="sr-only">{selectedTag} selected. Press Backspace to remove or Escape to cancel.</span>}
@@ -266,7 +269,8 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
     return <div className="attribute-fields flex flex-1 flex-col gap-2">
         <fieldset disabled={disabled} className={`flex min-w-0 flex-col gap-2.5 ${disabled ? 'opacity-50' : ''}`}>
             <div className="grid grid-cols-3 gap-2" data-brand-row>{(['brand', 'series', 'production'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots}
-                vocabulary={linkedOptions(field, shots, vocabulary)} disabled={disabled} submit={action => void submit(action)} />)}</div>
+                vocabulary={linkedOptions(field, shots, vocabulary)} disabled={disabled} submit={action => void submit(action)}
+                badge={field === 'brand' ? value => brandKey(value) ?? undefined : undefined} />)}</div>
             <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
                 flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="scene" data-library-diff={libraryAttributeChanged(shots, 'scene') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'scene'))}`}>
@@ -276,7 +280,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
                 <input aria-label="Scene" type="text" autoComplete="off" maxLength={SCENE_MAX_LENGTH} value={scene}
                     aria-describedby={sceneHintId} aria-invalid={!!sceneError}
                     title="A short sentence. Letters, numbers, spaces, apostrophes, commas, periods, and hyphens."
-                    placeholder={mixedScene ? 'Mixed: typing replaces all' : shots.length ? 'Describe the shot…' : ''}
+                    placeholder={mixedScene ? 'Mixed scenes — typing replaces selected values' : shots.length ? 'Describe the shot…' : ''}
                     onBlur={() => { setScene(normalizeScene(scene)); setSceneError(null); void api.flushOrganizationText().catch(() => undefined); }}
                     onChange={event => {
                         const value = event.target.value.normalize('NFC').replace(/[‘’]/g, "'").replace(/[–—]/g, '-');

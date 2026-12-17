@@ -202,7 +202,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                 (optionsSaved ? "Options were saved. Location changes could not be saved: " : "") +
                     errorMessage(
                         error,
-                        "Could not save. Wait for scans to finish, then Save again.",
+                        "Could not save changes. Wait for any scans to finish, then Save again to review.",
                     ),
             );
         } finally {

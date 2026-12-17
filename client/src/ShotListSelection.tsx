@@ -47,11 +47,11 @@ export function ShotListSelection({ shots, visibleIds, enabled, onSelect }: {
         {outcome && <ModalDialog titleId="shot-list-title" title="Shots selected from Shot List" busy={false} width="w-[min(520px,90vw)]" onCancel={() => setOutcome(null)}>
             <p className="mt-4 text-sm text-zinc-300">
                 Selected {outcome.selected} {outcome.selected === 1 ? 'shot' : 'shots'} from {outcome.name}.
-                
+                {outcome.selected > 0 && ' Export now copies media for just these shots.'}
             </p>
-            {outcome.hidden > 0 && <p className="mt-3 text-sm text-amber-300">{outcome.hidden} hidden by filters, not selected.</p>}
+            {outcome.hidden > 0 && <p className="mt-3 text-sm text-amber-300">{outcome.hidden} {outcome.hidden === 1 ? 'shot is' : 'shots are'} hidden by the current filters and {outcome.hidden === 1 ? 'was' : 'were'} not selected. Clear the filters and select by Shot List again to include {outcome.hidden === 1 ? 'it' : 'them'}.</p>}
             {outcome.missing.length > 0 && <p className="mt-3 text-sm text-amber-300">Not in the Library: {outcome.missing.map(short).join(', ')}</p>}
-            {outcome.ambiguous.length > 0 && <p className="mt-3 text-sm text-amber-300">Ambiguous, use longer fingerprints: {outcome.ambiguous.join(', ')}</p>}
+            {outcome.ambiguous.length > 0 && <p className="mt-3 text-sm text-amber-300">Matches more than one shot, so use a longer fingerprint: {outcome.ambiguous.join(', ')}</p>}
             <div className="mt-5 flex justify-end">
                 <button autoFocus className={outcome.selected ? primaryButton : secondaryButton} onClick={() => setOutcome(null)}>OK</button>
             </div>
