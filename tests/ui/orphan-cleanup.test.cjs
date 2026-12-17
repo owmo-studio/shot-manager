@@ -20,6 +20,7 @@ if (!process.versions.electron) {
 } else {
     const assert = require('node:assert/strict');
     const electron = require('electron');
+    require('../offscreen.cjs')(electron);
     const { app, Menu } = electron;
     const root = process.env.SHOT_MANAGER_ORPHAN_TEST_ROOT;
     if (!root) throw new Error('Missing isolated test directory');

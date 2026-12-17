@@ -15,6 +15,7 @@ if (!process.versions.electron) {
     }
 } else {
     const { app, BrowserWindow, ipcMain, protocol } = require("electron");
+    require("../offscreen.cjs")(require("electron"));
     const assert = require("node:assert/strict");
     const { mkdtemp, writeFile, rm } = require("node:fs/promises");
     const { tmpdir } = require("node:os");
