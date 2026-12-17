@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.3 - 2026-12-17
+
+- **Agent Context exports no longer ask for a Shot List.** The digest drops its `shot-list.json` instructions, since agents now read media straight from the NAS. A file an agent writes into the Context folder is still left alone.
+- **Advanced → Select by Shot List is removed.** Advanced → Export Agent Context stays.
+
 ## 0.19.2 - 2026-12-17
 
 - Dropdowns draw their own chevron, inset from the right edge to match the other field controls.

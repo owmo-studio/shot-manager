@@ -638,19 +638,17 @@ if (!process.versions.electron) {
             assert.ok(manifest.includes(`\r\n${exportBase}.mp4,`),'CSV matches exported media filename');
             // Advanced → Export Agent Context opens the same dialog for the selection in Context mode, writing the agent files straight into the folder.
             const advanced=electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
-            const agentContextItem=advanced.getMenuItemById('export-agent-context'), shotListItem=advanced.getMenuItemById('select-by-shot-list');
-            assert.equal(agentContextItem.label,'Export Agent Context'); assert.equal(shotListItem.label,'Select by Shot List');
-            assert.equal(await js(`!!document.querySelector('[aria-label="Import Shot List"]')`),false,'Select by Shot List replaces the Library button');
-            await until(()=>agentContextItem.enabled && shotListItem.enabled,'A Library selection enables the Advanced Library items');
+            const agentContextItem=advanced.getMenuItemById('export-agent-context');
+            assert.equal(agentContextItem.label,'Export Agent Context'); assert.equal(advanced.getMenuItemById('select-by-shot-list'),null,'Select by Shot List is gone');
+            await until(()=>agentContextItem.enabled,'A Library selection enables Export Agent Context');
             const agentContextFolder=join(root,'agent-context'); fs.mkdirSync(agentContextFolder);
-            const shotListFile=join(root,'picks.json'); fs.writeFileSync(shotListFile,JSON.stringify({shots:[publishedId.slice(0,8)]}));
             const pickers=wrapped.dialog;
             agentContextItem.click(agentContextItem,window);
             await until(()=>js(`document.getElementById('sync-title')?.textContent==='Ready to Export Agent Context?' && document.querySelector('dialog[open]').textContent.includes('holds an Export with media')`),'Agent Context refuses the folder with media');
             assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('No media.')`),'The dialog states it exports no media');
             assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('Change Destination')`),'A refused folder still counts as chosen');
             assert.equal(await js(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`),0,'Agent Context has no checkbox either');
-            await until(()=>!agentContextItem.enabled && !shotListItem.enabled,'Advanced Library items wait while the dialog is open');
+            await until(()=>!agentContextItem.enabled,'Export Agent Context waits while the dialog is open');
             wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Choose Export Destination'?{canceled:false,filePaths:[agentContextFolder]}:pickers.showOpenDialog(owner,options)};
             await click('Change Destination');
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && Array.from(document.querySelectorAll('dialog[open] button')).find(el=>el.textContent.trim()==='Export Agent Context')?.disabled===false`),'Agent Context plan ready');
@@ -658,13 +656,6 @@ if (!process.versions.electron) {
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'digest.json')),'Agent Context export completes');
             assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Transcripts','Visual','digest.json'],'Agent Context copies no media and adds no Context/ folder');
             assert.equal(JSON.parse(fs.readFileSync(join(agentContextFolder,'digest.json'),'utf8')).contents,'context');
-            // Advanced → Select by Shot List only reads the picked file and selects its shots.
-            wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Select by Shot List'?{canceled:false,filePaths:[shotListFile]}:pickers.showOpenDialog(owner,options)};
-            await until(()=>shotListItem.enabled,'Select by Shot List is available again');
-            shotListItem.click(shotListItem,window);
-            await until(()=>js(`document.getElementById('shot-list-title')?.textContent==='Shots selected from Shot List' && document.querySelector('dialog[open]').textContent.includes('Selected 1 shot from picks.json')`),'Select by Shot List reports the selection');
-            await click('OK');
-            assert.equal(fs.readFileSync(shotListFile,'utf8'),JSON.stringify({shots:[publishedId.slice(0,8)]}),'The Shot List is never written');
             wrapped.dialog=pickers;
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'scene',operation:'set',value:'Pending Export test'})`);
             await click('Export');

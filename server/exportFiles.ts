@@ -17,7 +17,6 @@ export const contextFiles = (root: ContextRoot) => ({
     transcripts: `${root}Transcripts`,
     frames: (id: string) => `${root}Frames/${id}`,
     visual: (id: string) => `${root}Visual/${id}.json`,
-    shotList: `${root}shot-list.json`,
 });
 // Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/.
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.

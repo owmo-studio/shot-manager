@@ -22,7 +22,6 @@ import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
 import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
 import { CommitControls } from "./CommitControls";
-import { ShotListSelection } from "./ShotListSelection";
 import { ExportDialog } from "./SyncButton";
 import { useWorkStatus } from "./useWorkStatus";
 import { latestTransferFailures, ShotGrid } from "./ShotGrid";
@@ -169,7 +168,7 @@ function App() {
     const [orphanCleanupOpen, setOrphanCleanupOpen] = useState(false);
     useEffect(() => window.desktop.onOrphanCleanupRequested(() => setOrphanCleanupOpen(true)), []);
     const [clipAction, setClipAction] = useState<{ kind: 'eject' | StopScope; shots: VideoShot[] } | null>(null);
-    // Advanced → Select by Shot List and Export Agent Context act on the Library tab, so they wait while its dialogs are open.
+    // Advanced → Export Agent Context acts on the Library tab, so it waits while its dialogs are open.
     const libraryMenuAvailable = tab === 'library' && status.state === 'connected' &&
         !agentContextShots && !deleteTargets && !reprocessIds && !orphanCleanupOpen && !clipAction;
     // Export Agent Context opens the Export dialog for the selected Library shots, writing only the agent files.
@@ -546,9 +545,6 @@ function App() {
             {reprocessIds && <ReprocessDialog ids={reprocessIds} onClose={() => setReprocessIds(null)} />}
             {orphanCleanupOpen && <OrphanCleanupDialog onClose={() => setOrphanCleanupOpen(false)} />}
             {agentContextShots && <ExportDialog shots={agentContextShots} contents="context" onClose={() => setAgentContextShots(null)} />}
-            <ShotListSelection shots={libraryCollection.shots} visibleIds={libraryVisible.shots.map(shot => shot.id)}
-                enabled={libraryMenuAvailable && libraryCollection.shots.length > 0}
-                onSelect={ids => { keyboardNavigation.current = false; librarySelection.dispatch({ type: 'replace', ids, orderedIds: orderedShots(libraryVisible.shots, newestFirst).map(shot => shot.id) }); }} />
             {clipAction && <ClipActionDialog key={clipAction.kind} action={clipAction.kind} shots={clipAction.shots} busy={clipActionBusy} error={clipActionError}
                 onCancel={() => { if (!clipActionBusy) setClipAction(null); }}
                 onConfirm={() => void confirmClipAction()} />}

@@ -1,4 +1,4 @@
-// Export Agent Context and Select by Shot List: synthetic flat Libraries and disposable destinations only; never user settings.
+// Export Agent Context: synthetic flat Libraries and disposable destinations only; never user settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
@@ -10,7 +10,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
     let queue, catalogue, scanner;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts','shared/shotList.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
+        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
@@ -90,11 +90,9 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let digest = await readDigest(contextFolder);
         assert.equal(digest.contents, 'context');
         assert.match(digest.readingOrder.join('\n'), /no media was copied/);
-        assert.match(digest.conventions.shotList, /^shot-list\.json is how/);
+        assert.doesNotMatch(JSON.stringify(digest), /shot-list|Shot List/, 'The digest asks for no Shot List');
         assert.doesNotMatch(JSON.stringify([digest.readingOrder, digest.conventions]), /Context\//, 'The text names paths as they are in this folder');
         assert.match(digest.conventions.paths, /the folder that holds digest\.json/);
-        assert.match(digest.conventions.shotList, /Select by Shot List/, 'The digest names the menu item that reads the Shot List');
-        assert.doesNotMatch(JSON.stringify(digest), /Import Shot List/);
         assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort());
         assert.deepEqual(digest.clips[ids[0]].paths, { media: null, proxy: null, subtitles: null, transcript: `Transcripts/${ids[0]}.json`, thumbnail: `Frames/${ids[0]}/thumb.jpg`, visual: `Visual/${ids[0]}.json` });
         assert.deepEqual(await fs.readFile(join(contextFolder, 'Transcripts', `${ids[0]}.json`)), original.get(`${ids[0]}.transcript.json`));
@@ -103,14 +101,14 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.doesNotMatch(digest.clips[ids[0]].warnings.join('\n'), /subtitle/, 'No subtitle warning where subtitles are never written');
 
         // Exporting one clip again keeps the other clips, whose media was never copied.
-        await fs.writeFile(join(contextFolder, 'shot-list.json'), JSON.stringify({ shots: [ids[0]] }));
+        await fs.writeFile(join(contextFolder, 'script.md'), 'Draft');
         review = await exportTo(contextFolder, [ids[0]], 'context');
         assert.equal(review.clips[0].mode, 'replace');
         digest = await readDigest(contextFolder);
         assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort(), 'A Context export never drops clips for missing media');
         assert.ok(await exists(join(contextFolder, 'Transcripts', `${ids[1]}.json`)), "Other clips' transcripts are kept");
-        assert.ok(await exists(join(contextFolder, 'shot-list.json')), 'The Shot List is never removed');
-        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json', 'shot-list.json']);
+        assert.ok(await exists(join(contextFolder, 'script.md')), 'A file the agent wrote is never removed');
+        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json', 'script.md']);
 
         // A clip whose transcript was removed from a Context export is dropped, as missing media drops one in a full export.
         await fs.unlink(join(contextFolder, 'Transcripts', `${ids[1]}.json`));
@@ -130,7 +128,6 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readdir(olderFolder), ['Context'], 'Nothing is written beside Context/');
         digest = await readDigest(olderFolder, true);
         assert.equal(digest.clips[ids[0]].paths.transcript, `Context/Transcripts/${ids[0]}.json`);
-        assert.match(digest.conventions.shotList, /^Context\/shot-list\.json is how/);
 
         // The two kinds never share a folder.
         let choice = await sync.choose(contextFolder);
@@ -184,16 +181,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.match(digest.warnings.join('\n'), /^Failed .*: Synthetic transfer failure\. It is not in this export\.$/m);
         for (const [name, bytes] of original) assert.deepEqual(await fs.readFile(join(library, name)), bytes, 'Library remains unchanged');
 
-        // Shot List parsing and matching.
-        const { parseShotList, matchShotList } = loaded.exports;
-        assert.deepEqual(parseShotList(JSON.stringify({ shots: [ids[0], { id: ids[1].slice(0, 8).toUpperCase() }, ids[0], 'not-a-clip'] })), [ids[0], ids[1].slice(0, 8)], 'Order kept, duplicates and non-fingerprints dropped');
-        assert.deepEqual(parseShotList(JSON.stringify([ids[1]])), [ids[1]]);
-        assert.deepEqual(parseShotList(`Scene 1: ${ids[1].slice(0, 8)} then\n${ids[0]}`), [ids[1].slice(0, 8), ids[0]], 'Plain text works too');
-        assert.throws(() => parseShotList(JSON.stringify({ picks: [] })), /"shots" list/);
-        const match = matchShotList([ids[0].slice(0, 8), 'ffffffff', ids[1]], ids);
-        assert.deepEqual(match, { ids: [ids[0], ids[1]], missing: ['ffffffff'], ambiguous: [] });
-        assert.deepEqual(matchShotList(['abcdef12'], ['abcdef1200', 'abcdef1299']).ambiguous, ['abcdef12']);
-        console.log('PASS: Context exports write straight into the chosen folder, update older Context/ folders in place, keep clips without media, drop clips whose transcript is gone, never share a folder with full exports, and Shot Lists match full or prefix fingerprints.');
+        console.log('PASS: Context exports write straight into the chosen folder, update older Context/ folders in place, keep clips without media, drop clips whose transcript is gone and never share a folder with full exports.');
     } finally {
         await queue?.close(); await catalogue?.close(); await scanner?.close(); await fs.rm(root, { recursive: true, force: true });
     }

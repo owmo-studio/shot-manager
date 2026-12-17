@@ -1,4 +1,4 @@
-// Agent digest takes, timecodes, failed clips, silence markers and Shot List ranges, from synthetic entries only.
+// Agent digest takes, timecodes, failed clips, and silence markers, from synthetic entries only.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { join } = require('node:path');
@@ -8,7 +8,7 @@ const { tmpdir } = require('node:os');
     const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'shot-digest-check-')));
     try {
         const entry = join(root, 'fixture.ts');
-        await fs.writeFile(entry, ['server/agentDigest.ts', 'server/transcript.ts', 'server/sourceTimecode.ts', 'shared/shotList.ts']
+        await fs.writeFile(entry, ['server/agentDigest.ts', 'server/transcript.ts', 'server/sourceTimecode.ts']
             .map(file => `export * from ${JSON.stringify(join(__dirname, '..', file))};`).join('\n'));
         const { build } = await import('vite');
         const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false,
@@ -16,7 +16,7 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, parseShotList, visualSpans, visualDocument, sameView } = loaded.exports;
+        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView } = loaded.exports;
 
         const exportedAt = '2026-12-13T00:00:00Z';
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
@@ -155,10 +155,6 @@ const { tmpdir } = require('node:os');
             { startMs: 1000, endMs: 3500, text: 'So we start right here.' },
             { startMs: 5600, endMs: 6000, text: 'Then this' }, { startMs: 8100, endMs: 8400, text: 'part.' }]);
 
-        // Shot List entries may name a range and a note; selection still uses the clip.
-        const ranged = JSON.stringify({ shots: [{ clip: a.slice(0, 8), startMs: 12000, endMs: 18500, startTimecode: '04:25:05;28', endTimecode: '04:25:12;13', note: 'Opening line' }, b, { clip: a, startMs: 30000, endMs: 32000 }] });
-        assert.deepEqual(parseShotList(ranged), [a.slice(0, 8), b, a]);
-        assert.match(digest.conventions.shotList, /"startTimecode"/);
-        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, ranged Shot Lists.');
+        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, and silence markers dropped.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exit(1); });

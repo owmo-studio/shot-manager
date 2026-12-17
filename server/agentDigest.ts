@@ -5,7 +5,6 @@ import type { LibraryMetadata } from '../shared/library';
 import { brandKey, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
-import { shotListFilename } from '../shared/shotList';
 import { isShotType, shotTypeCues, shotTypes, type ShotType } from '../shared/shotTypes';
 import type { SourceTiming } from './exportPlan';
 import type { Insights } from './shotAnalysis';
@@ -140,7 +139,7 @@ const readingOrders: Record<ExportContents, string[]> = {
         "Read Context/digest.json first. takes holds each take's angles, Scene, Notes and dialogue once; clips holds the facts for each clip. Plan the script's structure from these.",
         visualStep,
         "Open a clip's Context/Transcripts/ file only when you need word timing.",
-        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null. When the draft is ready, write ${shotListFilename} listing the clips it uses (see conventions.shotList), so Select by Shot List can choose only those for an Export with media.`,
+        `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null.`,
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
 };
@@ -171,7 +170,6 @@ const conventions = {
         'establishing (E — Establishing) orients the viewer: open a scene or section, or mark a change of location or time, with it. ' +
         'transition (T — Transition) was filmed to bridge two moments or scenes: place it at the boundary between them and let its movement or match cut carry the change. ' +
         'A person sets each role by hand; a null role means none was set, so judge that clip from its dialogue, Notes and visual spans. take.role is the primary angle\'s role, and roles counts clips by role.',
-    shotList: `${shotListFilename} is how a script returns its picks to Shot Manager: {"shots": [...]}, in script order. Each entry is a fingerprint from the keys of clips (an 8-character prefix is enough), or an object such as {"clip": "<fingerprint>", "startMs": 12000, "endMs": 18500, "startTimecode": "04:25:05;28", "endTimecode": "04:25:12;13", "note": "why this pick"} that names the part of the clip the script uses, in that clip's digest times and timecodes. A clip may appear more than once. In Shot Manager, Advanced → Select by Shot List selects the clips it names for an Export with media; the ranges and notes are for the editor. Shot Manager never writes or removes this file.`,
 };
 
 const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { letter, title, definition }]) =>

@@ -189,12 +189,6 @@ When importing `Media/Metadata/resolve-import.csv` into Resolve, keep filename a
 
 Use the first merge option to import populated cells and preserve existing values for blank cells. Choose the second option when blank cells should clear those fields in Resolve.
 
-### Export Agent Context and Select by Shot List
+### Export Agent Context
 
 To draft a script before copying any media, select the shots you might use in **Library** and choose **Advanced → Export Agent Context**. It opens the Export dialog in Context mode; the **Export** button always exports media and context together. Choose a folder of its own, such as `/Volumes/NAS/media/productions/2026-12-16_OWMO_new-studio-space/context/`. Shot Manager writes straight into that folder, with no `Context/` folder inside it: `digest.json`, `Transcripts/`, `Visual/` and `Frames/`. A Context folder exported by 0.17 or earlier keeps its `Context/` folder and is updated there. It doesn't copy sources or proxies, and it doesn't write subtitles or the Resolve CSV. The digest's `contents` is `context`, and each clip's `paths.media`, `paths.proxy` and `paths.subtitles` are null. Shots still wait for their proxy and completed Analysis, because frames come from the Library proxy. Exporting more shots into the same Context folder merges them by fingerprint and keeps every earlier clip. If you delete a clip's transcript, the next export drops that clip instead. A Context folder and a folder with media are kept apart: neither kind of export writes into the other.
-
-When the draft is ready, have the agent write `shot-list.json`, beside `digest.json`, with the clips the script uses, in script order:
-
-    { "shots": ["<fingerprint>", "<fingerprint>"] }
-
-An 8-character fingerprint prefix is enough. An entry can also be an object that names the part of the clip the script uses, such as `{ "clip": "<fingerprint>", "startMs": 12000, "endMs": 18500, "startTimecode": "04:25:05;28", "endTimecode": "04:25:12;13", "note": "opening line" }`, and a clip can appear more than once. Select by Shot List uses only the clip; the ranges and notes are for the edit. A plain JSON array or a text file of fingerprints also works. In **Library**, choose **Advanced → Select by Shot List** and pick the file. This only changes the Library selection: Shot Manager reads the file and imports or writes nothing. It selects the matching shots and lists any it couldn't find, any that matched more than one shot, and any hidden by the current filters. Then click **Export** to copy media for just those shots into your edit folder.

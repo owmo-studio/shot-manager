@@ -1,6 +1,6 @@
 {
     "name": "shot-manager",
-    "version": "0.19.2",
+    "version": "0.19.3",
     "private": true,
     "license": "MIT",
     "description": "A local desktop workspace for video processing",
