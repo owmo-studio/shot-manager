@@ -1320,7 +1320,7 @@ if (!process.versions.electron) {
             );
             assert.equal(
                 await js(`document.querySelector('#clear-organization-description').textContent.trim()`),
-                "Clear all assigned attributes for 2 selected shots.",
+                "Clear all attributes on 2 shots.",
             );
             assert.equal(
                 await js(

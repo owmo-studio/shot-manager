@@ -6,7 +6,7 @@ import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
 import { PreparingBackdrop } from './PreparingBackdrop';
 import { primaryButton, secondaryButton } from './buttonStyles';
-import { brandKey, offeredFor, suggestPrimary, withOptionDefaults, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
+import { offeredFor, suggestPrimary, withOptionDefaults, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
 
@@ -84,7 +84,7 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
     return <>
         {busy && !selection && <PreparingBackdrop label={context ? 'Preparing Agent Context Export' : 'Preparing Export'} />}
         {selection && <ModalDialog titleId="sync-title" title={context ? 'Ready to Export Agent Context?' : 'Ready to Export?'} busy={busy} onCancel={onClose}>
-            {context && <p className="mt-4 text-sm text-zinc-400">No media. Choose an empty folder or an earlier Agent Context folder to update.</p>}
+            {context && <p className="mt-4 text-sm text-zinc-400">No media. Choose an empty or earlier Agent Context folder.</p>}
             <div className="mt-4 flex items-center gap-3">
                 <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review || chosenPath ? 'Change Destination' : 'Choose Destination'}</button>
                 {(review?.destinationPath ?? chosenPath) && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review?.destinationPath ?? chosenPath}</p>}
@@ -111,7 +111,7 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
                 </ClipReviewRow>)}
             </ShotList>
             {included.some(c => c.mode === 'replace') && <p className="mt-3 text-xs text-zinc-500">{context ? 'Existing context files marked Update will be replaced.' : 'Existing files marked Update will be replaced.'}</p>}
-            {included.some(c => c.issue) && <p className="mt-3 text-xs text-zinc-400">Exclude shots that need attention, or cancel to resolve them.</p>}
+            {included.some(c => c.issue) && <p className="mt-3 text-xs text-zinc-400">Exclude or fix the shots marked above.</p>}
             {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
             <div className="mt-5 flex justify-end gap-3">
                 <button autoFocus className={secondaryButton} disabled={busy} onClick={onClose}>Cancel</button>
@@ -125,7 +125,6 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
 // Brand and Series, and a Brand or Series leaves out the options that belong elsewhere.
 function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: TagVocabulary; value: ExportPrimary; disabled: boolean; onChange: (value: ExportPrimary) => void }) {
     const links = vocabulary.links;
-    const key = (name: string) => brandKey(name);
     // The one Brand a Series or Production belongs to, if only one.
     const only = (link: { brands: string[] } | undefined) => link?.brands.length === 1 ? link.brands[0] : null;
     const series = vocabulary.series.filter(name => offeredFor(links?.series[name], value.brand));
@@ -148,7 +147,7 @@ function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: 
                 onChange({ ...next, production: fits(next.production, next) ? next.production : null });
             }}>
                 <option value="" disabled>Choose…</option>
-                {vocabulary.brand.map(name => <option key={name} value={name}>{key(name) ? `${name} (${key(name)})` : name}</option>)}
+                {vocabulary.brand.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
         </label>
         <label className="text-xs text-zinc-400">Series
@@ -171,6 +170,6 @@ function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: 
                 {productions.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
         </label>
-        {!value.brand && <p className="col-span-3 text-xs text-amber-300">{vocabulary.brand.length ? 'Choose the Brand this export is for.' : 'No Brands yet. Set one on the shots to name the export.'}</p>}
+        {!value.brand && <p className="col-span-3 text-xs text-amber-300">{vocabulary.brand.length ? 'Choose the Brand this export is for.' : 'No Brands yet. Set one on the shots.'}</p>}
     </fieldset>;
 }
