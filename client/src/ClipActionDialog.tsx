@@ -13,7 +13,7 @@ export function ClipActionDialog({ shots, action, busy, error, onCancel, onConfi
     const selection = shots.length === 1 ? "this shot" : "these shots";
     return <ModalDialog titleId={`${verb}-title`} busy={busy} onCancel={onCancel} width="w-[min(440px,90vw)]"
         title={ejecting ? `Eject ${shots.length === 1 ? "shot" : `${shots.length} shots`}?` : `Stop ${work}?`}>
-        <p className="mt-3 text-sm text-zinc-400">{ejecting ? `Remove ${selection} from the workspace.` : `Stop queued or active work on ${selection}.`}</p>
+        <p className="mt-3 text-sm text-zinc-400">{ejecting ? `Remove ${selection} from the workspace.` : `Stop work on ${selection}.`}</p>
         <ShotList label="Affected shots">{shots.map(shot => <ClipReviewRow key={shot.id} filename={shot.filename}><ShotName name={shot.filename} /></ClipReviewRow>)}</ShotList>
         <p className="mt-2 text-xs text-zinc-500">{ejecting ? "Files and cached data are kept." : action !== 'commit' ? "Shots stay in the Library." : "Shots stay in the workspace."}</p>
         {error && <p role="alert" className="mt-3 text-xs text-red-300">{error}</p>}

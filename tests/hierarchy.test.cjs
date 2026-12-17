@@ -152,6 +152,13 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(plan.clips.map(clip => clip.removals.brand), [['OWMO Studio LTD'], ['OWMO Studio LTD']]);
         removed = await store.removeOptions({ brand: ['OWMO Studio LTD'], series: [], production: [], tags: [] }, plan.reviewToken);
         assert.deepEqual(removed.vocabulary.links.productions.Pegboard, { brands: ['Client'], series: null });
+        // Configuration removes a Brand with its Series and Productions: its clips lose them.
+        const brandRemoval = { brand: ['Client'], series: [], production: [], tags: [], unlinks: [{ brand: 'Client', field: 'production', name: 'Pegboard' }] };
+        plan = await store.previewOptions(brandRemoval);
+        assert.deepEqual(plan.clips.map(clip => [clip.removals.brand, clip.removals.production]), [[['Client'], ['Pegboard']]]);
+        removed = await store.removeOptions(brandRemoval, plan.reviewToken);
+        assert.deepEqual(removed.vocabulary.links.productions.Pegboard, { brands: [], series: null }, 'Clips of no Brand still name it, so it moves to No Brand');
+        assert.deepEqual([removed.drafts[organizationKey(c)].brand, removed.drafts[organizationKey(c)].production], [null, null]);
 
         // The export's primary: the Production with the most footage and its linked Brand and Series.
         const links = { series: { S: { brands: ['O'] } }, productions: { P: { brands: ['O'], series: 'S' }, Q: { brands: ['C'], series: null } } };

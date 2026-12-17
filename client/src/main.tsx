@@ -319,7 +319,7 @@ function App() {
                 if (errors.length) setWorkspaceError(`${errors.length} dropped item${errors.length === 1 ? " could" : "s could"} not be added. ${[...new Set(errors)].join(" ")}`);
             } else await window.desktop.chooseClips();
             receiveShots(await window.desktop.getShots());
-        } catch (error) { setWorkspaceError(errorMessage(error, "Could not add shots. Check that the file or folder is connected and readable.")); }
+        } catch (error) { setWorkspaceError(errorMessage(error, "Could not add shots. Check they are connected.")); }
         finally { setAddingClips(false); workspaceMutation.current = false; }
     }
 
@@ -329,7 +329,7 @@ function App() {
         const targets = importCollection.shots.filter(shot => selected.has(shot.id));
         if (!targets.length) return;
         if (targets.some(hasPendingCommit)) {
-            setWorkspaceError("Stop queued or active work before ejecting the selected shots.");
+            setWorkspaceError("Stop their work before ejecting these shots.");
             return;
         }
         setClipActionError(null);

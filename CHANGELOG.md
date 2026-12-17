@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.1 - 2026-12-17
+
+- **Configuration cleans up one Brand at a time.** Pick a Brand from the dropdown to see its key and its Series and Productions in two fixed-height lists, as before 0.19. "No Brand" lists those of no Brand. Remove one with ×, or remove the Brand with **Remove Brand…**, which asks first and takes its Series and Productions with it. One that also belongs to another Brand stays there. Nothing changes on any shot until Save, and the window no longer grows with the number of Brands.
+- The shot inspector's Brand picker and the Export dialog show each Brand by name, without its key.
+- Shorter messages that fit on one line: empty pickers say "Type to add", and the Revert, Clear, Stop, Worker setup, Rebuild, Export and Shot List dialogs say less.
+
 ## 0.19.0 - 2026-12-17
 
 - **A Brand's key comes from its name.** The four-letter code is gone. Each Brand's key is its name in lowercase, with each run of spaces and dashes turned into one dash and none at the ends, so "OWMO Studio" has the key `owmo-studio`. Renaming a Brand changes its key with it. A new Brand name may use only letters, numbers, spaces and dashes, and two Brands whose keys would match are refused. Configuration and the export dialogs show each key. A Brand named before 0.19 with other characters still works, shows "No key", and gets a digest warning until it is renamed.

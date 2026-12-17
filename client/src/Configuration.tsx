@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import type { Ref } from 'react';
 import type { AppConfiguration, CacheInventory, LocationChoice } from "../../shared/desktop";
 import { errorMessage } from "../../shared/errors";
-import type { OptionRemovalPlan, OptionRemovals, TagField, TagVocabulary } from "../../shared/organization";
+import type { OptionRemovalPlan, OptionRemovals, TagVocabulary } from "../../shared/organization";
 import { brandKey, emptyVocabulary, OPTION_FIELDS, withOptionDefaults } from "../../shared/organization";
 
 const optionTitles = { brand: "Brand", series: "Series", production: "Production", tags: "Tags" } as const;
 
 import { RemoveOptionsDialog } from "./RemoveOptionsDialog";
+import { ModalDialog } from "./ModalDialog";
 
 import { ClearCacheButton } from "./ClearCacheButton";
 
@@ -140,10 +141,6 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
         }
     }
 
-    function removeOption(field: TagField, value: string) {
-        setRemovals((current) => ({ ...current, [field]: [...new Set([...current[field], value])] }));
-    }
-
     // Takes a Series or Production out of one Brand's section, or out of No Brand.
     function unlinkOption(brand: string | null, field: "series" | "production", name: string) {
         setRemovals((current) => ({ ...current, unlinks: [...(current.unlinks ?? []), { brand, field, name }] }));
@@ -202,7 +199,7 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                 (optionsSaved ? "Options were saved. Location changes could not be saved: " : "") +
                     errorMessage(
                         error,
-                        "Could not save changes. Wait for any scans to finish, then Save again to review.",
+                        "Could not save. Wait for scans to finish, then Save again.",
                     ),
             );
         } finally {
@@ -320,30 +317,9 @@ export function Configuration({ workControlRef }: { workControlRef?: Ref<HTMLDiv
                             )}
                         </div>
                     </div>
-                    <section className="mt-6 min-w-0" aria-labelledby="options-brand-title">
-                        <h3 id="options-brand-title" className="mb-2 text-xs font-medium text-zinc-400">Brands</h3>
-                        <ul aria-label="Brand options" className="max-h-40 overflow-y-auto rounded-lg border border-white/10 bg-black/10 py-1">
-                            {vocabulary?.brand
-                                .filter((value) => !removals.brand.includes(value))
-                                .map((value) => {
-                                    // The key follows the name, so it is shown, not edited.
-                                    const key = brandKey(value);
-                                    return (
-                                        <li key={value} className="flex items-center gap-2 px-2 py-1.5 text-xs">
-                                            <span className="min-w-0 flex-1 break-all text-zinc-300">{value}</span>
-                                            <span aria-label={`Key for ${value}`}
-                                                title={key ? "Names this Brand's files and folders elsewhere. It follows the name." : "Rename this Brand with only letters, numbers, spaces and dashes to give it a key."}
-                                                className={`shrink-0 truncate font-mono text-[11px] ${key ? "text-zinc-500" : "text-amber-300"}`}>{key ?? "No key"}</span>
-                                            <RemoveButton label={`Delete Brand option ${value}`} disabled={!!busy} onClick={() => removeOption("brand", value)} />
-                                        </li>
-                                    );
-                                })}
-                            {(!vocabulary || !vocabulary.brand.some((value) => !removals.brand.includes(value))) && (
-                                <li className="px-3 py-2 text-xs text-zinc-600">{vocabulary ? "No entries" : "Loading…"}</li>
-                            )}
-                        </ul>
-                    </section>
-                    {vocabulary && <BrandSections vocabulary={vocabulary} removals={removals} disabled={!!busy} onRemove={unlinkOption} />}
+                    {vocabulary ? <BrandOptions vocabulary={vocabulary} removals={removals} disabled={!!busy}
+                        onRemoveBrand={(brand) => setRemovals((current) => brandRemoval(current, vocabulary, brand))} onUnlink={unlinkOption} />
+                        : <p className="mt-6 text-xs text-zinc-600">Loading…</p>}
                     <section className="mt-6" aria-labelledby="cache-summary-title">
                         <h3 id="cache-summary-title" className="text-xs font-medium text-zinc-400">Cache Summary</h3>
                         <p aria-label="Cache summary" className="mt-2 text-xs leading-5 text-zinc-300">
@@ -430,49 +406,85 @@ function RemoveButton({ label, disabled, onClick }: { label: string; disabled: b
     );
 }
 
-// The Series and Productions of each Brand, then those of no Brand, to clean up. A Series or Production can sit
-// under several Brands; removing it from one clears it from that Brand's shots only.
-function BrandSections({ vocabulary, removals, disabled, onRemove }: {
-    vocabulary: TagVocabulary; removals: OptionRemovals; disabled: boolean;
-    onRemove: (brand: string | null, field: "series" | "production", name: string) => void;
-}) {
+// The Series and Productions a Brand has, or that have no Brand when brand is null, less those staged for removal.
+function brandEntries(vocabulary: TagVocabulary, removals: OptionRemovals, brand: string | null, field: "series" | "production") {
     const links = vocabulary.links!;
-    const kept = (brand: string | null, field: "series" | "production", name: string) =>
-        !removals[field].includes(name) && !removals.unlinks?.some((unlink) => unlink.brand === brand && unlink.field === field && unlink.name === name);
-    const names = (brand: string | null, field: "series" | "production") => vocabulary[field].filter((name) => {
+    return vocabulary[field].filter((name) => {
         const link = field === "series" ? links.series[name] : links.productions[name];
         const brands = link?.brands.filter((value) => !removals.brand.includes(value)) ?? [];
-        return (brand ? brands.includes(brand) : !brands.length) && kept(brand, field, name);
+        return (brand ? brands.includes(brand) : !brands.length) && !removals[field].includes(name) &&
+            !removals.unlinks?.some((unlink) => unlink.brand === brand && unlink.field === field && unlink.name === name);
     });
-    const sections = [...vocabulary.brand.filter((brand) => !removals.brand.includes(brand)), null]
-        .map((brand) => ({ brand, series: names(brand, "series"), productions: names(brand, "production") }))
-        .filter((section) => section.brand !== null || section.series.length || section.productions.length);
+}
+
+// Removing a Brand takes its Series and Productions with it. One that also belongs to another Brand stays there.
+function brandRemoval(current: OptionRemovals, vocabulary: TagVocabulary, brand: string): OptionRemovals {
+    const unlinks = (["series", "production"] as const).flatMap((field) =>
+        brandEntries(vocabulary, current, brand, field).map((name) => ({ brand, field, name })));
+    return { ...current, brand: [...new Set([...current.brand, brand])], unlinks: [...(current.unlinks ?? []), ...unlinks] };
+}
+
+// One Brand at a time, chosen from a dropdown, with its Series and Productions in two fixed lists to clean up.
+// "No Brand" lists those that belong to none. Nothing changes until Save.
+function BrandOptions({ vocabulary, removals, disabled, onRemoveBrand, onUnlink }: {
+    vocabulary: TagVocabulary; removals: OptionRemovals; disabled: boolean;
+    onRemoveBrand: (brand: string) => void;
+    onUnlink: (brand: string | null, field: "series" | "production", name: string) => void;
+}) {
+    const brands = vocabulary.brand.filter((value) => !removals.brand.includes(value));
+    const unbranded = brandEntries(vocabulary, removals, null, "series").length + brandEntries(vocabulary, removals, null, "production").length > 0;
+    const [chosen, setChosen] = useState<string | null>(null);
+    const [confirming, setConfirming] = useState<string | null>(null);
+    const noBrand = "\u0000none";
+    const brand = chosen === noBrand && unbranded ? null : chosen && brands.includes(chosen) ? chosen : brands[0] ?? null;
+    const key = brand ? brandKey(brand) : null;
+    const columns = [["series", "Series", brandEntries(vocabulary, removals, brand, "series")],
+        ["production", "Productions", brandEntries(vocabulary, removals, brand, "production")]] as const;
+    const title = brand ?? "No Brand";
+    const control = "h-8 rounded-lg border border-white/10 bg-black/20 px-2 text-xs text-zinc-200 outline-none focus:border-blue-400/50";
     return (
-        <div className="mt-4 space-y-3">
-            {sections.map(({ brand, series, productions }) => {
-                const title = brand ?? "No Brand";
-                return (
-                    <section key={title} aria-label={`${title} Series and Productions`} className="min-w-0 rounded-lg border border-white/10 bg-black/10 p-2">
-                        <h3 className="mb-1 px-1 text-xs font-medium text-zinc-300">{title}</h3>
-                        <div className="grid grid-cols-2 gap-3">
-                            {([["series", "Series", series], ["production", "Productions", productions]] as const).map(([field, heading, list]) => (
-                                <div key={field} className="min-w-0">
-                                    <h4 className="px-1 text-[11px] text-zinc-500">{heading}</h4>
-                                    <ul aria-label={`${title} ${heading}`} className="max-h-40 overflow-y-auto">
-                                        {list.map((name) => (
-                                            <li key={name} className="flex items-start gap-2 px-1 py-1 text-xs">
-                                                <span className="min-w-0 flex-1 break-all py-0.5 text-zinc-300">{name}</span>
-                                                <RemoveButton label={`Remove ${optionTitles[field]} ${name} from ${title}`} disabled={disabled} onClick={() => onRemove(brand, field, name)} />
-                                            </li>
-                                        ))}
-                                        {!list.length && <li className="px-1 py-1 text-xs text-zinc-600">None</li>}
-                                    </ul>
-                                </div>
+        <section className="mt-6 min-w-0" aria-labelledby="options-brand-title">
+            <label id="options-brand-title" htmlFor="options-brand" className="mb-2 block text-xs font-medium text-zinc-400">Brand</label>
+            <div className="flex items-center gap-2">
+                <select id="options-brand" aria-label="Brand to clean up" value={brand ?? noBrand} disabled={disabled || (!brands.length && !unbranded)}
+                    onChange={(event) => setChosen(event.target.value)} className={`${control} min-w-0 flex-1`}>
+                    {brands.map((value) => <option key={value} value={value}>{value}</option>)}
+                    {unbranded && <option value={noBrand}>No Brand</option>}
+                    {!brands.length && !unbranded && <option value={noBrand}>No Brands</option>}
+                </select>
+                {brand && <button type="button" disabled={disabled} onClick={() => setConfirming(brand)}
+                    className="h-8 shrink-0 rounded-lg border border-red-400/40 bg-red-500/10 px-3 text-xs text-red-200 hover:bg-red-500/20 disabled:opacity-40">Remove Brand…</button>}
+            </div>
+            <p className="mt-1.5 h-4 text-[11px] text-zinc-500">
+                {brand && (key ? <>Key: <span aria-label={`Key for ${brand}`} className="font-mono text-zinc-300">{key}</span></>
+                    : <span aria-label={`Key for ${brand}`} className="text-amber-300">No key. Rename it to give it one.</span>)}
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+                {columns.map(([field, heading, list]) => (
+                    <section key={field} className="min-w-0" aria-labelledby={`options-${field}-title`}>
+                        <h3 id={`options-${field}-title`} className="mb-2 text-xs font-medium text-zinc-400">{heading}</h3>
+                        <ul aria-label={`${title} ${heading}`} className="h-48 overflow-y-auto rounded-lg border border-white/10 bg-black/10 py-1">
+                            {list.map((name) => (
+                                <li key={name} className="flex items-center gap-2 px-2 py-1.5 text-xs">
+                                    <span className="min-w-0 flex-1 truncate text-zinc-300" title={name}>{name}</span>
+                                    <RemoveButton label={`Remove ${optionTitles[field]} ${name} from ${title}`} disabled={disabled} onClick={() => onUnlink(brand, field, name)} />
+                                </li>
                             ))}
-                        </div>
+                            {!list.length && <li className="px-3 py-2 text-xs text-zinc-600">No {heading}</li>}
+                        </ul>
                     </section>
-                );
-            })}
-        </div>
+                ))}
+            </div>
+            {confirming && <ModalDialog role="alertdialog" titleId="remove-brand-title" title={`Remove ${confirming}?`} busy={false}
+                width="w-[min(440px,90vw)]" onCancel={() => setConfirming(null)}>
+                <p className="mt-3 text-sm text-zinc-400">Its Series and Productions go with it.</p>
+                <p className="mt-1 text-xs text-zinc-500">Nothing changes until you Save.</p>
+                <div className="mt-6 flex justify-end gap-3">
+                    <button autoFocus type="button" onClick={() => setConfirming(null)} className={secondaryButton}>Cancel</button>
+                    <button type="button" onClick={() => { onRemoveBrand(confirming); setConfirming(null); setChosen(null); }}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500">Remove Brand</button>
+                </div>
+            </ModalDialog>}
+        </section>
     );
 }
