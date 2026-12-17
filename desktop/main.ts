@@ -22,7 +22,6 @@ import { AppError, errorDetails } from '../shared/errors'
 import type { ApplicationStatus, BackendHealth, BackendStatus } from '../shared/desktop'
 import type { ShotCollection, WorkspaceRestore } from '../shared/shots'
 import { exportContents, type ExportContents } from '../shared/sync'
-import { shotListSizeLimit } from '../shared/shotList'
 
 // This editor plays file audio and never records audio input.
 app.commandLine.appendSwitch('disable-audio-input')
@@ -335,7 +334,6 @@ if (!app.requestSingleInstanceLock()) {
     installApplicationMenu(lutDirectory, hideMainWindow, {
       openOrphanCleanup: sendToWindow('library:open-orphan-cleanup'),
       openReprocess: sendToWindow('library:open-reprocess'),
-      selectByShotList: sendToWindow('shot-list:open-selection'),
       exportAgentContext: sendToWindow('sync:open-agent-context'),
     })
     const validateIngestIds = (value: unknown): string[] => {
@@ -383,32 +381,13 @@ if (!app.requestSingleInstanceLock()) {
         : { shotIds, token, ...(primary ? { primary: { brand: (primary as ExportPrimary).brand, series: (primary as ExportPrimary).series, production: (primary as ExportPrimary).production } } : {}) }) }))
     })
     // Advanced menu items that act on the Library tab follow the renderer's selection.
-    for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context'], ['shot-list:selection-enabled', 'select-by-shot-list']] as const) {
+    for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context']] as const) {
       handle(channel, (event, enabled: unknown) => {
         requireMainWindow(event)
         const item = Menu.getApplicationMenu()?.getMenuItemById(id)
         if (item) item.enabled = enabled === true
       })
     }
-    // Select by Shot List reads only a file the user picks. Its text is matched against Library clips in the renderer,
-    // which replaces the Library selection; nothing is imported or written.
-    handle('shot-list:open', async event => {
-      const owner = requireMainWindow(event)
-      const result = await dialog.showOpenDialog(owner, { title: 'Select by Shot List', buttonLabel: 'Select', properties: ['openFile'],
-        filters: [{ name: 'Shot List', extensions: ['json', 'txt', 'csv', 'md'] }, { name: 'All Files', extensions: ['*'] }] })
-      if (result.canceled || !result.filePaths[0]) return null
-      const file = await open(result.filePaths[0], 'r')
-      try {
-        const info = await file.stat()
-        if (!info.isFile()) throw new Error('Choose a Shot List file.')
-        if (info.size > shotListSizeLimit) throw new Error('The Shot List file is too large.')
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.readFile())
-        return { name: basename(result.filePaths[0]), text }
-      } catch (cause) {
-        if (cause instanceof TypeError) throw new Error('The Shot List file is not UTF-8 text.', { cause })
-        throw cause
-      } finally { await file.close() }
-    })
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
     handle('library:retry-processing', async (event, value?: unknown) => {
       requireMainWindow(event)

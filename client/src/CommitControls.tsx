@@ -29,7 +29,6 @@ export function CommitControls({
     onRefresh: () => Promise<void>;
     workControlTarget: HTMLDivElement | null;
     catalogueRefreshing?: boolean;
-    // The Library's Import Shot List action, shown beside Export.
 }) {
     const { api, mode } = useClipView();
     const [review, setReview] = useState<IngestReview | null>(null);
