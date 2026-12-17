@@ -65,7 +65,8 @@ if (!process.versions.electron) {
             return {response:discardMode ? 2 : 0};
         } },
         BrowserWindow: class extends electron.BrowserWindow {
-            constructor(options) { super(options); window = this; }
+            // Created hidden and then shown, so that the test can show it without activating the app.
+            constructor(options) { super({ ...options, show: false }); window = this; if (options.show !== false) this.show(); }
         },
         Tray: class {
             constructor(image) {
