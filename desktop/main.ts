@@ -541,12 +541,6 @@ if (!app.requestSingleInstanceLock()) {
         method: 'PATCH', body: JSON.stringify({ ...removals, reviewToken })
       }))
     })
-    handle('configuration:save-links', async (event, value: unknown) => {
-      requireMainWindow(event)
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid option links.')
-      await flushDrafts()
-      return organizationWrites.run(() => backendRequest('/api/organization/links', { method: 'PATCH', body: JSON.stringify(value) }))
-    })
     handle('local-data:summary', (event) => {
       requireMainWindow(event)
       return backendRequest('/api/local-data')

@@ -41,20 +41,18 @@ export interface ClipAttributes {
     series?: string;
 }
 export type ShotOrganization = ClipAttributes;
-// How Brands, Series and Productions relate. Each Brand has a four-letter code for folder names;
-// a Series belongs to one Brand; a Production belongs to a Brand, optionally through a Series.
-// A null parent is unknown, such as a Production whose clips name more than one Brand.
+// How Brands, Series and Productions relate. A Brand's key comes from its label (brandKey), so it is not stored.
+// A Series or Production can belong to several Brands: a shot that names a Brand adds its Series and Production
+// to that Brand. A Production can sit in a Series, by name.
 export interface OptionLinks {
-    brands: Record<string, { code: string }>;
-    series: Record<string, { brand: string | null }>;
-    productions: Record<string, { brand: string | null; series: string | null }>;
-    // Sent with the options, never stored: Productions whose clips name more than one Brand.
-    mixedProductions?: string[];
+    series: Record<string, { brands: string[] }>;
+    productions: Record<string, { brands: string[]; series: string | null }>;
 }
 // The Brand, Series and Production an export is for, by name.
 export interface ExportPrimary { brand: string | null; series: string | null; production: string | null }
 // The primary Brand, Series and Production for an export: the Production with the most footage, with its linked
-// Brand and Series, otherwise the Brand and then Series with the most footage. Seconds weigh each clip, or 1 when unknown.
+// Series, and the Brand with the most footage in it; otherwise the Brand and then Series with the most footage.
+// Seconds weigh each clip, or 1 when unknown.
 export function suggestPrimary(clips: { attributes: Pick<ClipAttributes, 'brand' | 'series' | 'production'> | undefined; seconds?: number | null }[], links?: OptionLinks): ExportPrimary {
     const top = (field: 'brand' | 'series' | 'production', keep: (attributes: Pick<ClipAttributes, 'brand' | 'series' | 'production'>) => boolean = () => true) => {
         const totals = new Map<string, number>();
@@ -66,46 +64,42 @@ export function suggestPrimary(clips: { attributes: Pick<ClipAttributes, 'brand'
     };
     const production = top('production');
     const link = production ? links?.productions[production] : undefined;
-    const brand = link?.brand ?? (production ? top('brand', attributes => attributes.production === production) : null) ?? top('brand');
+    const brand = (production ? top('brand', attributes => attributes.production === production) : null) ??
+        (link?.brands.length === 1 ? link.brands[0] : null) ?? top('brand');
     const series = production ? link?.series ?? (link ? null : top('series', attributes => attributes.production === production))
         : top('series', attributes => !brand || attributes.brand === brand);
     return { brand, series, production };
 }
-// Changes to the links from Configuration: Brand codes by name, and Series and Production parents by name.
-export interface OptionLinkChanges {
-    brands?: Record<string, string>;
-    series?: Record<string, string | null>;
-    productions?: Record<string, { brand: string | null; series: string | null }>;
+// Whether a picker offers a Series or Production with a Brand chosen: one of that Brand's, or one of no Brand.
+export function offeredFor(link: { brands: string[] } | undefined, brand: string | null) {
+    return !brand || !link || !link.brands.length || link.brands.includes(brand);
 }
+// Removes a Series or Production from one Brand's section in Configuration (brand null: from No Brand),
+// clearing it from that Brand's shots.
+export interface OptionUnlink { brand: string | null; field: 'series' | 'production'; name: string }
+export type OptionRemovals = TagVocabulary & { unlinks?: OptionUnlink[] };
 export type TagVocabulary = Record<TagField, string[]> & { links?: OptionLinks };
 // Fills in the lists and links an older or partial response leaves out.
 export const withOptionDefaults = (vocabulary: TagVocabulary): TagVocabulary =>
     ({ ...vocabulary, brand: vocabulary.brand ?? [], series: vocabulary.series ?? [], production: vocabulary.production ?? [], tags: vocabulary.tags ?? [], links: vocabulary.links ?? emptyLinks() });
-export const emptyLinks = (): OptionLinks => ({ brands: {}, series: {}, productions: {} });
-export const BRAND_CODE_PATTERN = /^[A-Z]{4}$/;
-export function normalizeBrandCode(value: string): string {
-    const code = value.trim().toUpperCase();
-    if (!BRAND_CODE_PATTERN.test(code)) throw new Error('Use exactly four letters, A to Z.');
-    return code;
+export const emptyLinks = (): OptionLinks => ({ series: {}, productions: {} });
+// A Brand's key, from its label: lowercase, accents dropped, one dash for each run of spaces and dashes, none at
+// either end. The editorial workflow finds a Brand's files by its key, so it always follows the label.
+// Null when the label holds anything else, as a Brand named before 0.19 can.
+export function brandKey(label: string): string | null {
+    const key = label.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[\s-]+/g, '-').replace(/^-+|-+$/g, '');
+    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) ? key : null;
+}
+// A new Brand label: letters, numbers, spaces and dashes, with one space between words.
+export function normalizeBrand(value: string): string {
+    const label = normalizeOption(value);
+    if (!/^[\p{L}\p{N} -]+$/u.test(label) || !brandKey(label)) throw new Error('A Brand uses only letters, numbers, spaces and dashes.');
+    return label;
 }
 // Lowercase letters and digits joined by single hyphens, for folder names. Null when nothing is left.
 export function optionSlug(name: string): string | null {
     const slug = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     return slug || null;
-}
-// A code from the name: the first word's letters, then the following words' letters, padded with X.
-// Avoids codes already taken where it can by changing the last letters.
-export function suggestBrandCode(name: string, taken: Iterable<string> = []): string {
-    const used = new Set(taken);
-    const letters = name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^A-Z]+/g, '');
-    const base = (letters + 'XXXX').slice(0, 4);
-    if (!used.has(base)) return base;
-    for (const extra of letters.slice(4)) { const code = base.slice(0, 3) + extra; if (!used.has(code)) return code; }
-    for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
-        const code = base.slice(0, 2) + String.fromCharCode(a, b);
-        if (!used.has(code)) return code;
-    }
-    return base;
 }
 export interface OptionRemovalPlan {
     reviewToken: string;
@@ -152,12 +146,25 @@ export function normalizeGroupingText(value: string): string {
     return normalized;
 }
 
-export function validateOptionRemovals(value: unknown): TagVocabulary {
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !TAG_FIELDS.includes(key as TagField))) throw new Error('Invalid option lists.');
+export function validateOptionRemovals(value: unknown): OptionRemovals {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => key !== 'unlinks' && !TAG_FIELDS.includes(key as TagField))) throw new Error('Invalid option lists.');
     const lists = value as Record<string, unknown>;
-    const result = emptyVocabulary();
+    const result: OptionRemovals = emptyVocabulary();
+    if (lists.unlinks !== undefined) {
+        if (!Array.isArray(lists.unlinks) || lists.unlinks.length > 1000) throw new Error('Invalid option lists.');
+        const unlinks = new Map<string, OptionUnlink>();
+        for (const entry of lists.unlinks as unknown[]) {
+            const item = entry as Record<string, unknown>;
+            if (!item || typeof item !== 'object' || Object.keys(item).some(key => !['brand', 'field', 'name'].includes(key)) ||
+                (item.field !== 'series' && item.field !== 'production') || typeof item.name !== 'string' ||
+                !(item.brand === null || typeof item.brand === 'string')) throw new Error('Invalid option lists.');
+            const unlink = { brand: item.brand === null ? null : normalizeOption(item.brand as string), field: item.field, name: normalizeOption(item.name) } as OptionUnlink;
+            unlinks.set(JSON.stringify(unlink), unlink);
+        }
+        result.unlinks = [...unlinks.values()];
+    }
     for (const field of TAG_FIELDS) {
-        const entries = field === 'series' ? lists[field] ?? [] : lists[field];
+        const entries = field === 'series' || lists.unlinks !== undefined ? lists[field] ?? [] : lists[field];
         if (!Array.isArray(entries) || entries.length > 1000 || entries.some(entry => typeof entry !== 'string')) throw new Error('Invalid option lists.');
         result[field] = [...new Set(entries.map(entry => field === 'tags' ? normalizeTag(entry) : normalizeOption(entry)))];
     }

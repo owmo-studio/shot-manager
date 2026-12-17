@@ -108,7 +108,7 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(migrated.visual.map(file => file.name), [`Context/Visual/${d}.json`]);
         assert.deepEqual(JSON.parse(migrated.visual[0].content).spans.map(span => span.frame), [`Context/Frames/${d}/000005000.jpg`, null]);
         const upgraded = JSON.parse(migrated.content);
-        assert.equal(upgraded.schemaVersion, 3);
+        assert.equal(upgraded.schemaVersion, 4);
         assert.equal(upgraded.clips[d].paths.visual, `Context/Visual/${d}.json`);
         assert.equal(upgraded.clips[e].paths.visual, null, 'A clip without spans has no visual file');
         assert.equal(Object.values(upgraded.takes).some(item => 'visual' in item), false);

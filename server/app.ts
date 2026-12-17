@@ -21,8 +21,7 @@ import { sendProxyPreview, sendVideo } from './media'
 import { findWorkerTool } from './transcript'
 import type { ViewingProfile } from '../shared/viewing'
 import { validateOptionRemovals, validateOrganizationAction } from '../shared/organization'
-import type { OrganizationAction, TagVocabulary } from '../shared/organization'
-import type { LinkChanges } from './organization'
+import type { OptionRemovals, OrganizationAction } from '../shared/organization'
 import type { DigestPrimary } from './agentDigest'
 import { DEFAULT_STORAGE_WAIT_SECONDS } from './storageRecovery'
 
@@ -313,39 +312,28 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
 
   server.get('/api/application-status', () => application.status())
   server.get('/api/organization/vocabulary', () => workspace.scanner.vocabulary())
-  const optionProperties = Object.fromEntries(['brand', 'series', 'production', 'tags'].map(field => [field, {
+  const optionProperties = { ...Object.fromEntries(['brand', 'series', 'production', 'tags'].map(field => [field, {
     type: 'array', maxItems: 1000, items: { type: 'string', maxLength: 128 }
-  }]))
-  server.post<{ Body: TagVocabulary }>('/api/organization/vocabulary/preview', {
+  }])), unlinks: { type: 'array', maxItems: 1000, items: { type: 'object', required: ['brand', 'field', 'name'], additionalProperties: false, properties: {
+    brand: { anyOf: [{ type: 'string', maxLength: 128 }, { type: 'null' }] }, field: { enum: ['series', 'production'] }, name: { type: 'string', maxLength: 128 }
+  } } } }
+  server.post<{ Body: OptionRemovals }>('/api/organization/vocabulary/preview', {
     schema: { body: { type: 'object', required: ['brand', 'production', 'tags'], additionalProperties: false, properties: optionProperties } }
   }, request => {
-    let removals: TagVocabulary
+    let removals: OptionRemovals
     try { removals = validateOptionRemovals(request.body) }
     catch (error) { throw Object.assign(error as Error, { statusCode: 400 }) }
     return workspace.previewOptions(removals)
   })
-  server.patch<{ Body: TagVocabulary & { reviewToken: string } }>('/api/organization/vocabulary', {
+  server.patch<{ Body: OptionRemovals & { reviewToken: string } }>('/api/organization/vocabulary', {
     schema: { body: { type: 'object', required: ['brand', 'production', 'tags', 'reviewToken'], additionalProperties: false,
       properties: { ...optionProperties, reviewToken: { type: 'string', pattern: '^[a-f0-9]{64}$' } } } }
   }, request => {
     const { reviewToken, ...values } = request.body
-    let removals: TagVocabulary
+    let removals: OptionRemovals
     try { removals = validateOptionRemovals(values) }
     catch (error) { throw Object.assign(error as Error, { statusCode: 400 }) }
     return workspace.saveOptions(removals, reviewToken)
-  })
-  const optionName = { type: 'string', minLength: 1, maxLength: 512 }
-  const nullableName = { anyOf: [optionName, { type: 'null' }] }
-  server.patch<{ Body: LinkChanges }>('/api/organization/links', {
-    schema: { body: { type: 'object', additionalProperties: false, properties: {
-      brands: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'string', maxLength: 8 } },
-      series: { type: 'object', maxProperties: 1000, additionalProperties: nullableName },
-      productions: { type: 'object', maxProperties: 1000, additionalProperties: { type: 'object', required: ['brand', 'series'], additionalProperties: false,
-        properties: { brand: nullableName, series: nullableName } } },
-    } } }
-  }, async request => {
-    try { return await workspace.scanner.organization.setLinks(request.body) }
-    catch (error) { throw Object.assign(error as Error, { statusCode: (error as { statusCode?: number }).statusCode ?? 400 }) }
   })
   server.patch<{ Body: { shotIds: string[]; action: OrganizationAction } }>('/api/organization', {
     schema: { body: { type: 'object', required: ['shotIds', 'action'], additionalProperties: false, properties: {

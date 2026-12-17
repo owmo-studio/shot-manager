@@ -521,7 +521,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await assert.rejects(sync.submit(await reviewed(), [ids[0]], { brand: null, series: null, production: null }), /Choose the Brand this export is for/);
         await assert.rejects(sync.submit(await reviewed(), [ids[0]]), /Choose the Brand this export is for/, 'No suggestion can come from clips without a Brand');
         await sync.submit(await reviewed(), [ids[0]], { brand: 'Studio', series: null, production: null }); await idle();
-        assert.deepEqual((await readDigest()).primary, { brand: { name: 'Studio', code: 'STUD' }, series: null, production: null }, 'The chosen primary is written');
+        assert.deepEqual((await readDigest()).primary, { brand: { name: 'Studio', key: 'studio' }, series: null, production: null }, 'The chosen primary is written');
         r = await review([ids[0]]); await fs.rename(destination, `${destination}-offline`); await fs.mkdir(destination);
         await assert.rejects(sync.submit(r.token, [ids[0]]), /destination changed/);
         assert.deepEqual(await fs.readdir(destination), [], 'Changed destination root is never written');

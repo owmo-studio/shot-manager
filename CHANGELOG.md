@@ -2,6 +2,14 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.0 - 2026-12-17
+
+- **A Brand's key comes from its name.** The four-letter code is gone. Each Brand's key is its name in lowercase, with each run of spaces and dashes turned into one dash and none at the ends, so "OWMO Studio" has the key `owmo-studio`. Renaming a Brand changes its key with it. A new Brand name may use only letters, numbers, spaces and dashes, and two Brands whose keys would match are refused. Configuration and the export dialogs show each key. A Brand named before 0.19 with other characters still works, shows "No key", and gets a digest warning until it is renamed.
+- **Changing a shot's Brand keeps its Series and Production.** A Series or Production can now belong to more than one Brand. When a shot gets a new Brand, its Series and Production stay, and they are added to that Brand if they weren't already. Picking a Production or Series that belongs to only one Brand still fills in that Brand on a shot that has none.
+- **Configuration groups Series and Productions by Brand.** The Brands list shows each Brand and its key. Below it, each Brand has a section with its Series and Productions, followed by No Brand for those of no Brand. Removing an entry from a Brand's section clears it from that Brand's shots only, and an entry that no Brand or shot uses any more is removed. The dropdowns that reassigned parents are gone.
+- **Agent Context digests move to schema version 4.** `primary.brand` and `brands` give each Brand's `key` in place of its `code`, and each `series` and `productions` entry lists `brands`, every Brand it belongs to, in place of a single `brand`. Updating an older export rewrites these fields.
+- Saved options move to the new links the first time 0.19 opens: each Series and Production keeps its Brand, the Brands its shots use are added, and stored codes are dropped. "Mixed Brands" no longer appears, because such a Production now belongs to each of its Brands.
+
 ## 0.18.0 - 2026-12-16
 
 - **Identity is now Brand, and Project is now Production.** A Production is the one video the footage is for. The inspector, Configuration, the filters, the Export dialogs and the Resolve CSV use the new names, and every Brand keeps its four-letter code, Series and Productions.

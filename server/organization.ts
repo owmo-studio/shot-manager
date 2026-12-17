@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
-import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, BRAND_CODE_PATTERN, normalizeBrandCode, normalizeOption, suggestBrandCode, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
-import type { ClipAttributes, ClipRole, OptionLinkChanges, OptionLinks, OptionRemovalPlan, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
+import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, brandKey, normalizeBrand, normalizeOption, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
+import type { ClipAttributes, ClipRole, OptionLinks, OptionRemovalPlan, OptionRemovals, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
 import type { VideoFingerprint } from '../shared/shots';
@@ -15,17 +15,16 @@ const draftKeyPattern = new RegExp(`^${VIDEO_SAMPLE_SCHEME}:[a-f0-9]{64}$`);
 
 export interface ThumbnailDraft { digest: string; revision: number }
 interface DraftRecord { thumbnailDraft?: ThumbnailDraft; ingestion?: IngestionReceipt; libraryBaseline?: ClipAttributes; pendingAttributes?: boolean; data: ShotOrganization; lastScannedAt: number; lastEditedAt: number; previousProductions?: string[]; clip?: { name: string; path: string } }
-interface OrganizationState { version: 11; vocabulary: TagVocabulary; links: OptionLinks; drafts: Record<string, DraftRecord> }
-export type LinkChanges = OptionLinkChanges;
+interface OrganizationState { version: 12; vocabulary: TagVocabulary; links: OptionLinks; drafts: Record<string, DraftRecord> }
 const singleField = (field: string): field is 'brand' | 'series' | 'production' => field === 'brand' || field === 'series' || field === 'production';
-const emptyState = (): OrganizationState => ({ version: 11, vocabulary: emptyVocabulary(), links: emptyLinks(), drafts: {} });
+const emptyState = (): OrganizationState => ({ version: 12, vocabulary: emptyVocabulary(), links: emptyLinks(), drafts: {} });
 const plainRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function validLinks(value: unknown): value is OptionLinks {
-    if (!plainRecord(value) || !plainRecord(value.brands) || !plainRecord(value.series) || !plainRecord(value.productions)) return false;
-    const name = (item: unknown) => item === null || (typeof item === 'string' && !!item);
-    return Object.values(value.brands).every(entry => plainRecord(entry) && typeof entry.code === 'string' && BRAND_CODE_PATTERN.test(entry.code)) &&
-        Object.values(value.series).every(entry => plainRecord(entry) && name(entry.brand)) &&
-        Object.values(value.productions).every(entry => plainRecord(entry) && name(entry.brand) && name(entry.series));
+    if (!plainRecord(value) || !plainRecord(value.series) || !plainRecord(value.productions)) return false;
+    const name = (item: unknown) => typeof item === 'string' && !!item;
+    const brands = (item: unknown) => Array.isArray(item) && item.every(name);
+    return Object.values(value.series).every(entry => plainRecord(entry) && brands(entry.brands)) &&
+        Object.values(value.productions).every(entry => plainRecord(entry) && brands(entry.brands) && (entry.series === null || name(entry.series)));
 }
 // Version 10 named Brand identity and Production project. Renames the option lists, the codes and links,
 // and each draft's retained Productions. Drafts' attributes are read through validateClipAttributes.
@@ -55,35 +54,28 @@ function sharedValue(drafts: Record<string, DraftRecord>, field: 'series' | 'pro
     const values = new Set(Object.values(drafts).filter(record => record.data[field] === name).flatMap(record => record.data[of] ? [record.data[of]] : []));
     return values.size === 1 ? [...values][0] : null;
 }
-/** Productions whose clips name more than one Brand, so their Brand could not be inferred. */
-function mixedProductions(state: OrganizationState) {
-    const brands = new Map<string, Set<string>>();
-    for (const record of Object.values(state.drafts)) {
-        if (!record.data.production || !record.data.brand) continue;
-        brands.set(record.data.production, (brands.get(record.data.production) ?? new Set()).add(record.data.brand));
-    }
-    return [...brands].filter(([, set]) => set.size > 1).map(([name]) => name).sort();
+// Whether Configuration takes this clip's Series or Production out of the clip's Brand, or out of No Brand.
+function unlinked(removals: OptionRemovals, data: ShotOrganization, field: 'series' | 'production') {
+    return !!data[field] && !!removals.unlinks?.some(unlink => unlink.field === field && unlink.name === data[field] && unlink.brand === (data.brand ?? null));
 }
-/** Keeps the links in step with the option lists: every Brand has a code, every Series and Production a parent entry,
- * inferred from the clips that use it when it is first seen, and no link names a removed option. */
+/** Keeps the links in step with the option lists and the clips. No link names a removed option, a Production's
+ * Series is inferred from its clips when it is first seen, and a clip's Series and Production belong to its Brand,
+ * so changing a clip's Brand adds them to the new one. Configuration takes them out of a Brand again. */
 function reconcileLinks(state: OrganizationState) {
-    const { vocabulary, drafts } = state;
-    const links = state.links;
-    for (const [field, key] of [['brand', 'brands'], ['series', 'series'], ['production', 'productions']] as const)
+    const { vocabulary, drafts, links } = state;
+    for (const [field, key] of [['series', 'series'], ['production', 'productions']] as const)
         for (const name of Object.keys(links[key])) if (!vocabulary[field].includes(name)) delete links[key][name];
-    const codes = Object.values(links.brands).map(entry => entry.code);
-    for (const name of vocabulary.brand) if (!links.brands[name]) { const code = suggestBrandCode(name, codes); codes.push(code); links.brands[name] = { code }; }
-    const brand = (value: string | null | undefined) => value && links.brands[value] ? value : null;
-    for (const name of vocabulary.series) {
-        links.series[name] ??= { brand: sharedValue(drafts, 'series', name, 'brand') };
-        links.series[name].brand = brand(links.series[name].brand);
-    }
+    const known = (brands: string[]) => [...new Set(brands.filter(brand => vocabulary.brand.includes(brand)))].sort();
+    for (const name of vocabulary.series) links.series[name] = { brands: known(links.series[name]?.brands ?? []) };
     for (const name of vocabulary.production) {
-        links.productions[name] ??= { brand: sharedValue(drafts, 'production', name, 'brand'), series: sharedValue(drafts, 'production', name, 'series') };
-        const link = links.productions[name];
-        link.brand = brand(link.brand);
+        const link = links.productions[name] ??= { brands: [], series: sharedValue(drafts, 'production', name, 'series') };
+        link.brands = known(link.brands);
         if (link.series && !links.series[link.series]) link.series = null;
-        if (link.series && links.series[link.series].brand) link.brand = links.series[link.series].brand;
+    }
+    for (const { data } of Object.values(drafts)) {
+        if (!data.brand || !vocabulary.brand.includes(data.brand)) continue;
+        for (const link of [data.series ? links.series[data.series] : undefined, data.production ? links.productions[data.production] : undefined])
+            if (link && !link.brands.includes(data.brand)) link.brands = [...link.brands, data.brand].sort();
     }
 }
 
@@ -113,7 +105,19 @@ export class OrganizationStore {
                 if ((state.version as number) === 9 && state.vocabulary) { (state.version as number) = 10; state.vocabulary.series = []; state.links = emptyLinks(); }
                 const renamedKeys = (state.version as number) === 10;
                 if (renamedKeys) migrateToBrandAndProduction(state as unknown as Record<string, unknown>);
-                if (state.version !== 11 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
+                // Version 11 stored a four-letter code for each Brand, and one Brand for each Series and Production.
+                // A Brand's key now comes from its label, and a Series or Production can belong to several Brands.
+                if ((state.version as number) === 11 && plainRecord(state.links)) {
+                    const links = state.links as unknown as Record<string, unknown>;
+                    delete links.brands;
+                    for (const group of [links.series, links.productions]) if (plainRecord(group)) for (const entry of Object.values(group)) {
+                        if (!plainRecord(entry) || !('brand' in entry)) continue;
+                        entry.brands = typeof entry.brand === 'string' && entry.brand ? [entry.brand] : [];
+                        delete entry.brand;
+                    }
+                    (state.version as number) = 12;
+                }
+                if (state.version !== 12 || !validLinks(state.links) || !state.vocabulary || !state.drafts || typeof state.drafts !== 'object' || Array.isArray(state.drafts)) throw new Error('Invalid state');
                 for (const field of TAG_FIELDS) {
                     if (!Array.isArray(state.vocabulary[field]) || state.vocabulary[field].some(value => typeof value !== 'string' || (field === 'tags' ? normalizeTag(value) : normalizeOption(value)) !== value)) throw new Error('Invalid vocabulary');
                 }
@@ -187,33 +191,7 @@ export class OrganizationStore {
     }
 
     private options(state: OrganizationState): TagVocabulary {
-        return { ...structuredClone(state.vocabulary), tags: [], links: { ...structuredClone(state.links), mixedProductions: mixedProductions(state) } };
-    }
-
-    /** Sets Brand codes and the parents of Series and Productions. Clips keep their own values. */
-    setLinks(changes: LinkChanges) {
-        return this.serialize(async () => {
-            const next = await this.nextState();
-            const { links, vocabulary } = next;
-            const known = (field: 'brand' | 'series' | 'production', name: string | null) => {
-                if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer an option. Refresh and try again.`);
-                return name;
-            };
-            for (const [name, code] of Object.entries(changes.brands ?? {})) { known('brand', name); links.brands[name] = { code: normalizeBrandCode(code) }; }
-            const codes = Object.entries(links.brands).map(([, entry]) => entry.code);
-            const repeated = codes.find((code, index) => codes.indexOf(code) !== index);
-            if (repeated) throw new Error(`Two Brands use the code ${repeated}. Give each its own code.`);
-            for (const [name, brand] of Object.entries(changes.series ?? {})) { known('series', name); links.series[name] = { brand: known('brand', brand) }; }
-            for (const [name, link] of Object.entries(changes.productions ?? {})) {
-                known('production', name);
-                const series = known('series', link.series);
-                const parent = series ? links.series[series]?.brand ?? null : null;
-                if (parent && link.brand && parent !== link.brand) throw new Error(`${series} belongs to ${parent}, not ${link.brand}.`);
-                links.productions[name] = { brand: parent ?? known('brand', link.brand), series };
-            }
-            await this.save(next);
-            return this.options(next);
-        });
+        return { ...structuredClone(state.vocabulary), tags: [], links: structuredClone(state.links) };
     }
 
     vocabulary() { return this.serialize(async () => this.options(await this.load())); }
@@ -273,6 +251,12 @@ export class OrganizationStore {
                 const value = action.value;
                 const existing = next.vocabulary[action.field].find(option => option.toLocaleLowerCase() === value.toLocaleLowerCase());
                 if (existing) action = { field: action.field, operation: action.operation as 'add' | 'remove', value: existing };
+                // A new Brand's name must give it a key. One named before 0.19 can still be applied as it is.
+                else if (action.field === 'brand' && action.operation === 'add') action = { ...action, value: normalizeBrand(action.value) };
+                // Each Brand's key names its files elsewhere, so no two Brands may share one.
+                const key = action.field === 'brand' && action.operation === 'add' ? brandKey(action.value) : null;
+                const clash = key && next.vocabulary.brand.find(option => option !== action.value && brandKey(option) === key);
+                if (clash) throw new Error(`${action.value} would have the same key as ${clash} (${key}). Use ${clash}, or another name.`);
             }
             if (!validate()) throw new Error('Selected shots are now locked.');
             const keys = [...new Set(fingerprints.map(organizationKey))];
@@ -456,14 +440,15 @@ export class OrganizationStore {
         });
     }
 
-    private removalPlan(state: OrganizationState, removals: TagVocabulary, active: Set<string>): OptionRemovalPlan {
+    private removalPlan(state: OrganizationState, removals: OptionRemovals, active: Set<string>): OptionRemovalPlan {
         const clips: OptionRemovalPlan['clips'] = [];
         const versions: unknown[] = [];
         for (const [key, record] of Object.entries(state.drafts).sort(([a], [b]) => a.localeCompare(b))) {
             const removed = emptyVocabulary();
             removed.brand = record.data.brand && removals.brand.includes(record.data.brand) ? [record.data.brand] : [];
-            removed.series = record.data.series && removals.series.includes(record.data.series) ? [record.data.series] : [];
+            removed.series = record.data.series && (removals.series.includes(record.data.series) || unlinked(removals, record.data, 'series')) ? [record.data.series] : [];
             removed.production = [...new Set([...(record.data.production ? [record.data.production] : []), ...(record.previousProductions ?? [])])].filter(value => removals.production.includes(value));
+            if (unlinked(removals, record.data, 'production') && !removed.production.includes(record.data.production!)) removed.production.push(record.data.production!);
             removed.tags = record.data.tags.filter(value => removals.tags.includes(value));
             if (!TAG_FIELDS.some(field => removed[field].length)) continue;
             clips.push({ key, name: record.clip?.name ?? `Saved shot ${key.slice(-12)}`, path: record.clip?.path, status: active.has(key) ? 'active' : 'saved', removals: removed });
@@ -488,40 +473,42 @@ export class OrganizationStore {
             }
             for (const { key } of plan.clips) {
                 const record = next.drafts[key];
+                if (record.data.production && (removals.production.includes(record.data.production) || unlinked(removals, record.data, 'production'))) record.data.production = null;
+                if (record.data.series && (removals.series.includes(record.data.series) || unlinked(removals, record.data, 'series'))) delete record.data.series;
                 if (record.data.brand && removals.brand.includes(record.data.brand)) record.data.brand = null;
-                if (record.data.production && removals.production.includes(record.data.production)) record.data.production = null;
-                if (record.data.series && removals.series.includes(record.data.series)) delete record.data.series;
                 record.data.tags = record.data.tags.filter(value => !removals.tags.includes(value));
                 if (record.previousProductions) record.previousProductions = record.previousProductions.filter(value => !removals.production.includes(value));
                 record.lastEditedAt = this.now();
                 record.pendingAttributes = attributesChanged(record.data, record.libraryBaseline);
+            }
+            // A Series or Production taken out of its last Brand, and no longer named by any clip, is removed.
+            for (const { brand, field, name } of removals.unlinks ?? []) {
+                const link = field === 'series' ? next.links.series[name] : next.links.productions[name];
+                if (link) link.brands = link.brands.filter(value => value !== brand);
+                if ((link && link.brands.length) || Object.values(next.drafts).some(record => record.data[field] === name)) continue;
+                next.vocabulary[field] = next.vocabulary[field].filter(option => option !== name);
+                if (field === 'production') for (const record of Object.values(next.drafts))
+                    if (record.previousProductions?.includes(name)) record.previousProductions = record.previousProductions.filter(value => value !== name);
             }
             await this.save(next, validate);
             return { vocabulary: this.options(next), drafts: Object.fromEntries(Object.entries(next.drafts).map(([key, record]) => [key, structuredClone(record.data)])) };
         });
     }
 
-    /** After a clip picks an option, fills in or clears the related fields from the stored links:
-     * a Production brings its Brand and Series, a Series its Brand, and a Brand clears a Series or Production of another Brand. */
+    /** After a clip picks an option, fills in the related fields from the stored links: a Production brings its Series,
+     * and a Production or Series of only one Brand brings that Brand when the clip has none. A Series clears a Production
+     * of another Series. A new Brand keeps the clip's Series and Production, and saving adds them to that Brand. */
     private followLinks(links: OptionLinks, data: ShotOrganization, field: 'brand' | 'series' | 'production') {
+        const only = (link: { brands: string[] } | undefined) => link?.brands.length === 1 ? link.brands[0] : null;
         if (field === 'production' && data.production && links.productions[data.production]) {
             const link = links.productions[data.production];
-            if (link.brand) data.brand = link.brand;
-            if (link.series) data.series = link.series; else if (link.brand) delete data.series;
-            return;
+            data.brand ??= only(link);
+            if (link.series) data.series = link.series;
         }
-        if (field === 'series' && data.series && links.series[data.series]) {
-            const brand = links.series[data.series].brand;
-            if (brand) data.brand = brand;
+        if (field === 'series' && data.series) {
+            data.brand ??= only(links.series[data.series]);
             const production = data.production ? links.productions[data.production] : undefined;
             if (production?.series && production.series !== data.series) data.production = null;
-            return;
-        }
-        if (field === 'brand' && data.brand) {
-            const series = data.series ? links.series[data.series] : undefined;
-            if (series?.brand && series.brand !== data.brand) delete data.series;
-            const production = data.production ? links.productions[data.production] : undefined;
-            if (production?.brand && production.brand !== data.brand) data.production = null;
         }
     }
 

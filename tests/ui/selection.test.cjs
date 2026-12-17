@@ -100,7 +100,7 @@ if (!process.versions.electron) {
                 brand: ["acme", "studio"],
                 series: [],
                 production: ["demo-production"],
-                links: { brands: { acme: { code: "ACME" }, studio: { code: "STUD" } }, series: {}, productions: {}, mixedProductions: [] },
+                links: { series: {}, productions: { "demo-production": { brands: [], series: null } } },
                 tags: [
                     "music",
                     "music/edm",
@@ -137,6 +137,8 @@ if (!process.versions.electron) {
             });
             ipcMain.handle("fixture:preview-options", (_, removals) => previewOptions(removals));
             ipcMain.handle("fixture:save-options", (_, removals) => {
+                // The fixture treats taking an option out of its section as removing it.
+                for (const { field, name } of removals.unlinks ?? []) removals[field] = [...(removals[field] ?? []), name];
                 if (failOptionsSave) {
                     failOptionsSave = false;
                     throw new Error("Synthetic option save failure");
@@ -166,7 +168,6 @@ if (!process.versions.electron) {
                 });
                 for (const field of ["brand", "series", "production", "tags"])
                     vocabulary[field] = vocabulary[field].filter((value) => !removals[field].includes(value));
-                for (const name of removals.brand) delete vocabulary.links.brands[name];
                 return { vocabulary, collection };
             });
             const currentVocabulary = () => ({
@@ -476,16 +477,14 @@ if (!process.versions.electron) {
             await wait(`!!document.querySelector('dialog[open] [aria-label="Brand options"]')`);
             await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('dialog h3')).map(e=>e.textContent)`), [
-                "Brand",
-                "Series",
-                "Production",
+                "Brands",
+                "acme",
+                "studio",
+                "No Brand",
                 "Cache Summary",
-            ]);
-            assert.equal(
-                await js(`getComputedStyle(document.querySelector('[aria-label="Brand options"]')).height`),
-                "192px",
-            );
-            assert.match(await js(`document.querySelector('[aria-label="Code for acme"]').value`), /^[A-Z]{4}$/, 'Each Brand shows its code');
+            ], "Series and Productions are grouped by Brand");
+            assert.equal(await js(`document.querySelector('[aria-label="Key for acme"]').textContent`), "acme", "Each Brand shows its key");
+            assert.equal(await js(`!!document.querySelector('dialog select')`), false, "Configuration has no reassign dropdowns");
             assert.ok(
                 await js(
                     `document.querySelector('[aria-label="Configured Library location"]').getBoundingClientRect().left > Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Set Library Location').getBoundingClientRect().right`,
@@ -500,7 +499,7 @@ if (!process.versions.electron) {
             await click("Configuration");
             await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
             await click("Delete Brand option acme");
-            await click("Delete Production option demo-production");
+            await click("Remove Production demo-production from No Brand");
             const organizationBeforeSave = collection.shots.map((shot) => structuredClone(shot.organization));
             failOptionsSave = true;
             await click("Save configuration");

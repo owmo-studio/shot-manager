@@ -6,7 +6,7 @@ import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
 import { PreparingBackdrop } from './PreparingBackdrop';
 import { primaryButton, secondaryButton } from './buttonStyles';
-import { suggestPrimary, withOptionDefaults, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
+import { brandKey, offeredFor, suggestPrimary, withOptionDefaults, type ExportPrimary, type TagVocabulary } from '../../shared/organization';
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
 
@@ -125,35 +125,36 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
 // Brand and Series, and a Brand or Series leaves out the options that belong elsewhere.
 function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: TagVocabulary; value: ExportPrimary; disabled: boolean; onChange: (value: ExportPrimary) => void }) {
     const links = vocabulary.links;
-    const code = (name: string) => links?.brands[name]?.code;
-    const seriesOf = (name: string | null) => name ? links?.series[name]?.brand ?? null : null;
-    const series = vocabulary.series.filter(name => !value.brand || !seriesOf(name) || seriesOf(name) === value.brand);
+    const key = (name: string) => brandKey(name);
+    // The one Brand a Series or Production belongs to, if only one.
+    const only = (link: { brands: string[] } | undefined) => link?.brands.length === 1 ? link.brands[0] : null;
+    const series = vocabulary.series.filter(name => offeredFor(links?.series[name], value.brand));
     const productions = vocabulary.production.filter(name => {
         const link = links?.productions[name];
         if (!link) return true;
-        if (value.series) return link.series === value.series || (!link.series && (!link.brand || link.brand === value.brand));
-        return !value.brand || !link.brand || link.brand === value.brand;
+        if (value.series) return link.series === value.series || (!link.series && offeredFor(link, value.brand));
+        return offeredFor(link, value.brand);
     });
     const field = 'mt-1 block h-8 w-full min-w-0 rounded-lg border border-white/10 bg-black/10 px-2 text-xs text-zinc-200 outline-none focus:border-blue-400/50';
     const fits = (production: string | null, next: ExportPrimary) => {
         const link = production ? links?.productions[production] : undefined;
-        return !link || ((!link.brand || link.brand === next.brand) && (!link.series || link.series === next.series));
+        return !link || (offeredFor(link, next.brand) && (!link.series || link.series === next.series));
     };
     return <fieldset className="mt-5 grid grid-cols-3 gap-2" aria-label="Export for">
         <label className="text-xs text-zinc-400">Brand
             <select aria-label="Primary Brand" className={field} disabled={disabled} value={value.brand ?? ''} onChange={event => {
                 const brand = event.target.value || null;
-                const next = { ...value, brand, series: value.series && seriesOf(value.series) && seriesOf(value.series) !== brand ? null : value.series };
+                const next = { ...value, brand, series: value.series && !offeredFor(links?.series[value.series], brand) ? null : value.series };
                 onChange({ ...next, production: fits(next.production, next) ? next.production : null });
             }}>
                 <option value="" disabled>Choose…</option>
-                {vocabulary.brand.map(name => <option key={name} value={name}>{code(name) ? `${name} (${code(name)})` : name}</option>)}
+                {vocabulary.brand.map(name => <option key={name} value={name}>{key(name) ? `${name} (${key(name)})` : name}</option>)}
             </select>
         </label>
         <label className="text-xs text-zinc-400">Series
             <select aria-label="Primary Series" className={field} disabled={disabled} value={value.series ?? ''} onChange={event => {
                 const chosen = event.target.value || null;
-                const next = { ...value, series: chosen, brand: seriesOf(chosen) ?? value.brand };
+                const next = { ...value, series: chosen, brand: (offeredFor(chosen ? links?.series[chosen] : undefined, value.brand) ? value.brand : null) ?? only(chosen ? links?.series[chosen] : undefined) };
                 onChange({ ...next, production: fits(next.production, next) ? next.production : null });
             }}>
                 <option value="">None</option>
@@ -164,7 +165,7 @@ function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: 
             <select aria-label="Primary Production" className={field} disabled={disabled} value={value.production ?? ''} onChange={event => {
                 const production = event.target.value || null;
                 const link = production ? links?.productions[production] : undefined;
-                onChange({ production, brand: link?.brand ?? value.brand, series: link ? link.series : value.series });
+                onChange({ production, brand: (offeredFor(link, value.brand) ? value.brand : null) ?? only(link), series: link ? link.series : value.series });
             }}>
                 <option value="">None</option>
                 {productions.map(name => <option key={name} value={name}>{name}</option>)}

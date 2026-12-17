@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import { emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
+import { brandKey, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { shotListFilename } from '../shared/shotList';
@@ -17,7 +17,9 @@ export const digestSchema = 'shot-manager/agent-digest';
 // Version 2 moved visual spans out of takes into one Context/Visual/ file per clip.
 // Version 3 renamed Identity to Brand and Project to Production: attributes.brand and .production, primary.brand and .production,
 // brands, productions, scope.brands and .productions, and brand on series and productions.
-export const digestSchemaVersion = 3;
+// Version 4 replaced each Brand's code with its key, derived from its name, and brand on series and productions
+// with brands, every Brand each belongs to.
+export const digestSchemaVersion = 4;
 export const visualSchema = 'shot-manager/visual-spans';
 // Version 2 replaced free-text framing and angle with shotType.
 export const visualSchemaVersion = 2;
@@ -108,10 +110,10 @@ export interface Digest {
     // series is absent in digests written before Shot Manager 0.17.
     scope: { brands: string[]; series?: string[]; productions: string[] };
     // The rest of this group is absent in digests written before Shot Manager 0.17.
-    primary?: { brand: { name: string; code: string | null } | null; series: { name: string; slug: string | null } | null; production: { name: string; slug: string | null } | null };
-    brands?: Record<string, { code: string | null }>;
-    series?: Record<string, { slug: string | null; brand: string | null }>;
-    productions?: Record<string, { slug: string | null; brand: string | null; series: string | null }>;
+    primary?: { brand: { name: string; key: string | null } | null; series: { name: string; slug: string | null } | null; production: { name: string; slug: string | null } | null };
+    brands?: Record<string, { key: string | null }>;
+    series?: Record<string, { slug: string | null; brands: string[] }>;
+    productions?: Record<string, { slug: string | null; brands: string[]; series: string | null }>;
     // How many clips have each role. Absent in digests written before roles.
     roles?: Record<ClipRole | 'unassigned', number>;
     // What each role value means, from the labels a person picks in Shot Manager. Absent in digests written before it.
@@ -156,8 +158,8 @@ const conventions = {
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the brand, series and production they belong to, and the sequence, shot, take and camera grouping.',
-    hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its code, four capital letters used in folder names. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and the Brand, and for a production the Series, it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
-    primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the code and slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
+    hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its key, its name in lowercase letters and digits joined by hyphens, which names its files and folders elsewhere and always matches the name. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and brands, every Brand it belongs to, which may be several or none. A production also gives the Series it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
+    primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the Brand\'s key and the slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
@@ -358,12 +360,12 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (digest?.schema !== digestSchema || ![1, 2, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
+    if (digest?.schema !== digestSchema || ![1, 2, 3, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
         (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
         throw new Error(invalid);
     // Earlier versions named Brand identity and Production project. Kept clips carry the new keys, in the old keys' places;
     // the lookups are rebuilt on assembly.
-    if (digest.schemaVersion === 2) digest.schemaVersion = digestSchemaVersion;
+    if (digest.schemaVersion === 2 || digest.schemaVersion === 3) digest.schemaVersion = digestSchemaVersion;
     const renamed: Record<string, string> = { identity: 'brand', project: 'production' };
     const upgrade = (item: Record<string, unknown>) => !Object.keys(renamed).some(key => key in item) ? item :
         Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key in renamed ? (renamed[key] in item ? [] : [[renamed[key], value]]) : [[key, value]]));
@@ -590,9 +592,9 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
     const brandNames = [...new Set([...values('brand'), ...(primary.brand ? [primary.brand] : [])])].sort();
     const seriesNames = [...new Set([...values('series'), ...(primary.series ? [primary.series] : [])])].sort();
     const productionNames = [...new Set([...values('production'), ...(primary.production ? [primary.production] : [])])].sort();
-    const code = (name: string) => links.brands[name]?.code ?? null;
+    const key = (name: string) => brandKey(name);
     const named = <T,>(names: string[], entry: (name: string) => T) => Object.fromEntries(names.map(name => [name, entry(name)]));
-    for (const name of brandNames) if (!code(name)) notices.push(`Brand ${name} has no code. Set one in Shot Manager's Configuration and export again.`);
+    for (const name of brandNames) if (!key(name)) notices.push(`Brand ${name} has no key. Rename it with only letters, numbers, spaces and dashes, and export again.`);
     const unnamed = ordered.filter(([, entry]) => !entry.attributes.brand).map(([key, entry]) => `${entry.originalFilename} (${key.slice(0, 8)})`);
     if (unnamed.length) notices.push(`${unnamed.length === 1 ? 'This clip has' : `${unnamed.length} clips have`} no Brand: ${unnamed.slice(0, 10).join(', ')}${unnamed.length > 10 ? ', …' : ''}.`);
     if (!primary.brand) notices.push('No primary Brand was chosen for this export.');
@@ -600,13 +602,13 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
         schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
         ...digestText(contents, hierarchy.contextRoot), scope: { brands: values('brand'), series: values('series'), productions: values('production') },
         primary: {
-            brand: primary.brand ? { name: primary.brand, code: code(primary.brand) } : null,
+            brand: primary.brand ? { name: primary.brand, key: key(primary.brand) } : null,
             series: primary.series ? { name: primary.series, slug: optionSlug(primary.series) } : null,
             production: primary.production ? { name: primary.production, slug: optionSlug(primary.production) } : null,
         },
-        brands: named(brandNames, name => ({ code: code(name) })),
-        series: named(seriesNames, name => ({ slug: optionSlug(name), brand: links.series[name]?.brand ?? null })),
-        productions: named(productionNames, name => ({ slug: optionSlug(name), brand: links.productions[name]?.brand ?? null, series: links.productions[name]?.series ?? null })),
+        brands: named(brandNames, name => ({ key: key(name) })),
+        series: named(seriesNames, name => ({ slug: optionSlug(name), brands: links.series[name]?.brands ?? [] })),
+        productions: named(productionNames, name => ({ slug: optionSlug(name), brands: links.productions[name]?.brands ?? [], series: links.productions[name]?.series ?? null })),
         roles: ordered.reduce((counts, [, entry]) => { counts[entry.attributes.role ?? 'unassigned']++; return counts; },
             Object.fromEntries([...Object.keys(roleLabels), 'unassigned'].map(key => [key, 0])) as Record<ClipRole | 'unassigned', number>),
         roleLegend,

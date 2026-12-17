@@ -2,7 +2,7 @@ import { useClipView } from "./ClipViewContext";
 import { errorMessage } from '../../shared/errors';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ShotCollection, VideoShot } from '../../shared/shots';
-import { emptyVocabulary, normalizeOption, withOptionDefaults, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
+import { brandKey, offeredFor, emptyVocabulary, normalizeBrand, normalizeOption, withOptionDefaults, normalizeScene, normalizeTag, SCENE_MAX_LENGTH } from '../../shared/organization';
 import type { OrganizationAction, TagField, TagVocabulary } from '../../shared/organization';
 import { ClearOrganizationButton } from './ClearOrganizationButton';
 import { RevertOrganizationButton } from './RevertOrganizationButton';
@@ -21,12 +21,12 @@ export function linkedOptions(field: 'brand' | 'series' | 'production', shots: V
         return values.size === 1 ? [...values][0] : null;
     };
     const brand = shared('brand'), series = shared('series');
-    if (field === 'series') return vocabulary.series.filter(name => !brand || !links.series[name]?.brand || links.series[name].brand === brand);
+    if (field === 'series') return vocabulary.series.filter(name => offeredFor(links.series[name], brand));
     return vocabulary.production.filter(name => {
         const link = links.productions[name];
         if (!link) return true;
-        if (series) return link.series === series || (!link.series && (!link.brand || link.brand === brand));
-        return !brand || !link.brand || link.brand === brand;
+        if (series) return link.series === series || (!link.series && offeredFor(link, brand));
+        return offeredFor(link, brand);
     });
 }
 
@@ -37,7 +37,7 @@ function diffClass(changed: boolean) {
 function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
     field: TagField; shots: VideoShot[]; vocabulary: string[]; disabled: boolean;
     submit: (action: OrganizationAction) => void;
-    // A short marker shown after a value, such as a Brand's code.
+    // A short marker shown after a value, such as a Brand's key.
     badge?: (value: string) => string | undefined;
 }) {
     const single = field !== 'tags';
@@ -61,7 +61,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
     const available = mixed ? [...new Set([...vocabulary, ...counts.keys()])] : vocabulary;
     const options = available.filter(tag => tag.toLocaleLowerCase().startsWith(query.toLocaleLowerCase())).map(tag => ({ tag, create: false }));
     if (query && !available.some(value => value.toLocaleLowerCase() === query.toLocaleLowerCase())) {
-        try { options.push({ tag: single ? normalizeOption(query) : normalizeTag(query), create: true }); } catch {}
+        try { options.push({ tag: field === 'brand' ? normalizeBrand(query) : single ? normalizeOption(query) : normalizeTag(query), create: true }); } catch {}
     }
     const showSuggestions = focused && !disabled && (single || query.length > 0);
     const changed = libraryAttributeChanged(shots, field);
@@ -74,7 +74,8 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
     function commit(value: string, fromOption = false) {
         if (!value.trim()) return;
         try {
-            const tag = single ? normalizeOption(value) : normalizeTag(value);
+            const known = single && vocabulary.some(option => option.toLocaleLowerCase() === value.trim().toLocaleLowerCase());
+            const tag = field === 'brand' && !known ? normalizeBrand(value) : single ? normalizeOption(value) : normalizeTag(value);
             const remove = !single && fromOption && counts.get(tag) === shots.length;
             submit({ field, operation: remove ? 'remove' : 'add', value: tag });
             setSelectedTag(null);
@@ -88,7 +89,7 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit, badge }: {
             title={partial ? `${count} selected ${count === 1 ? 'shot' : 'shots'}` : 'Shared by all selected shots'}
             className={`inline-flex max-w-full items-center gap-1 text-zinc-300 ${single ? 'text-xs' : `rounded-md border px-2 py-1 text-[11px] ${partial ? 'border-dashed border-white/25' : 'border-white/15 bg-white/8'} ${selectedTag === tag && focused && !disabled ? 'ring-1 ring-blue-300 bg-blue-400/15 text-blue-100' : ''}`}`}>
             <span className={single ? 'min-w-0 truncate' : 'min-w-0 break-all'} title={tag}>{tag}</span>
-            {badge?.(tag) && <span data-brand-code className="shrink-0 rounded bg-white/8 px-1 font-mono text-[10px] text-zinc-400">{badge(tag)}</span>}
+            {badge?.(tag) && <span data-brand-key className="shrink-0 rounded bg-white/8 px-1 font-mono text-[10px] text-zinc-400">{badge(tag)}</span>}
             {partial && <span className="ml-1 shrink-0 text-[10px] opacity-70">{count}</span>}
             {!single && <button type="button" disabled={disabled} aria-label={`Remove tag ${tag}`}
                 title="Remove from selected shots" onClick={() => { setSelectedTag(null); submit({ field, operation: 'remove', value: tag }); }}
@@ -269,7 +270,7 @@ function AttributeEditor({ shots, onUpdated }: { shots: VideoShot[]; onUpdated: 
         <fieldset disabled={disabled} className={`flex min-w-0 flex-col gap-2.5 ${disabled ? 'opacity-50' : ''}`}>
             <div className="grid grid-cols-3 gap-2" data-brand-row>{(['brand', 'series', 'production'] as const).map(field => <TagFieldInput key={field} field={field} shots={shots}
                 vocabulary={linkedOptions(field, shots, vocabulary)} disabled={disabled} submit={action => void submit(action)}
-                badge={field === 'brand' ? value => vocabulary.links?.brands[value]?.code : undefined} />)}</div>
+                badge={field === 'brand' ? value => brandKey(value) ?? undefined : undefined} />)}</div>
             <ClipGroupingFields shots={shots} pending={pending} failure={failure} submit={action => void submit(action)} onInvalid={setFailure}
                 flush={() => { void api.flushOrganizationText().catch(() => undefined); }} />
             <div data-attribute-field="scene" data-library-diff={libraryAttributeChanged(shots, 'scene') ? 'true' : undefined} className={`block text-xs text-zinc-400${diffClass(libraryAttributeChanged(shots, 'scene'))}`}>

@@ -6,7 +6,7 @@ import type { DiscoveryRequest } from "../shared/shots";
 import type { IngestionReceipt, IngestState } from "../shared/ingestion";
 import { ingestionSignature } from './processingState';
 export { ingestionSignature } from './processingState';
-import type { ClipAttributes, OrganizationAction, TagVocabulary } from "../shared/organization";
+import type { ClipAttributes, OptionRemovals, OrganizationAction, TagVocabulary } from "../shared/organization";
 import { organizationKey } from "../shared/organization";
 import { VIDEO_SAMPLE_SCHEME } from "../shared/shots";
 import type { ShotChange, ShotCollection, ShotDetails, DiscoveryScan, VideoShot, VideoMetadata, VideoFingerprint } from "../shared/shots";
@@ -677,14 +677,14 @@ export class ShotScanner {
         );
     }
 
-    async previewOptions(removals: TagVocabulary) {
+    async previewOptions(removals: OptionRemovals) {
         this.checkOptionsEditable();
         const plan = await this.organization.previewOptions(removals, this.activeDraftKeys());
         this.checkOptionsEditable(new Set(plan.clips.map(clip => clip.key)));
         return plan;
     }
 
-    async removeOptions(removals: TagVocabulary, reviewToken: string) {
+    async removeOptions(removals: OptionRemovals, reviewToken: string) {
         this.checkOptionsEditable();
         // The review token pins the plan, so these are the drafts the save will change.
         const affected = new Set((await this.organization.previewOptions(removals, this.activeDraftKeys())).clips.map(clip => clip.key));
