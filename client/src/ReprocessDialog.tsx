@@ -30,7 +30,7 @@ export function ReprocessDialog({ ids, onClose }: { ids: string[]; onClose: () =
     }
     return <ModalDialog titleId="reprocess-title" title="Rebuild Shot Outputs" busy={busy} onCancel={onClose}>
         {review && <p className="mt-3 text-sm text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'}</p>}
-        <p className="mt-2 text-sm text-zinc-500">Checked outputs will be rebuilt for each included shot. Existing tags are kept.</p>
+        <p className="mt-2 text-sm text-zinc-500">Rebuilds the checked outputs. Tags are kept.</p>
         {review && <fieldset disabled={busy} className="my-3 flex gap-5 text-sm">
             <legend className="sr-only">Outputs to rebuild</legend>
             {processingKinds.map(kind => <label key={kind} className="flex items-center gap-2">

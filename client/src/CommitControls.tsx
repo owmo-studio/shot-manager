@@ -118,7 +118,7 @@ export function CommitControls({
                 setErrorTitle("Library unavailable");
                 setError(
                     next.libraryScan?.error ?? catalogue.error ??
-                        "The configured Library folder is unavailable. Check its location in Configuration.",
+                        "Library folder unavailable. Check Configuration.",
                 );
             }
         } catch (reason) {
