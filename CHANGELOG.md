@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.2 - 2026-12-17
+
+- Dropdowns draw their own chevron, inset from the right edge to match the other field controls.
+
 ## 0.19.1 - 2026-12-17
 
 - **Configuration cleans up one Brand at a time.** Pick a Brand from the dropdown to see its key and its Series and Productions in two fixed-height lists, as before 0.19. "No Brand" lists those of no Brand. Remove one with ×, or remove the Brand with **Remove Brand…**, which asks first and takes its Series and Productions with it. One that also belongs to another Brand stays there. Nothing changes on any shot until Save, and the window no longer grows with the number of Brands.
