@@ -325,7 +325,7 @@ export class LibrarySync {
             const latest = await this.catalogue.snapshot();
             if (captures.some(c => { const shot = latest.shots.find(s => s.id === c!.id); return !shot?.editable || shot.ingestState === 'changes-pending'; })) throw new Error('Shots changed. Commit or Revert, then review Export again.');
             if (review.generation !== this.queue.workRevision) throw new Error('Work was stopped. Review Export again.');
-            // The export's primary Brand, Series and Production, and the links that give their codes and parents.
+            // The export's primary Brand, Series and Production, and the links that give their parents.
             const vocabulary = await this.catalogue.vocabulary();
             const known = (field: 'brand' | 'series' | 'production', name: string | null) => {
                 if (name !== null && !vocabulary[field].includes(name)) throw new Error(`${name} is no longer a ${field === 'brand' ? 'Brand' : field === 'series' ? 'Series' : 'Production'}. Choose again.`);

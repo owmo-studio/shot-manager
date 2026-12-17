@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { isVideoPath } from "./discovery";
 import type { DiscoveryRequest } from "../shared/shots";
 import { ShotScanner } from "./scanner";
-import type { TagVocabulary } from "../shared/organization";
+import type { OptionRemovals } from "../shared/organization";
 
 // Folder requests are temporary discovery work, never owners of workspace clips.
 export class WorkspaceManager {
@@ -73,11 +73,11 @@ export class WorkspaceManager {
         });
     }
 
-    previewOptions(removals: TagVocabulary) {
+    previewOptions(removals: OptionRemovals) {
         return this.serialize(() => this.scanner.previewOptions(removals));
     }
 
-    saveOptions(removals: TagVocabulary, reviewToken: string) {
+    saveOptions(removals: OptionRemovals, reviewToken: string) {
         return this.serialize(() => this.scanner.removeOptions(removals, reviewToken));
     }
 }

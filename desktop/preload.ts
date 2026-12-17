@@ -110,7 +110,6 @@ const desktop: DesktopBridge = {
   browseCache: () => invoke('local-data:browse'),
   getCacheInventory: () => invoke('local-data:inventory'),
   getTagVocabulary: () => invoke('organization:vocabulary'),
-  saveOptionLinks: (changes) => invoke('configuration:save-links', changes),
   updateOrganization: (shotIds, action) => invoke('organization:update', shotIds, action),
   revertOrganization: shotIds => invoke('organization:revert', shotIds),
   getConfiguration: () => invoke('configuration:get'),

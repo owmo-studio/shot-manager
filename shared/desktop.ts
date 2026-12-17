@@ -1,7 +1,7 @@
 import type { IngestReview, IngestStatus, StopScope, WorkQueue } from './ingestion'
 import type { DiscoveryRequest, ShotChange, ShotCollection, ShotDetails } from './shots'
 import type { ViewingLut, ViewingProfile } from './viewing'
-import type { ExportPrimary, OptionLinkChanges, OptionRemovalPlan, OrganizationAction, TagVocabulary } from './organization'
+import type { ExportPrimary, OptionRemovalPlan, OptionRemovals, OrganizationAction, TagVocabulary } from './organization'
 import type { IPCResult } from './errors'
 import type { LibraryCollection, LibraryDeleteReview, LibraryDeleteStarted, OrphanDataReview, OrphanDataResult } from './library'
 import type { ExportContents, SyncReview } from './sync'
@@ -120,15 +120,14 @@ export interface DesktopAPI {
   getSaveStatus: () => Promise<SaveStatus>
   onSaveStatusChanged: (listener: (status: SaveStatus) => void) => () => void
   retryOrganizationSaves: () => Promise<void>
-  previewConfigurationOptions: (removals: TagVocabulary) => Promise<OptionRemovalPlan>
-  saveConfigurationOptions: (removals: TagVocabulary, reviewToken: string) => Promise<{ vocabulary: TagVocabulary; collection: ShotCollection }>
+  previewConfigurationOptions: (removals: OptionRemovals) => Promise<OptionRemovalPlan>
+  saveConfigurationOptions: (removals: OptionRemovals, reviewToken: string) => Promise<{ vocabulary: TagVocabulary; collection: ShotCollection }>
   flushOrganizationText: () => Promise<void>
   getLocalDataSummary: () => Promise<LocalDataSummary>
   clearLocalData: (selection: CacheSelection) => Promise<{ collection: ShotCollection; configuration: AppConfiguration; workspaceReset: boolean }>
   browseCache: () => Promise<void>
   getCacheInventory: () => Promise<CacheInventory>
   getTagVocabulary: () => Promise<TagVocabulary>
-  saveOptionLinks: (changes: OptionLinkChanges) => Promise<TagVocabulary>
   updateOrganization: (shotIds: string[], action: OrganizationAction) => Promise<{ collection: ShotCollection; vocabulary: TagVocabulary }>
   revertOrganization: (shotIds: string[]) => Promise<{ collection: ShotCollection; vocabulary: TagVocabulary }>
   getConfiguration: () => Promise<AppConfiguration>
