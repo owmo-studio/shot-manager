@@ -5,6 +5,9 @@ Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit m
 ## 0.19.2 - 2026-12-17
 
 - Dropdowns draw their own chevron, inset from the right edge to match the other field controls.
+- The menu bar icon's items read **Show** or **Hide**, and **Hide on Launch** (formerly Start Hidden).
+- The inspector's Brand, Series and Production fields drop their × button. Right-click the field's label and choose Clear instead.
+- Configuration's Brand menu drops down below the field instead of opening over it.
 
 ## 0.19.1 - 2026-12-17
 

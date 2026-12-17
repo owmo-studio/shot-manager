@@ -145,7 +145,7 @@ if (!process.versions.electron) {
             await js(`document.querySelector('[aria-label="Configuration"]').click()`);
             await until(() => js(`!!document.querySelector('dialog[open] #configuration-title')`), 'Configuration did not reopen');
             assert.equal(await js(`Array.from(document.querySelectorAll('label')).some(label => /hidden/i.test(label.textContent))`), false,
-                'Start Hidden lives in the menu bar icon, not Configuration');
+                'Hide on Launch lives in the menu bar icon, not Configuration');
             await js(`document.querySelector('[aria-label="Close configuration"]').click()`);
             await js('window.desktop.chooseClips()');
             await until(()=>js(`window.desktop.getShots().then(s=>s.shots.length===1&&s.shots[0].thumbnailStatus==='ready')`),'Finder PATH must support inspection and thumbnails');

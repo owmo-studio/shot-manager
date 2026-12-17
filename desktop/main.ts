@@ -906,7 +906,7 @@ if (!app.requestSingleInstanceLock()) {
         menuBar?.refresh()
         const message = error instanceof Error ? error.message : String(error)
         diagnostics.record('Configuration', message)
-        dialog.showErrorBox('Could not save Start Hidden', message)
+        dialog.showErrorBox('Could not save Hide on Launch', message)
       })
     }
     menuBar = createMenuBarIcon(() => !!mainWindow?.isVisible() && !mainWindow.isMinimized() && !app.isHidden(), showMainWindow, hideMainWindow,
