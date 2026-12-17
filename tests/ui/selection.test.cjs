@@ -337,6 +337,20 @@ if (!process.versions.electron) {
                 await new Promise((resolve) => setTimeout(resolve, 15));
             };
             const inspect = (n, modifiers) => click(`Inspect Clip ${n}.mp4`, modifiers);
+            // Configuration cleans up one Brand at a time, chosen by its label in the dropdown.
+            const brandChoices = `Array.from(document.querySelectorAll('#options-brand option')).map(o=>o.textContent)`;
+            const chooseBrand = async (label) => {
+                await wait(`${brandChoices}.includes(${JSON.stringify(label)})`);
+                await js(`(()=>{const s=document.querySelector('#options-brand');s.selectedIndex=Array.from(s.options).findIndex(o=>o.textContent===${JSON.stringify(label)});s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+                await wait(`document.querySelector('#options-brand').selectedOptions[0]?.textContent===${JSON.stringify(label)}`);
+            };
+            const removeBrand = async (label) => {
+                await chooseBrand(label);
+                await js(`Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Remove Brand…').click()`);
+                await wait(`document.querySelector('#remove-brand-title')?.textContent===${JSON.stringify(`Remove ${label}?`)}`);
+                await js(`Array.from(document.querySelectorAll('dialog[role="alertdialog"] button')).find(b=>b.textContent==='Remove Brand').click()`);
+                await wait(`!document.querySelector('#remove-brand-title')`);
+            };
             const arrow = async (key) => {
                 window.webContents.sendInputEvent({ type: "keyDown", keyCode: key });
                 window.webContents.sendInputEvent({ type: "keyUp", keyCode: key });
@@ -474,38 +488,38 @@ if (!process.versions.electron) {
                 `document.querySelector('[aria-label="Library location"]').textContent.includes('Library Not Configured')`,
             );
             await click("Configuration");
-            await wait(`!!document.querySelector('dialog[open] [aria-label="Brand options"]')`);
-            await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
+            await wait(`!!document.querySelector('dialog[open] #options-brand')`);
+            await wait(`${brandChoices}.includes('acme')`);
+            assert.deepEqual(await js(brandChoices), ["acme", "studio", "No Brand"], "One dropdown lists the Brands, then No Brand");
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('dialog h3')).map(e=>e.textContent)`), [
-                "Brands",
-                "acme",
-                "studio",
-                "No Brand",
+                "Series",
+                "Productions",
                 "Cache Summary",
-            ], "Series and Productions are grouped by Brand");
-            assert.equal(await js(`document.querySelector('[aria-label="Key for acme"]').textContent`), "acme", "Each Brand shows its key");
-            assert.equal(await js(`!!document.querySelector('dialog select')`), false, "Configuration has no reassign dropdowns");
+            ], "The chosen Brand's Series and Productions sit in two columns");
+            assert.equal(await js(`document.querySelector('[aria-label="Key for acme"]').textContent`), "acme", "The chosen Brand shows its key");
+            assert.equal(await js(`document.querySelectorAll('dialog select').length`), 1, "Configuration has no reassign dropdowns");
+            assert.equal(await js(`getComputedStyle(document.querySelector('[aria-label="acme Productions"]')).height`), "192px", "The lists have a fixed height");
             assert.ok(
                 await js(
                     `document.querySelector('[aria-label="Configured Library location"]').getBoundingClientRect().left > Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Set Library Location').getBoundingClientRect().right`,
                 ),
             );
-            await click("Delete Brand option acme");
+            await removeBrand("acme");
             assert.ok(vocabulary.brand.includes("acme"), "Deletion is staged until Save");
             await js(
                 `Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Cancel').click()`,
             );
             await wait(`!document.querySelector('dialog[open]')`);
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`);
-            await click("Delete Brand option acme");
+            await removeBrand("acme");
+            await chooseBrand("No Brand");
             await click("Remove Production demo-production from No Brand");
             const organizationBeforeSave = collection.shots.map((shot) => structuredClone(shot.organization));
             failOptionsSave = true;
             await click("Save configuration");
             await wait(`document.querySelector('dialog [role="alert"]')?.textContent.includes('Could not save')`);
             assert.equal(
-                await js(`!!document.querySelector('[aria-label="Delete Brand option acme"]')`),
+                await js(`${brandChoices}.includes('acme')`),
                 false,
                 "Failure retains staged deletions",
             );
@@ -521,7 +535,7 @@ if (!process.versions.electron) {
                 "Configuration never changes clip information",
             );
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Delete Brand option studio"]')`);
+            await wait(`${brandChoices}.includes('studio')`);
             collection = {
                 ...collection,
                 revision: collection.revision + 1,
@@ -540,7 +554,7 @@ if (!process.versions.electron) {
                 ),
             };
             const affectedBefore = structuredClone(collection.shots.map((shot) => shot.organization));
-            await click("Delete Brand option studio");
+            await removeBrand("studio");
             await click("Save configuration");
             await wait(
                 `document.querySelector('[role="alertdialog"]')?.textContent.includes('saved options and 2 shot drafts')`,
@@ -571,13 +585,13 @@ if (!process.versions.electron) {
                 affectedBefore,
                 "Cancel preserves all assignments",
             );
-            await wait(`!!document.querySelector('[aria-label="Delete Brand option studio"]')`);
+            await wait(`${brandChoices}.includes('studio')`);
             assert.equal(
                 await js(`document.querySelector('[aria-label="Save configuration"]').disabled`),
                 true,
                 "Cancel restores the list and clears staged changes",
             );
-            await click("Delete Brand option studio");
+            await removeBrand("studio");
             await click("Save configuration");
             await wait(`!!document.querySelector('[aria-label="Shots affected by removal"]')`);
             if (process.env.SHOT_MANAGER_OPTIONS_SCREENSHOT)
@@ -592,7 +606,7 @@ if (!process.versions.electron) {
             assert.equal(collection.shots[0].organization.notes, "Keep notes");
             assert.ok(!vocabulary.brand.includes("studio"));
             await click("Configuration");
-            await wait(`!!document.querySelector('[aria-label="Brand options"]')`);
+            await wait(`!!document.querySelector('#options-brand')`);
             assert.equal(await js(`!!document.querySelector('[aria-label="Tags options"]')`), false);
             await wait(`document.querySelector('[aria-label="Cache summary"]')?.textContent.includes('6.8 KB used')`);
             assert.ok(await js(`document.querySelector('[aria-label="Cache summary"]').textContent.includes('Proxies: 4.0 KB')`));
