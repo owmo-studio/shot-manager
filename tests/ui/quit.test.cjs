@@ -153,14 +153,14 @@ if (!process.versions.electron) {
                 item.click(item);
             };
             assert.equal(window.isVisible(), !startHidden, 'Startup preference controls initial visibility');
-            if (startHidden) trayAction('Show Shot Manager');
+            if (startHidden) trayAction('Show');
             await wait(() => window.isVisible());
-            assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide Shot Manager', 'Start Hidden', '', 'Exit']);
-            assert.equal(trayMenu.getMenuItemById('start-hidden').checked, startHidden, 'Start Hidden reflects the saved preference');
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide', 'Hide on Launch', '', 'Exit']);
+            assert.equal(trayMenu.getMenuItemById('start-hidden').checked, startHidden, 'Hide on Launch reflects the saved preference');
             const savedStartHidden = () => { try { return JSON.parse(fs.readFileSync(join(profile, 'configuration.json'), 'utf8')).startHidden === true; } catch { return undefined; } };
-            trayAction('Start Hidden');
+            trayAction('Hide on Launch');
             await wait(() => trayMenu.getMenuItemById('start-hidden').checked === !startHidden && savedStartHidden() === !startHidden);
-            trayAction('Start Hidden');
+            trayAction('Hide on Launch');
             await wait(() => trayMenu.getMenuItemById('start-hidden').checked === startHidden && savedStartHidden() === startHidden);
             if (closeButton) window.close();
             else if (mode === 'normal') {
@@ -168,12 +168,12 @@ if (!process.versions.electron) {
                 window.webContents.focus();
                 window.webContents.sendInputEvent({type:'keyDown',keyCode:'Q',modifiers:['meta']});
                 window.webContents.sendInputEvent({type:'keyUp',keyCode:'Q',modifiers:['meta']});
-            } else trayAction('Hide Shot Manager');
+            } else trayAction('Hide');
             await wait(() => !window.isVisible());
             assert.ok(!observedQuit && !window.isDestroyed() && !shutdownRequested);
-            assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Shot Manager', 'Start Hidden', '', 'Exit']);
+            assert.deepEqual(trayMenu.items.map(item => item.label), ['Show', 'Hide on Launch', '', 'Exit']);
             assert.equal((await window.webContents.executeJavaScript('window.desktop.getBackendStatus()')).state, 'connected');
-            trayAction('Show Shot Manager');
+            trayAction('Show');
             await wait(() => window.isVisible());
             const ipcError = await window.webContents.executeJavaScript(`window.desktop.getShotDetails('0'.repeat(64)).then(()=>null,error=>({message:error.message,code:error.code,status:error.status,outcome:error.outcome}))`);
             assert.equal(ipcError.status,404,'HTTP status survives the real preload boundary');

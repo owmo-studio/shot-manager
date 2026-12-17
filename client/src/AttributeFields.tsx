@@ -144,10 +144,6 @@ function TagFieldInput({ field, shots, vocabulary, disabled, submit }: {
                 <span className="min-w-0 truncate text-xs text-zinc-400">{mixed ? 'Mixed' : chips.length ? chips : shots.length ? 'Not assigned' : ''}</span>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="size-4 shrink-0 text-zinc-500" aria-hidden="true"><path d="m5 7 5 5 5-5" strokeWidth="1.5" /></svg>
             </button>
-            {counts.size > 0 && <button type="button" disabled={disabled}
-                aria-label={`Clear ${labels[field]}`}
-                onClick={() => { for (const tag of counts.keys()) submit({ field, operation: 'remove', value: tag }); }}
-                title={`Clear ${labels[field]} from selected shots`} className="mr-2 grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-white/10 hover:text-zinc-200">×</button>}
         </div> : <div onClick={event => { if (!(event.target instanceof Element) || !event.target.closest('button')) { setSelectedTag(null); setFocused(true); input.current?.focus(); } }}
             className="tag-control mt-1.5 flex h-19 cursor-text flex-wrap content-start items-center gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-black/10 p-2 focus-within:border-blue-400/50">
             {!collapsedMixedTags && chips}{editor}

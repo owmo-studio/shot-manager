@@ -436,6 +436,8 @@ function BrandOptions({ vocabulary, removals, disabled, onRemoveBrand, onUnlink 
     const [chosen, setChosen] = useState<string | null>(null);
     const [confirming, setConfirming] = useState<string | null>(null);
     const noBrand = "\u0000none";
+    const [open, setOpen] = useState(false);
+    const choices = [...brands.map((value) => ({ value, label: value })), ...(unbranded ? [{ value: noBrand, label: "No Brand" }] : [])];
     const brand = chosen === noBrand && unbranded ? null : chosen && brands.includes(chosen) ? chosen : brands[0] ?? null;
     const key = brand ? brandKey(brand) : null;
     const columns = [["series", "Series", brandEntries(vocabulary, removals, brand, "series")],
@@ -446,12 +448,28 @@ function BrandOptions({ vocabulary, removals, disabled, onRemoveBrand, onUnlink 
         <section className="mt-6 min-w-0" aria-labelledby="options-brand-title">
             <label id="options-brand-title" htmlFor="options-brand" className="mb-2 block text-xs font-medium text-zinc-400">Brand</label>
             <div className="flex items-center gap-2">
-                <select id="options-brand" aria-label="Brand to clean up" value={brand ?? noBrand} disabled={disabled || (!brands.length && !unbranded)}
-                    onChange={(event) => setChosen(event.target.value)} className={`${control} min-w-0 flex-1`}>
-                    {brands.map((value) => <option key={value} value={value}>{value}</option>)}
-                    {unbranded && <option value={noBrand}>No Brand</option>}
-                    {!brands.length && !unbranded && <option value={noBrand}>No Brands</option>}
-                </select>
+                {/* A menu that drops below the field, unlike the native macOS popup that covers it. */}
+                <div className="relative min-w-0 flex-1" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}
+                    onKeyDown={(event) => { if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); } }}>
+                    <button type="button" id="options-brand" aria-haspopup="listbox" aria-expanded={open} aria-controls="options-brand-list"
+                        disabled={disabled || !choices.length} onClick={() => setOpen(!open)}
+                        className={`${control} flex w-full items-center justify-between gap-2 text-left hover:bg-white/4 disabled:opacity-40`}>
+                        <span className="min-w-0 truncate">{choices.length ? title : "No Brands"}</span>
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="mr-1 size-4 shrink-0 text-zinc-500" aria-hidden="true"><path d="m5 7 5 5 5-5" strokeWidth="1.5" /></svg>
+                    </button>
+                    <ul id="options-brand-list" role="listbox" aria-label="Brands" hidden={!open}
+                        className="absolute left-0 top-full z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-lg border border-white/15 bg-[#242a34] p-1 shadow-xl">
+                        {choices.map((choice) => (
+                            <li key={choice.value} role="option" aria-selected={choice.value === (brand ?? noBrand)}>
+                                <button type="button" onClick={() => { setChosen(choice.value); setOpen(false); }}
+                                    className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-white/10 ${choice.value === (brand ?? noBrand) ? "text-zinc-100" : "text-zinc-300"}`}>
+                                    <span className="min-w-0 truncate">{choice.label}</span>
+                                    {choice.value === (brand ?? noBrand) && <span aria-hidden="true" className="text-zinc-400">✓</span>}
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
                 {brand && <button type="button" disabled={disabled} onClick={() => setConfirming(brand)}
                     className="h-8 shrink-0 rounded-lg border border-red-400/40 bg-red-500/10 px-3 text-xs text-red-200 hover:bg-red-500/20 disabled:opacity-40">Remove Brand…</button>}
             </div>

@@ -338,11 +338,13 @@ if (!process.versions.electron) {
             };
             const inspect = (n, modifiers) => click(`Inspect Clip ${n}.mp4`, modifiers);
             // Configuration cleans up one Brand at a time, chosen by its label in the dropdown.
-            const brandChoices = `Array.from(document.querySelectorAll('#options-brand option')).map(o=>o.textContent)`;
+            const brandChoices = `Array.from(document.querySelectorAll('#options-brand-list [role="option"]')).map(o=>o.textContent.replace('✓',''))`;
             const chooseBrand = async (label) => {
                 await wait(`${brandChoices}.includes(${JSON.stringify(label)})`);
-                await js(`(()=>{const s=document.querySelector('#options-brand');s.selectedIndex=Array.from(s.options).findIndex(o=>o.textContent===${JSON.stringify(label)});s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-                await wait(`document.querySelector('#options-brand').selectedOptions[0]?.textContent===${JSON.stringify(label)}`);
+                await js(`document.querySelector('#options-brand').click()`);
+                await wait(`!document.querySelector('#options-brand-list').hidden`);
+                await js(`Array.from(document.querySelectorAll('#options-brand-list [role="option"] button')).find(b=>b.textContent.replace('✓','')===${JSON.stringify(label)}).click()`);
+                await wait(`document.querySelector('#options-brand').textContent===${JSON.stringify(label)}&&document.querySelector('#options-brand-list').hidden`);
             };
             const removeBrand = async (label) => {
                 await chooseBrand(label);
@@ -497,7 +499,10 @@ if (!process.versions.electron) {
                 "Cache Summary",
             ], "The chosen Brand's Series and Productions sit in two columns");
             assert.equal(await js(`document.querySelector('[aria-label="Key for acme"]').textContent`), "acme", "The chosen Brand shows its key");
-            assert.equal(await js(`document.querySelectorAll('dialog select').length`), 1, "Configuration has no reassign dropdowns");
+            assert.equal(await js(`document.querySelectorAll('dialog select').length`), 0, "Configuration has no reassign dropdowns");
+            await js(`document.querySelector('#options-brand').click()`);
+            assert.ok(await js(`document.querySelector('#options-brand-list').getBoundingClientRect().top>=document.querySelector('#options-brand').getBoundingClientRect().bottom`), "The Brand menu drops below the field");
+            await js(`document.querySelector('#options-brand').click()`);
             assert.equal(await js(`getComputedStyle(document.querySelector('[aria-label="acme Productions"]')).height`), "192px", "The lists have a fixed height");
             assert.ok(
                 await js(
@@ -1069,7 +1074,10 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.querySelector('[data-tag="retry-me"]')`), null);
             await click("Retry organization save");
             await wait(`!!document.querySelector('[data-tag="retry-me"]')`);
-            await click("Clear Production");
+            // Right-click the field's label and choose Clear.
+            await js(`Array.from(document.querySelectorAll('.attribute-label')).find(e=>e.textContent==='Production').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:200,clientY:200}))`);
+            await wait(`!!document.querySelector('[role="menu"] [role="menuitem"]')`);
+            await js(`document.querySelector('[role="menu"] [role="menuitem"]').click()`);
             await wait(`!document.querySelector('[data-tag="retry-me"]')`);
             await tag("Production", "Alpha Production");
             await tag("Brand", "STUDIO");

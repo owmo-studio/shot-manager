@@ -18,8 +18,8 @@ export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () =
         if (tray.isDestroyed() || lastState === state) return;
         lastState = state;
         tray.setContextMenu(Menu.buildFromTemplate([
-            { label: visible ? 'Hide Shot Manager' : 'Show Shot Manager', click: visible ? hideWindow : showWindow },
-            { id: 'start-hidden', label: 'Start Hidden', type: 'checkbox', checked: hiddenAtLaunch, click: startHidden.toggle },
+            { label: visible ? 'Hide' : 'Show', click: visible ? hideWindow : showWindow },
+            { id: 'start-hidden', label: 'Hide on Launch', type: 'checkbox', checked: hiddenAtLaunch, click: startHidden.toggle },
             { type: 'separator' },
             { label: 'Exit', click: () => app.quit() },
         ]));
