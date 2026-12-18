@@ -522,7 +522,9 @@ if (!process.versions.electron) {
             await until(()=>js(proxyDecoded),'Electron decodes the streamed ProRes proxy');
             await until(()=>js('window.desktop.getConfiguration().then(c=>c.previewProxy===true)'),'The Proxy toggle is saved as a global setting');
             assert.equal(await js(`${lutToggle}.getAttribute('aria-pressed')`), 'false', 'Proxy uses the same LUT choice');
+            await until(()=>js('window.desktop.getConfiguration().then(c=>c.previewLut===false)'),'The LUT toggle is saved as a global setting');
             await click('Toggle viewing LUT');
+            await until(()=>js('window.desktop.getConfiguration().then(c=>c.previewLut===true)'),'Switching the LUT back on saves the global setting');
             await fillAttribute('Seek preview', '0.1');
             await until(()=>js(`${proxyDecoded} && document.querySelector('video').currentSrc.endsWith('start=0.100')`),'Proxy seeks use the clip timeline');
             await js(`document.getElementById('shot-${publishedId}').click()`);

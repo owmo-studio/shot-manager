@@ -28,12 +28,16 @@ export interface AppConfiguration {
   libraryPath: string | null
   workerMode?: boolean
   startHidden?: boolean
-  // Hidden preference: the preview player's Proxy toggle, remembered across launches. Not shown in Configuration.
+  // Hidden preferences: the preview player's Proxy (default off) and LUT (default on) toggles,
+  // remembered across launches. Not shown in Configuration.
   previewProxy?: boolean
+  previewLut?: boolean
   libraryMount?: string
   scratchPath?: string | null
   scratchMount?: string
 }
+
+export type PreviewPreference = 'proxy' | 'lut'
 
 // Opaque capability for a directory selected by the native picker; not yet saved.
 export interface LocationChoice { token: string; path: string }
@@ -141,7 +145,7 @@ export interface DesktopAPI {
   getShotThumbnail: (id: string) => Promise<string | null>
   setShotThumbnail: (id: string, dataUrl: string) => Promise<void>
   hasPreviewProxy: (id: string) => Promise<boolean>
-  setPreviewProxy: (enabled: boolean) => Promise<void>
+  setPreviewPreference: (name: PreviewPreference, enabled: boolean) => Promise<void>
   getShotDetails: (id: string) => Promise<ShotDetails>
   getViewingLut: (profile: ViewingProfile) => Promise<ViewingLut | null>
 }

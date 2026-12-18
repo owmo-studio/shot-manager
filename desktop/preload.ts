@@ -118,7 +118,7 @@ const desktop: DesktopBridge = {
   getShotThumbnail: (id) => invoke('shots:thumbnail', id),
   setShotThumbnail: (id, dataUrl) => invoke('shots:set-thumbnail', id, dataUrl),
   hasPreviewProxy: id => invoke('preview:proxy', id),
-  setPreviewProxy: enabled => invoke('preview:set-proxy', enabled),
+  setPreviewPreference: (name, enabled) => invoke('preview:set-preference', name, enabled),
   getShotDetails: (id) => invoke('shots:details', id),
   getViewingLut: profile => invoke('preview:lut', profile)
 }
