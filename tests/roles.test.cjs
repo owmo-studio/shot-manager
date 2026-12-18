@@ -53,6 +53,8 @@ const { tmpdir } = require('node:os');
         assert.match(digest.roleLegend.transition.definition, /bridge two separate moments/);
         for (const key of Object.keys(digest.roleLegend)) assert.match(digest.conventions.roles, new RegExp(`\\b${key} \\(`), `conventions.roles explains ${key}`);
         assert.doesNotMatch(digest.conventions.roles, /suggest/);
+        assert.match(digest.conventions.cameras, /S \(Screen\)/, 'conventions.cameras names S as Screen');
+        assert.match(digest.conventions.cameras, /screen or game capture/);
 
         // Digests written before roles still merge; their clips count as unassigned.
         const older = structuredClone(digest);

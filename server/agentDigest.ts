@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import { brandKey, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
+import { brandKey, cameraLabels, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { isShotType, shotTypeCues, shotTypes, type ShotType } from '../shared/shotTypes';
@@ -163,6 +163,10 @@ const conventions = {
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
+    cameras: 'attributes.camera names a clip\'s view within its take, by letter, as Shot Manager shows them: ' + Object.entries(cameraLabels).map(([key, title]) => `${key} (${title})`).join(', ') + '. ' +
+        'A is the primary view for most of the edit. B is a supporting angle for hiding cuts or showing a detail. C is an extra perspective to use sparingly. ' +
+        'S is screen or game capture: footage recorded straight from a display, such as a desktop recording or gameplay, rather than shot with a camera. In a take with S, S is usually the main picture and A the presenter inset; a lone S is still screen footage, so do not assume an inset exists. ' +
+        'W is separately recorded audio with no picture. An empty camera means none was set.',
     roles: 'attributes.role is how the person who shot the footage intends a clip to be used in the edit. roleLegend gives each value its letter, name and definition, as Shot Manager shows them. ' +
         'a-roll (A — Narrative) carries the story: build the structure and timing of the script from its dialogue and action first. ' +
         'b-roll (B — Illustrative) shows or demonstrates what the narrative is talking about: cut it in over or between A-roll lines at the moment the dialogue mentions what it shows, matching by its Scene and Notes, then its visual spans. ' +
