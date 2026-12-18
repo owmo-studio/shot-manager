@@ -6,6 +6,7 @@ import { viewingProfile } from '../../shared/viewing'
 import type { ViewingLut } from '../../shared/viewing'
 import { cardDuration } from './mediaInfo'
 import { usePreviewMedia } from './usePreviewMedia'
+import { loadPreviewPreferences, rememberPreviewPreference, savedPreviewPreference } from './previewPreferences'
 import { ViewingRenderer } from './viewingRenderer'
 
 export interface PreviewHandle { captureThumbnail: () => string; seek: (seconds: number) => void }
@@ -19,7 +20,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   const canvas = useRef<HTMLCanvasElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const renderer = useRef<ViewingRenderer | null>(null)
-  const [lutEnabled, setLutEnabled] = useState(() => sessionStorage.getItem('preview:lut') !== 'off')
+  const [lutEnabled, setLutEnabled] = useState(() => savedPreviewPreference('lut') ?? true)
   const enabled = useRef(lutEnabled)
   enabled.current = lutEnabled
   const readyCallback = useRef(onReady)
@@ -60,8 +61,10 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
     let disposed = false
     setLut(undefined)
     if (!profile) { setLut(null); return }
-    api.getViewingLut(profile).then((table) => {
+    // Apply the saved LUT choice before the first frame is drawn.
+    Promise.all([api.getViewingLut(profile), loadPreviewPreferences(api)]).then(([table]) => {
       if (disposed) return
+      setLutEnabled(savedPreviewPreference('lut') ?? true)
       setLut(table)
     }).catch(() => {
       if (!disposed) setLut(null)
@@ -133,7 +136,7 @@ export function PreviewPlayer({ shot, ref, onReady, onScrubbing }: {
   return <div ref={container} className="preview-player bg-black">
     <div className="preview-image relative aspect-video overflow-hidden">
       {lut && !gpuError && <PreviewToggle name="LUT" active={lutEnabled} onClick={() => {
-        sessionStorage.setItem('preview:lut', lutEnabled ? 'off' : 'on')
+        rememberPreviewPreference(api, 'lut', !lutEnabled)
         setLutEnabled(!lutEnabled)
       }} />}
       {media.available && <PreviewToggle name="Proxy" active={media.proxy} onClick={media.toggle} />}

@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.8 - 2026-12-18
+
+- **The preview's LUT toggle is remembered across launches too.** Like Proxy, it is one global setting for every shot, saved with Shot Manager's other settings, with no control in Configuration. It still defaults to on.
+
 ## 0.19.7 - 2026-12-18
 
 - **The preview's Proxy toggle is remembered across launches.** It is one global setting for every shot, saved with Shot Manager's other settings rather than per session. It has no control in Configuration. A proxy that fails to play falls back to the original without changing the saved choice.

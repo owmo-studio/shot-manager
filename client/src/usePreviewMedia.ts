@@ -2,21 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { DesktopAPI } from '../../shared/desktop';
 import type { VideoShot } from '../../shared/shots';
-
-// The Proxy toggle is a global, persisted preference (`previewProxy` in configuration.json).
-// Read it once per launch and keep the latest choice here so every preview starts from it.
-let savedProxy: boolean | undefined;
-let loadingProxy: Promise<boolean> | undefined;
-function loadProxyPreference(api: DesktopAPI) {
-    loadingProxy ??= Promise.resolve().then(() => api.getConfiguration())
-        .then(configuration => configuration.previewProxy === true, () => false)
-        .then(value => savedProxy ??= value);
-    return loadingProxy;
-}
+import { loadPreviewPreferences, rememberPreviewPreference, savedPreviewPreference } from './previewPreferences';
 
 export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot: VideoShot, original: string, api: DesktopAPI) {
     const [available, setAvailable] = useState<boolean | null>(null);
-    const [preferred, setPreferred] = useState<boolean | undefined>(savedProxy);
+    const [preferred, setPreferred] = useState<boolean | undefined>(() => savedPreviewPreference('proxy'));
     const [segment, setSegment] = useState({ start: 0 });
     const offset = segment.start;
     const [duration, setDuration] = useState(shot.durationSeconds ?? 0);
@@ -31,7 +21,7 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
     useEffect(() => {
         if (preferred !== undefined) return;
         let active = true;
-        void loadProxyPreference(api).then(value => { if (active) setPreferred(value); });
+        void loadPreviewPreferences(api).then(() => { if (active) setPreferred(savedPreviewPreference('proxy')); });
         return () => { active = false; };
     }, [api, preferred]);
 
@@ -63,10 +53,7 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
         const time = pending.current?.time ?? (proxy ? offset : 0) + player.currentTime;
         pending.current = { time, play: pending.current?.play ?? !player.paused };
         setSegment({ start: next ? proxyStart(time) : 0 });
-        if (remember) {
-            savedProxy = next;
-            api.setPreviewProxy(next).catch(error => console.error('Could not save the Proxy preference:', error));
-        }
+        if (remember) rememberPreviewPreference(api, 'proxy', next);
         setPreferred(next);
     }
 
