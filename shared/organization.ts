@@ -21,6 +21,10 @@ export const roleLabels = {
 } as const;
 export const roleName = (role: ClipRole) => `${roleLabels[role].letter} — ${roleLabels[role].title}`;
 export type ClipRole = keyof typeof roleLabels;
+// Key audio marks the tracks an agent derives context from: Dialogue is transcribed for the script, Music is listened to for timing.
+// Before 0.20 a single Primary audio flag stood for Dialogue; it is read as Dialogue and written as keyAudio.
+export const keyAudioLabels = { dialogue: 'Dialogue', music: 'Music' } as const;
+export type KeyAudio = keyof typeof keyAudioLabels;
 export type ClipCamera = keyof typeof cameraLabels | '';
 export type TagField = typeof TAG_FIELDS[number];
 export interface ClipAttributes {
@@ -36,7 +40,7 @@ export interface ClipAttributes {
     rank: ClipRank;
     // Stored only when set, so older Library records and receipts keep their signatures.
     role?: ClipRole;
-    primaryAudio?: true;
+    keyAudio?: KeyAudio;
     // Brand → Series → Production. Stored only when set, like role.
     series?: string;
 }
@@ -110,7 +114,7 @@ export type OrganizationAction =
     | { field: 'notes'; operation: 'set'; value: string }
     | { field: 'scene'; operation: 'set'; value: string }
     | { field: 'sequence' | 'shot' | 'take' | 'camera' | 'rank' | 'role'; operation: 'set'; value: string }
-    | { field: 'primaryAudio'; operation: 'set'; value: 'true' | '' }
+    | { field: 'keyAudio'; operation: 'set'; value: KeyAudio | '' }
     | { field: 'all' | TagField; operation: 'clear'; value: '' };
 export const emptyAttributes = (): ClipAttributes => ({ brand: null, production: null, scene: '', notes: '', tags: [], sequence: '', shot: '', take: null, camera: '', rank: null });
 export const emptyOrganization = emptyAttributes;
@@ -132,12 +136,14 @@ export function validateClipAttributes(value: unknown): ClipAttributes {
         !(data.camera === '' || (typeof data.camera === 'string' && Object.hasOwn(cameraLabels, data.camera))) ||
         !(data.rank === null || (typeof data.rank === 'string' && Object.hasOwn(rankLabels, data.rank))) ||
         !(data.role === undefined || (typeof data.role === 'string' && Object.hasOwn(roleLabels, data.role))) ||
+        !(data.keyAudio === undefined || (typeof data.keyAudio === 'string' && Object.hasOwn(keyAudioLabels, data.keyAudio))) ||
         !(data.primaryAudio === undefined || typeof data.primaryAudio === 'boolean') ||
         !(data.series === undefined || data.series === null || (typeof data.series === 'string' && normalizeOption(data.series) === data.series)) ||
         'group' in data || 'rating' in data) throw new Error('Invalid Library attributes.');
+    const keyAudio = data.keyAudio ?? (data.primaryAudio === true ? 'dialogue' : undefined);
     return { brand, production, scene: data.scene, notes: data.notes, tags: [...data.tags],
         sequence: data.sequence, shot: data.shot, take: data.take, camera: data.camera, rank: data.rank,
-        ...(data.role ? { role: data.role } : {}), ...(data.primaryAudio ? { primaryAudio: true } : {}), ...(data.series ? { series: data.series } : {}) } as ClipAttributes;
+        ...(data.role ? { role: data.role } : {}), ...(keyAudio ? { keyAudio } : {}), ...(data.series ? { series: data.series } : {}) } as ClipAttributes;
 }
 
 export function normalizeGroupingText(value: string): string {
@@ -207,7 +213,7 @@ export function validateOrganizationAction(action: OrganizationAction): Organiza
         if (action.field === 'camera' && (!action.value || Object.hasOwn(cameraLabels, action.value))) return action;
         if (action.field === 'rank' && (!action.value || Object.hasOwn(rankLabels, action.value))) return action;
         if (action.field === 'role' && (!action.value || Object.hasOwn(roleLabels, action.value))) return action;
-        if (action.field === 'primaryAudio' && (action.value === '' || action.value === 'true')) return action;
+        if (action.field === 'keyAudio' && (!action.value || Object.hasOwn(keyAudioLabels, action.value))) return action;
         if (action.field === 'take' && (!action.value || (/^[0-9]+$/.test(action.value) && Number.isSafeInteger(Number(action.value)) && Number(action.value) >= 1))) return action;
     }
     if (action.field === 'scene' && action.operation === 'set' && typeof action.value === 'string') return { ...action, value: normalizeScene(action.value) };

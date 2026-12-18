@@ -5,7 +5,7 @@ import { thumbnailChanged, valuesEqual } from '../../shared/clipState';
 export type LibraryAttributeField = keyof ClipAttributes;
 
 function value(attributes: ClipAttributes | undefined, field: LibraryAttributeField) {
-    if (field === 'primaryAudio') return attributes?.primaryAudio === true;
+    if (field === 'keyAudio') return attributes?.keyAudio ?? null;
     if (field === 'role') return attributes?.role ?? null;
     if (field === 'series') return attributes?.series ?? null;
     if (attributes) return attributes[field];

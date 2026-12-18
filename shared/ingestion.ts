@@ -71,14 +71,15 @@ export interface IngestStatus {
 }
 
 // Committed attributes replace the record's, so an optional attribute that was unset does not survive.
-export function withAttributes<T extends object>(record: T, attributes: ClipAttributes): Omit<T, 'primaryAudio' | 'role'> & ClipAttributes {
-    const { primaryAudio: _, role: __, ...rest } = record as T & { primaryAudio?: unknown; role?: unknown };
+export function withAttributes<T extends object>(record: T, attributes: ClipAttributes): Omit<T, 'primaryAudio' | 'keyAudio' | 'role'> & ClipAttributes {
+    // primaryAudio is the pre-0.20 name for Dialogue key audio; committing replaces it with keyAudio.
+    const { primaryAudio: _, keyAudio: ___, role: __, ...rest } = record as T & { primaryAudio?: unknown; keyAudio?: unknown; role?: unknown };
     return { ...rest, ...ingestAttributes(attributes) };
 }
 
 export function ingestAttributes(attributes: ClipAttributes): ClipAttributes {
     return { brand: attributes.brand, production: attributes.production, scene: attributes.scene,
         notes: attributes.notes, tags: [...attributes.tags], sequence: attributes.sequence, shot: attributes.shot, take: attributes.take, camera: attributes.camera, rank: attributes.rank,
-        ...(attributes.role ? { role: attributes.role } : {}), ...(attributes.primaryAudio ? { primaryAudio: true as const } : {}),
+        ...(attributes.role ? { role: attributes.role } : {}), ...(attributes.keyAudio ? { keyAudio: attributes.keyAudio } : {}),
         ...(attributes.series ? { series: attributes.series } : {}) };
 }

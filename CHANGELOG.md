@@ -2,6 +2,12 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.20.0 - 2026-12-18
+
+- **Primary audio becomes Key audio.** The toggle beside Camera is now a drop-down of the same size with three choices: Not key audio, Dialogue (a speaking icon) and Music (a note). Any number of clips in a take can be key audio, such as a lavalier for dialogue and a second camera or WAV recording of the instruments.
+- **Primary audio carries over as Dialogue.** Library records, drafts and earlier digests that marked a clip as primary audio read as Dialogue, so nothing needs re-marking, and committed clips stay committed. A Library record is rewritten with the new name the next time it is committed.
+- **Agent digests use key audio (schema version 5).** Each clip's `attributes.keyAudio` is `dialogue`, `music` or null, and each take's `keyAudio` lists its dialogue and music clips in place of `primaryAudio`. `conventions.keyAudio` tells the agent to derive context from every key clip, take the transcript and script only from dialogue clips, listen to music clips for timing and what is being played, and treat other clips' audio as safe to ignore. Music clips are left out of a take's dialogue and angle differences.
+
 ## 0.19.8 - 2026-12-18
 
 - **The preview's LUT toggle is remembered across launches too.** Like Proxy, it is one global setting for every shot, saved with Shot Manager's other settings, with no control in Configuration. It still defaults to on.

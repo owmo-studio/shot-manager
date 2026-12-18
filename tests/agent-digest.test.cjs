@@ -16,7 +16,7 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView } = loaded.exports;
+        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView } = loaded.exports;
 
         const exportedAt = '2026-12-13T00:00:00Z';
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
@@ -108,7 +108,7 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(migrated.visual.map(file => file.name), [`Context/Visual/${d}.json`]);
         assert.deepEqual(JSON.parse(migrated.visual[0].content).spans.map(span => span.frame), [`Context/Frames/${d}/000005000.jpg`, null]);
         const upgraded = JSON.parse(migrated.content);
-        assert.equal(upgraded.schemaVersion, 4);
+        assert.equal(upgraded.schemaVersion, 5);
         assert.equal(upgraded.clips[d].paths.visual, `Context/Visual/${d}.json`);
         assert.equal(upgraded.clips[e].paths.visual, null, 'A clip without spans has no visual file');
         assert.equal(Object.values(upgraded.takes).some(item => 'visual' in item), false);
@@ -155,6 +155,42 @@ const { tmpdir } = require('node:os');
             { startMs: 1000, endMs: 3500, text: 'So we start right here.' },
             { startMs: 5600, endMs: 6000, text: 'Then this' }, { startMs: 8100, endMs: 8400, text: 'part.' }]);
 
-        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, and silence markers dropped.');
+        // Key audio: Dialogue clips give the take's dialogue in full; Music clips are listed but never read as dialogue.
+        const [k1, k2, k3] = ['1', '2', '3'].map(letter => letter.repeat(64));
+        const spoken = { [k1]: [{ startMs: 0, endMs: 1000, text: 'Camera words.' }], [k2]: [{ startMs: 0, endMs: 1000, text: 'Lavalier words.' }], [k3]: [{ startMs: 0, endMs: 1000, text: 'La la la.' }] };
+        const keyFolder = { ...folder, readLines: async id => spoken[id] ?? [] };
+        const keyMerge = async (existing, id, attributes) => JSON.parse((await mergeDigest(existing, id, clip(id, { shot: 'K1', ...attributes }), { lines: spoken[id] }, exportedAt, [], keyFolder, 'full', [])).content);
+        let keyed = await keyMerge(undefined, k1, { camera: 'A' });
+        keyed = await keyMerge(keyed, k2, { camera: 'W', keyAudio: 'dialogue' });
+        keyed = await keyMerge(keyed, k3, { camera: 'B', keyAudio: 'music' });
+        let keyTake = keyed.takes[keyed.clips[k1].take];
+        assert.deepEqual(keyTake.keyAudio, { dialogue: [k2], music: [k3] });
+        assert.deepEqual(Object.keys(keyTake.dialogue), ['W'], 'Dialogue key audio replaces the primary angle');
+        assert.deepEqual(keyTake.angleDifferences, []);
+        assert.equal(keyed.clips[k2].attributes.keyAudio, 'dialogue');
+        assert.equal(keyed.clips[k1].attributes.keyAudio, null);
+        assert.ok(!('primaryAudio' in keyed.clips[k1].attributes) && !('primaryAudio' in keyTake));
+        assert.match(keyed.conventions.keyAudio, /derive context from every key clip/);
+        // With only Music key audio, dialogue comes from the primary angle and the music clip is left out of angleDifferences.
+        keyed = await keyMerge(keyed, k2, { camera: 'W' });
+        keyTake = keyed.takes[keyed.clips[k1].take];
+        assert.deepEqual(keyTake.keyAudio, { dialogue: [], music: [k3] });
+        assert.deepEqual(Object.keys(keyTake.dialogue), ['A']);
+        assert.deepEqual(keyTake.angleDifferences.map(line => line.angle), ['W']);
+        // A version 4 digest's primary audio clip reads as Dialogue key audio, in the same place among its attributes.
+        const v4 = JSON.parse(JSON.stringify(keyed));
+        v4.schemaVersion = 4;
+        for (const entry of Object.values(v4.clips)) {
+            entry.attributes = Object.fromEntries(Object.entries(entry.attributes).map(([key, value]) => key === 'keyAudio' ? ['primaryAudio', value === 'dialogue'] : [key, value])); }
+        v4.clips[k2].attributes.primaryAudio = true; v4.clips[k3].attributes.primaryAudio = false;
+        for (const item of Object.values(v4.takes)) { item.primaryAudio = item.keyAudio.dialogue; delete item.keyAudio; }
+        const parsed = parseDigest(JSON.stringify(v4));
+        assert.equal(parsed.schemaVersion, 5);
+        assert.equal(parsed.clips[k2].attributes.keyAudio, 'dialogue');
+        assert.equal(parsed.clips[k3].attributes.keyAudio, null);
+        assert.deepEqual(Object.keys(parsed.clips[k2].attributes), Object.keys(keyed.clips[k2].attributes));
+        assert.deepEqual(parsed.takes[keyed.clips[k1].take].keyAudio, { dialogue: [], music: [] });
+
+        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, and key audio.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exit(1); });

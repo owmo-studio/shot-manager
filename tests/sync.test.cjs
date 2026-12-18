@@ -96,12 +96,12 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.deepEqual(await fs.readFile(join(destination,'Context','Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
         let digest = await readDigest();
-        assert.equal(digest.schemaVersion, 3);
+        assert.equal(digest.schemaVersion, 5);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
         const exported = digest.clips[ids[0]];
         const take = digest.takes[exported.take];
         assert.equal(exported.take, `//#${ids[0].slice(0, 8)}/`, 'A clip without a Shot forms a take of its own');
-        assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.primaryAudio, []);
+        assert.deepEqual(Object.keys(take.angles), ['unassigned']); assert.equal(take.primary, ids[0]); assert.deepEqual(take.keyAudio, { dialogue: [], music: [] });
         assert.deepEqual(take.dialogue, { unassigned: [{ startMs: 10, endMs: 100, text: 'Hello', startTimecode: '00:00:59;29', endTimecode: '00:01:00;04' }] }, 'Dialogue is listed once per take, in sentences, with source timecode');
         assert.equal('visual' in take, false, 'Visual spans stay out of the digest');
         const spanFile = JSON.parse(await fs.readFile(join(destination, exported.paths.visual), 'utf8'));
