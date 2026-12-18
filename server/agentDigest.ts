@@ -2,7 +2,7 @@
 // Library records at each Export and references only files in the export folder.
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
-import { brandKey, cameraLabels, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type ExportPrimary, type OptionLinks } from '../shared/organization';
+import { brandKey, cameraLabels, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type KeyAudio, type ExportPrimary, type OptionLinks } from '../shared/organization';
 import type { EmbeddedMetadata, TranscriptLine, VideoMetadata } from '../shared/shots';
 import type { ExportContents } from '../shared/sync';
 import { isShotType, shotTypeCues, shotTypes, type ShotType } from '../shared/shotTypes';
@@ -18,7 +18,9 @@ export const digestSchema = 'shot-manager/agent-digest';
 // brands, productions, scope.brands and .productions, and brand on series and productions.
 // Version 4 replaced each Brand's code with its key, derived from its name, and brand on series and productions
 // with brands, every Brand each belongs to.
-export const digestSchemaVersion = 4;
+// Version 5 replaced the Primary audio flag with key audio: attributes.keyAudio is dialogue, music or null, and each take's
+// primaryAudio list became keyAudio, its dialogue and music clips. A version 4 primary audio clip reads as dialogue.
+export const digestSchemaVersion = 5;
 export const visualSchema = 'shot-manager/visual-spans';
 // Version 2 replaced free-text framing and angle with shotType.
 export const visualSchemaVersion = 2;
@@ -48,7 +50,7 @@ export interface DigestAudioStream {
     index: number; selector: string; codec: string | null; channels: number | null; channelLayout: string | null;
     sampleRateHz: number | null; title: string | null; analysed: boolean;
 }
-export type DigestAttributes = Omit<ClipAttributes, 'primaryAudio' | 'role' | 'series'> & { primaryAudio: boolean; role: ClipRole | null; series?: string | null };
+export type DigestAttributes = Omit<ClipAttributes, 'keyAudio' | 'role' | 'series'> & { keyAudio: KeyAudio | null; role: ClipRole | null; series?: string | null };
 // The Brand, Series and Production an export is for, chosen when exporting, by name. Series and Production may be null.
 export type DigestPrimary = ExportPrimary;
 // What the export session knows about Brands, Series and Productions: the chosen primaries and the stored links.
@@ -80,7 +82,8 @@ export interface DigestTake extends TakeGroup {
     primary: string;
     // The primary angle's role. Absent in takes built before roles.
     role?: ClipRole | null;
-    primaryAudio: string[];
+    // The take's key audio clips by kind, in angle order. Both are empty when no clip in the take is key audio.
+    keyAudio: { dialogue: string[]; music: string[] };
     scene: string | null;
     notes: string[];
     dialogue: Record<string, DigestLine[]>;
@@ -150,16 +153,17 @@ const conventions = {
     takes: 'takes groups clips by Production, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips without a Camera are angles of one take only when their recordings overlap; clips recorded one after another form separate takes, keyed in recording order with (2), (3) and so on after the first. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only.',
-    dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more. For clips transcribed with WhisperX (transcript recipe whisperx-small.en-v1), a sentence starts at its first word's aligned start and ends at its last word's aligned end, so the gap to the next sentence is the actual pause; leave your own handle when cutting. Alignment sometimes stretches a word over the silence beside it, so a sentence's first or last word counts for at most 600 ms plus 70 ms per letter: the sentence starts no earlier than that before its first word's end, and ends no later than that after its last word's start. For clips transcribed before Shot Manager 0.15, each end includes up to 400 ms after the last word's time. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When primaryAudio lists clips, dialogue holds each of those clips in full and nothing else. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
+    dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more. For clips transcribed with WhisperX (transcript recipe whisperx-small.en-v1), a sentence starts at its first word's aligned start and ends at its last word's aligned end, so the gap to the next sentence is the actual pause; leave your own handle when cutting. Alignment sometimes stretches a word over the silence beside it, so a sentence's first or last word counts for at most 600 ms plus 70 ms per letter: the sentence starts no earlier than that before its first word's end, and ends no later than that after its last word's start. For clips transcribed before Shot Manager 0.15, each end includes up to 400 ms after the last word's time. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When keyAudio.dialogue lists clips, dialogue holds each of those clips in full and nothing else, and angleDifferences is empty. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
     visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, shotType and frame. ' +
         'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
+    keyAudio: 'attributes.keyAudio marks the audio a person chose as a source of context for its take: dialogue is speech to transcribe and build the script from; music is an instrument, music equipment or a music mix to listen to for timing, beats and what is being played or demonstrated. null means not key audio. Each take\'s keyAudio lists its dialogue and music clips by fingerprint; any number of clips can be key. When a take lists key audio, derive context from every key clip. Take the transcript and script from its dialogue clips, or, when it has none, from the primary angle as described under dialogue. A music clip\'s transcript is never dialogue, even when the recognizer found words in it, so music clips are left out of dialogue and angleDifferences. In a take with key audio, the audio of other clips is safe to ignore unless their notes say otherwise: it usually repeats a key clip\'s sound from a worse position. When a take lists none, use the primary angle\'s dialogue as described under dialogue.',
     audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the brand, series and production they belong to, and the sequence, shot, take and camera grouping.',
     hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its key, its name in lowercase letters and digits joined by hyphens, which names its files and folders elsewhere and always matches the name. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and brands, every Brand it belongs to, which may be several or none. A production also gives the Series it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
     primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the Brand\'s key and the slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
-    audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. When its dialogue should replace the camera audio, primaryAudio lists it.',
+    audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. keyAudio says whether to use its dialogue or listen to it as music.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
@@ -182,7 +186,7 @@ const roleLegend = Object.fromEntries(Object.entries(roleLabels).map(([key, { le
 function attributes(metadata: ClipAttributes): DigestAttributes {
     return { brand: metadata.brand, series: metadata.series ?? null, production: metadata.production, sequence: metadata.sequence, shot: metadata.shot,
         take: metadata.take, camera: metadata.camera, rank: metadata.rank, role: metadata.role ?? null,
-        primaryAudio: metadata.primaryAudio === true,
+        keyAudio: metadata.keyAudio ?? null,
         scene: metadata.scene, notes: metadata.notes, tags: [...metadata.tags] };
 }
 
@@ -356,25 +360,37 @@ export function mediaEvidenceFor(digest: Digest | undefined, mediaFolder: boolea
     if (resolveCsv) return 'resolve-csv';
     if (digest && digestContents(digest) === 'full') return digest.contents ? 'full-digest' : 'legacy-digest';
 }
+// Before version 5 a clip's primaryAudio flag marked its dialogue as the take's. It becomes Dialogue key audio, in the flag's place.
+function keyAudioAttributes(item: Record<string, unknown>) {
+    if (!('primaryAudio' in item)) return item;
+    return Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key !== 'primaryAudio' ? [[key, value]] :
+        'keyAudio' in item ? [] : [['keyAudio', value === true ? 'dialogue' : null]]));
+}
+function keyAudioTake(item: Record<string, unknown>) {
+    if (!('primaryAudio' in item)) return item;
+    const dialogue = Array.isArray(item.primaryAudio) ? item.primaryAudio.filter(key => typeof key === 'string') : [];
+    return Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key !== 'primaryAudio' ? [[key, value]] :
+        'keyAudio' in item ? [] : [['keyAudio', { dialogue, music: [] }]]));
+}
 export function parseDigest(content: string | undefined): Digest | undefined {
     if (content === undefined) return;
     const invalid = 'The export digest is invalid or from a newer version. The file has been preserved.';
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (digest?.schema !== digestSchema || ![1, 2, 3, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
+    if (digest?.schema !== digestSchema || ![1, 2, 3, 4, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
         (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
         throw new Error(invalid);
     // Earlier versions named Brand identity and Production project. Kept clips carry the new keys, in the old keys' places;
     // the lookups are rebuilt on assembly.
-    if (digest.schemaVersion === 2 || digest.schemaVersion === 3) digest.schemaVersion = digestSchemaVersion;
+    if ([2, 3, 4].includes(digest.schemaVersion)) digest.schemaVersion = digestSchemaVersion;
     const renamed: Record<string, string> = { identity: 'brand', project: 'production' };
     const upgrade = (item: Record<string, unknown>) => !Object.keys(renamed).some(key => key in item) ? item :
         Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key in renamed ? (renamed[key] in item ? [] : [[renamed[key], value]]) : [[key, value]]));
     for (const clip of Object.values(digest.clips) as { attributes?: Record<string, unknown> }[])
-        if (record(clip) && record(clip.attributes)) clip.attributes = upgrade(clip.attributes!);
+        if (record(clip) && record(clip.attributes)) clip.attributes = keyAudioAttributes(upgrade(clip.attributes!));
     // Takes kept unchanged on the next export keep their own copy of the Production.
-    for (const [label, take] of Object.entries(digest.takes ?? {})) if (record(take)) digest.takes[label] = upgrade(take as Record<string, unknown>);
+    for (const [label, take] of Object.entries(digest.takes ?? {})) if (record(take)) digest.takes[label] = keyAudioTake(upgrade(take as Record<string, unknown>));
     return digest;
 }
 
@@ -421,18 +437,20 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
     const angles: Record<string, DigestAngle> = {};
     for (const [key, entry] of ordered) angles[label(key)] = { clip: key, camera: entry.attributes.camera, durationMs: entry.technical.durationMs, rank: entry.attributes.rank, role: entry.attributes.role ?? null, dialogueMatch: null };
     for (const [key] of ordered) if (lines.get(key) === null) warnings.push(`${label(key)}: dialogue is unavailable because its transcript is not in the export folder.`);
-    const primaryAudio = ordered.filter(([, entry]) => entry.attributes.primaryAudio).map(([key]) => key);
+    const keyAudio = { dialogue: ordered.filter(([, entry]) => entry.attributes.keyAudio === 'dialogue').map(([key]) => key),
+        music: ordered.filter(([, entry]) => entry.attributes.keyAudio === 'music').map(([key]) => key) };
     const dialogue: Record<string, DigestLine[]> = {};
     const angleDifferences: DigestTake['angleDifferences'] = [];
-    if (primaryAudio.length) {
-        for (const key of primaryAudio) dialogue[label(key)] = lines.get(key) ?? [];
+    if (keyAudio.dialogue.length) {
+        for (const key of keyAudio.dialogue) dialogue[label(key)] = lines.get(key) ?? [];
     } else {
-        const main = lines.get(primary) ?? [];
+        const music = new Set(keyAudio.music);
+        const main = music.has(primary) ? [] : lines.get(primary) ?? [];
         dialogue[label(primary)] = main;
         const match = matcher(main);
         for (const [key] of ordered) {
             const own = lines.get(key);
-            if (key === primary || !own) continue;
+            if (key === primary || !own || music.has(key)) continue;
             let total = 0, matched = 0;
             for (const line of own) {
                 const result = match(line);
@@ -451,7 +469,7 @@ function buildTake(group: TakeGroup, members: [string, DigestClip][], lines: Map
     const noteAngles = new Map<string, string[]>();
     for (const [key, entry] of [[primary, primaryEntry] as const, ...ordered.filter(([key]) => key !== primary)]) if (entry.attributes.notes)
         noteAngles.set(entry.attributes.notes, [...noteAngles.get(entry.attributes.notes) ?? [], label(key)]);
-    return { ...group, angles, primary, role: primaryEntry.attributes.role ?? null, primaryAudio, scene: scenes[0] ?? null,
+    return { ...group, angles, primary, role: primaryEntry.attributes.role ?? null, keyAudio, scene: scenes[0] ?? null,
         notes: [...noteAngles].map(([note, labels]) => labels.length === ordered.length ? note : labels.join(', ') + ': ' + note),
         dialogue, angleDifferences, warnings };
 }

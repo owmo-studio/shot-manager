@@ -99,6 +99,30 @@ const { tmpdir } = require('node:os');
         assert.equal(validateClipAttributes(sidecar).production, 'New Studio Space');
         assert.equal('identity' in validateClipAttributes(sidecar) || 'project' in validateClipAttributes(sidecar), false);
         assert.equal(validateClipAttributes({ ...emptyOrganization(), brand: 'New', identity: 'Old' }).brand, 'New', 'brand wins over a stale identity');
+        // Before 0.20 a Primary audio flag stood for Dialogue key audio. Sidecars and drafts read it as keyAudio dialogue, in its place,
+        // and a receipt signed with the flag is re-signed; a stale one stays stale.
+        assert.deepEqual(validateClipAttributes({ ...emptyOrganization(), primaryAudio: true }), { ...emptyOrganization(), keyAudio: 'dialogue' });
+        assert.deepEqual(validateClipAttributes({ ...emptyOrganization(), primaryAudio: false }), emptyOrganization());
+        assert.equal(validateClipAttributes({ ...emptyOrganization(), keyAudio: 'music', primaryAudio: true }).keyAudio, 'music', 'keyAudio wins over a stale primaryAudio');
+        assert.throws(() => validateClipAttributes({ ...emptyOrganization(), keyAudio: 'speech' }), /Invalid Library attributes/);
+        const flagged = { ...emptyOrganization(), role: 'a-roll', primaryAudio: true, series: 'Tutorials' };
+        const keyFile = join(root, 'primary-audio.json');
+        const receipt = signature => ({ libraryPath: '/Volumes/NAS/library', ingestedAt: new Date(now).toISOString(), thumbnailDigest, signature });
+        await fs.writeFile(keyFile, JSON.stringify({ version: 12, vocabulary: { brand: [], series: ['Tutorials'], production: [], tags: [] }, links: { series: {}, productions: {} }, drafts: {
+            [organizationKey(a)]: { data: flagged, libraryBaseline: flagged, lastScannedAt: now, lastEditedAt: now, ingestion: receipt(sign(flagged)) },
+            [organizationKey(b)]: { data: flagged, libraryBaseline: flagged, lastScannedAt: now, lastEditedAt: now, ingestion: receipt('f'.repeat(64)) } } }));
+        const keyStore = new OrganizationStore(keyFile, () => now);
+        const keyDrafts = await keyStore.draftsFor([a, b]);
+        const keyed = { ...emptyOrganization(), role: 'a-roll', keyAudio: 'dialogue', series: 'Tutorials' };
+        assert.deepEqual(keyDrafts[organizationKey(a)].data, keyed);
+        assert.deepEqual(keyDrafts[organizationKey(a)].libraryBaseline, keyed);
+        assert.equal(keyDrafts[organizationKey(a)].ingestion.signature, sign(keyed), 'A receipt signed with primaryAudio is re-signed as keyAudio');
+        assert.equal(keyDrafts[organizationKey(b)].ingestion.signature, 'f'.repeat(64), 'A stale receipt stays stale');
+        await keyStore.update([a], { field: 'keyAudio', operation: 'set', value: 'music' }, () => true);
+        assert.equal((await keyStore.draftsFor([a]))[organizationKey(a)].data.keyAudio, 'music');
+        await keyStore.update([a], { field: 'keyAudio', operation: 'set', value: '' }, () => true);
+        assert.equal('keyAudio' in (await keyStore.draftsFor([a]))[organizationKey(a)].data, false, 'Not key audio stores nothing');
+        assert.ok(!JSON.stringify(JSON.parse(await fs.readFile(keyFile, 'utf8'))).includes('primaryAudio'), 'The saved store names no primaryAudio');
         assert.throws(() => validateClipAttributes({ ...emptyOrganization(), brand: undefined }), /Invalid Library attributes/, 'A sidecar must name its Brand, even as null');
 
         // Picking options follows the links: a clip's Series and Production belong to its Brand, a Production brings its
@@ -186,7 +210,7 @@ const { tmpdir } = require('node:os');
         const [x, y] = ['1'.repeat(64), '2'.repeat(64)];
         let digest = JSON.parse((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD', production: 'New Studio Space', sequence: 'DIY Light Bracket' }),
             { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).content);
-        assert.equal(digest.schemaVersion, 4);
+        assert.equal(digest.schemaVersion, 5);
         assert.deepEqual(digest.primary, { brand: { name: 'OWMO Studio LTD', key: 'owmo-studio-ltd' }, series: null, production: { name: 'New Studio Space', slug: 'new-studio-space' } });
         assert.deepEqual(digest.brands, { 'OWMO Studio LTD': { key: 'owmo-studio-ltd' } });
         assert.match(digest.conventions.hierarchy, /brands gives each Brand its key/);
@@ -214,7 +238,7 @@ const { tmpdir } = require('node:os');
         const z = 'e'.repeat(64);
         digest = JSON.parse((await mergeDigest(parseDigest(JSON.stringify(v2)), z, clip(z, { brand: 'OWMO Studio LTD', production: 'New Studio Space' }),
             { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).content);
-        assert.equal(digest.schemaVersion, 4);
+        assert.equal(digest.schemaVersion, 5);
         assert.deepEqual(Object.keys(digest.clips[y].attributes), Object.keys(digest.clips[z].attributes), 'A kept clip has the same attribute keys, in order');
         assert.equal(digest.clips[y].attributes.brand, 'Guest & Co');
         assert.deepEqual(digest.scope.brands, ['Guest & Co', 'OWMO Studio LTD']);

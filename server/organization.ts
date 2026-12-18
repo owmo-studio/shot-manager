@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { DRAFT_RETENTION_DAYS, emptyAttributes, emptyLinks, emptyOrganization, emptyVocabulary, brandKey, normalizeBrand, normalizeOption, normalizeTag, organizationKey, TAG_FIELDS, validateClipAttributes, validateOptionRemovals, validateOrganizationAction } from '../shared/organization';
-import type { ClipAttributes, ClipRole, OptionLinks, OptionRemovalPlan, OptionRemovals, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
+import type { ClipAttributes, ClipRole, KeyAudio, OptionLinks, OptionRemovalPlan, OptionRemovals, OrganizationAction, ShotOrganization, TagVocabulary } from '../shared/organization';
 import { VIDEO_SAMPLE_SCHEME } from '../shared/shots';
 import type { IngestionReceipt } from '../shared/ingestion';
 import type { VideoFingerprint } from '../shared/shots';
@@ -47,6 +47,12 @@ function migrateToBrandAndProduction(state: Record<string, unknown>) {
 function legacySignature(attributes: ClipAttributes, thumbnailDigest: string) {
     const state = Object.fromEntries(Object.entries(ingestAttributes(attributes)).map(([key, value]) =>
         [key === 'brand' ? 'identity' : key === 'production' ? 'project' : key, value]));
+    return createHash('sha256').update(JSON.stringify([state, thumbnailDigest])).digest('hex');
+}
+// The signature 0.19 and earlier computed for a clip whose Dialogue key audio was stored as primaryAudio.
+function primaryAudioSignature(attributes: ClipAttributes, thumbnailDigest: string) {
+    const state = Object.fromEntries(Object.entries(ingestAttributes(attributes)).map(([key, value]) =>
+        key === 'keyAudio' ? ['primaryAudio', true] : [key, value]));
     return createHash('sha256').update(JSON.stringify([state, thumbnailDigest])).digest('hex');
 }
 // The one value every clip with this option shares for another field, or null when they differ or have none.
@@ -138,6 +144,10 @@ export class OrganizationStore {
                     // under the old names is re-signed under the new ones; a stale receipt stays stale.
                     if (renamedKeys && record.ingestion?.thumbnailDigest && record.libraryBaseline &&
                         record.ingestion.signature === legacySignature(record.libraryBaseline, record.ingestion.thumbnailDigest))
+                        record.ingestion.signature = ingestionSignature(record.libraryBaseline, record.ingestion.thumbnailDigest);
+                    // Primary audio became Dialogue key audio in 0.20. A receipt signed with the old flag is re-signed the same way.
+                    if (record.ingestion?.thumbnailDigest && record.libraryBaseline?.keyAudio === 'dialogue' &&
+                        record.ingestion.signature === primaryAudioSignature(record.libraryBaseline, record.ingestion.thumbnailDigest))
                         record.ingestion.signature = ingestionSignature(record.libraryBaseline, record.ingestion.thumbnailDigest);
                 }
                 state.vocabulary.tags = [];
@@ -278,8 +288,8 @@ export class OrganizationStore {
                 else if (action.field === 'role') {
                     if (action.value) record.data.role = action.value as ClipRole; else delete record.data.role;
                 }
-                else if (action.field === 'primaryAudio') {
-                    if (action.value) record.data.primaryAudio = true; else delete record.data.primaryAudio;
+                else if (action.field === 'keyAudio') {
+                    if (action.value) record.data.keyAudio = action.value as KeyAudio; else delete record.data.keyAudio;
                 }
                 else if (action.field === 'series') {
                     if (action.operation === 'add') record.data.series = action.value;
