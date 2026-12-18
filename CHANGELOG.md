@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.5 - 2026-12-18
+
+- **Export and Context share one dialog.** The Export dialog now ends with two buttons: **Context** exports only the agent context (digest, transcripts and frames), and **Export** exports media with it. Hover either one for a one-line description. When a folder suits only one of them, such as a folder that already holds an Export with media, the other button is disabled and the dialog says why.
+- **Advanced → Export Agent Context is removed.** Use **Context** in the Export dialog instead.
+
 ## 0.19.4 - 2026-12-18
 
 - The menu bar icon's first item reads **Show Window** or **Hide Window**, in place of **Show** or **Hide**.

@@ -78,9 +78,6 @@ export interface DesktopAPI {
   onRevealShot: (listener: (shotId: string) => void) => () => void
   chooseSyncDestination: () => Promise<LocationChoice | null>
   reviewLibrarySync: (shotIds: string[], destinationToken: string, contents?: ExportContents) => Promise<SyncReview>
-  // A file the user picked, as text, or null when the picker was cancelled.
-  setAgentContextExportEnabled: (enabled: boolean) => Promise<void>
-  onAgentContextExportRequested: (listener: () => void) => () => void
   startLibrarySync: (token: string, shotIds: string[], primary?: ExportPrimary) => Promise<IngestStatus>
   getLibrary: () => Promise<LibraryCollection>
   resumeLibraryPolling: () => Promise<void>
