@@ -295,7 +295,7 @@ if (!process.versions.electron) {
                 getBackendStatus:async()=>({state:'connected',health:{status:'ok'}}),getShots:()=>ipcRenderer.invoke('fixture:shots'),
                 onShotsChanged:listener=>{const fn=(_,value)=>listener(value);ipcRenderer.on('shots:changed',fn);return()=>ipcRenderer.removeListener('shots:changed',fn)},
                 onOrphanCleanupRequested:()=>()=>{}, setReprocessEnabled:async()=>{}, onReprocessRequested:()=>()=>{},
-                setAgentContextExportEnabled:async()=>{}, onAgentContextExportRequested:()=>()=>{},
+                
                 getShotThumbnail:async()=>null,getShotDetails:async()=>({file:{filename:'fixture',path:'/synthetic/fixture',bytes:100},embeddedMetadata:[],errors:[]}),
                 cancelClips:ids=>ipcRenderer.invoke('fixture:cancel',ids),
                 ejectClips:ids=>ipcRenderer.invoke('fixture:eject',ids)

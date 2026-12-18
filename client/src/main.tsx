@@ -22,7 +22,6 @@ import { MIN_INSPECTOR_WIDTH } from "./ResizableInspector";
 import { Diagnostics } from "./Diagnostics";
 import { ApplicationIndicator, applicationStatus } from "./ApplicationIndicator";
 import { CommitControls } from "./CommitControls";
-import { ExportDialog } from "./SyncButton";
 import { useWorkStatus } from "./useWorkStatus";
 import { latestTransferFailures, ShotGrid } from "./ShotGrid";
 import type { CardActions } from "./ShotGrid";
@@ -164,21 +163,9 @@ function App() {
     useEffect(() => window.desktop.onReprocessRequested(() => {
         if (reprocessEnabled && !document.querySelector('dialog[open]')) setReprocessIds(selectedShots.map(shot => shot.id));
     }), [reprocessEnabled, selectedShots]);
-    const [agentContextShots, setAgentContextShots] = useState<VideoShot[] | null>(null);
     const [orphanCleanupOpen, setOrphanCleanupOpen] = useState(false);
     useEffect(() => window.desktop.onOrphanCleanupRequested(() => setOrphanCleanupOpen(true)), []);
     const [clipAction, setClipAction] = useState<{ kind: 'eject' | StopScope; shots: VideoShot[] } | null>(null);
-    // Advanced → Export Agent Context acts on the Library tab, so it waits while its dialogs are open.
-    const libraryMenuAvailable = tab === 'library' && status.state === 'connected' &&
-        !agentContextShots && !deleteTargets && !reprocessIds && !orphanCleanupOpen && !clipAction;
-    // Export Agent Context opens the Export dialog for the selected Library shots, writing only the agent files.
-    const agentContextEnabled = libraryMenuAvailable && selectedShots.length > 0;
-    useEffect(() => {
-        void window.desktop.setAgentContextExportEnabled(agentContextEnabled).catch(error => setWorkspaceError(errorMessage(error, 'Could not update the Advanced menu.')));
-    }, [agentContextEnabled]);
-    useEffect(() => window.desktop.onAgentContextExportRequested(() => {
-        if (agentContextEnabled && !document.querySelector('dialog[open]')) setAgentContextShots([...selectedShots]);
-    }), [agentContextEnabled, selectedShots]);
     const [clipActionError, setClipActionError] = useState<string | null>(null);
     const [clipActionBusy, setClipActionBusy] = useState(false);
     const clipActionMutation = useRef(false);
@@ -544,7 +531,6 @@ function App() {
             {deleteTargets && <LibraryDeleteDialog shots={deleteTargets} onClose={() => setDeleteTargets(null)} />}
             {reprocessIds && <ReprocessDialog ids={reprocessIds} onClose={() => setReprocessIds(null)} />}
             {orphanCleanupOpen && <OrphanCleanupDialog onClose={() => setOrphanCleanupOpen(false)} />}
-            {agentContextShots && <ExportDialog shots={agentContextShots} contents="context" onClose={() => setAgentContextShots(null)} />}
             {clipAction && <ClipActionDialog key={clipAction.kind} action={clipAction.kind} shots={clipAction.shots} busy={clipActionBusy} error={clipActionError}
                 onCancel={() => { if (!clipActionBusy) setClipAction(null); }}
                 onConfirm={() => void confirmClipAction()} />}

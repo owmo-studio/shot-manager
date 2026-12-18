@@ -343,8 +343,8 @@ const mediaEvidence: Record<MediaEvidence, string> = {
 };
 export function contentsMismatch(contents: ExportContents, evidence?: MediaEvidence) {
     return contents === 'context'
-        ? `This folder holds an Export with media${evidence ? `: ${mediaEvidence[evidence]}` : ''}. Choose an empty folder, or an earlier Context export, for Export Agent Context.`
-        : 'This folder holds a Context export. Choose another folder for an Export with media.';
+        ? `This folder holds an Export with media${evidence ? `: ${mediaEvidence[evidence]}` : ''}. Choose an empty folder, or an earlier Context export, for Context.`
+        : 'This folder holds a Context export. Choose another folder to Export with media.';
 }
 // Why a folder counts as an Export with media for a Context export, or undefined when it does not.
 export function mediaEvidenceFor(digest: Digest | undefined, mediaFolder: boolean, resolveCsv: boolean): MediaEvidence | undefined {

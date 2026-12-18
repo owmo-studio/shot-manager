@@ -31,7 +31,6 @@ export function createMenuBarIcon(windowVisible: () => boolean, showWindow: () =
 export interface AdvancedMenuActions {
     openOrphanCleanup: () => void;
     openReprocess: () => void;
-    exportAgentContext: () => void;
 }
 
 export function installApplicationMenu(lutDirectory: string, hideWindow: () => void, actions: AdvancedMenuActions) {
@@ -56,9 +55,6 @@ export function installApplicationMenu(lutDirectory: string, hideWindow: () => v
             } },
             { id: 'clean-orphaned-data', label: 'Clean Orphaned Data', click: actions.openOrphanCleanup },
             { id: 'reprocess-shots', label: 'Rebuild Shot Outputs', enabled: false, click: actions.openReprocess },
-            { type: 'separator' },
-            // It acts on the Library tab, so the renderer enables it as its selection changes.
-            { id: 'export-agent-context', label: 'Export Agent Context', enabled: false, click: actions.exportAgentContext },
         ] },
         { role: 'windowMenu' },
     ]));

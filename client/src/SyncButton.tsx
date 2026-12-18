@@ -10,31 +10,39 @@ import { offeredFor, suggestPrimary, withOptionDefaults, type ExportPrimary, typ
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
 
-// The Export button always exports media and context together.
+// The Export button opens one dialog with two ways out: Context writes only the agent files, Export copies media with them.
 export function SyncButton({ shots }: { shots: VideoShot[] }) {
     const [requested, setRequested] = useState<VideoShot[] | null>(null);
     return <>
         <button aria-label="Export" title="Export" className={secondaryButton} disabled={!shots.length || !!requested} onClick={() => setRequested([...shots])}>
             Export
         </button>
-        {requested && <ExportDialog shots={requested} contents="full" onClose={() => setRequested(null)} />}
+        {requested && <ExportDialog shots={requested} onClose={() => setRequested(null)} />}
     </>;
 }
 
-// Opens the destination picker as soon as it mounts, then reviews and queues the Export. Advanced → Export Agent Context
-// opens it with contents 'context', which writes only the digest, transcripts and frames for an agent, without media.
-export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[]; contents: ExportContents; onClose: () => void }) {
+type Reviews = Partial<Record<ExportContents, SyncReview>>;
+type Refusals = Partial<Record<ExportContents, string>>;
+const exportActions: { contents: ExportContents; label: string; hint: string }[] = [
+    { contents: 'context', label: 'Context', hint: 'Exports only the agent context: digest, transcripts and frames, with no media.' },
+    { contents: 'full', label: 'Export', hint: 'Exports source and proxy media with the agent context.' },
+];
+
+// Opens the destination picker as soon as it mounts, then reviews the folder for both kinds of export: Context, which
+// writes only the digest, transcripts and frames for an agent, and Export, which copies media with them. A folder that
+// suits only one of them leaves the other button disabled and says why.
+export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: () => void }) {
     const [selection, setSelection] = useState<VideoShot[] | null>(null);
-    const [review, setReview] = useState<SyncReview | null>(null);
+    const [reviews, setReviews] = useState<Reviews>({});
+    const [refusals, setRefusals] = useState<Refusals>({});
     // The folder last chosen, shown even when its review is refused, so the message names a visible folder.
     const [chosenPath, setChosenPath] = useState<string | null>(null);
     const [excluded, setExcluded] = useState<string[]>([]);
     const [busy, setBusy] = useState(true);
+    const [starting, setStarting] = useState<ExportContents | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [vocabulary, setVocabulary] = useState<TagVocabulary | null>(null);
     const [primary, setPrimary] = useState<ExportPrimary>({ brand: null, series: null, production: null });
-    const context = contents === 'context';
-    const noun = context ? 'Agent Context export' : 'Export';
     // Pick the destination once per dialog, including under StrictMode's repeated effects.
     const started = useRef(false);
     useEffect(() => {
@@ -46,15 +54,32 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
             setPrimary(suggestPrimary(shots.map(shot => ({ attributes: shot.organization, seconds: shot.durationSeconds })), value.links));
         }).catch(() => setError('Could not load Brands. Close and try again.'));
     }, []);
-    const included = review?.clips.filter(c => !excluded.includes(c.id)) ?? [];
+    // The list follows the Export review, which checks more than Context, or the Context review when the folder refuses media.
+    const review = reviews.full ?? reviews.context ?? null;
+    const includedIn = (value: SyncReview | undefined) => value?.clips.filter(c => !excluded.includes(c.id)) ?? [];
+    const included = includedIn(review ?? undefined);
     // A Brand is required once any exists; with none, the digest notes that it has none.
-    const blocked = included.some(c => c.issue) || !vocabulary || (!primary.brand && vocabulary.brand.length > 0);
+    const unbranded = !vocabulary || (!primary.brand && vocabulary.brand.length > 0);
+    const ready = (contents: ExportContents) => {
+        const clips = includedIn(reviews[contents]);
+        return !!reviews[contents] && clips.length > 0 && !clips.some(c => c.issue) && !unbranded;
+    };
+    // The server reviews one export at a time, so the two reviews run in turn.
     async function prepare(clips: VideoShot[], token: string) {
-        setReview(null);
-        const prepared = await window.desktop.reviewLibrarySync(clips.map(s => s.id), token, contents);
+        setReviews({}); setRefusals({});
+        const next: Reviews = {}, refused: Refusals = {};
+        for (const { contents } of exportActions) {
+            try { next[contents] = await window.desktop.reviewLibrarySync(clips.map(s => s.id), token, contents); }
+            catch (reason) { refused[contents] = errorMessage(reason, 'Could not prepare Export.'); }
+        }
         setSelection(clips);
-        setReview(prepared);
         setExcluded([]);
+        setReviews(next);
+        if (!next.full && !next.context) {
+            setRefusals({});
+            throw new Error([...new Set([refused.full, refused.context])].filter(Boolean).join(' '));
+        }
+        setRefusals(refused);
     }
     // Cancelling the first destination picker closes without showing the dialog.
     async function choose(clips: VideoShot[], initial = false) {
@@ -64,33 +89,35 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
             if (!destination) { if (initial) onClose(); return; }
             setChosenPath(destination.path);
             await prepare(clips, destination.token);
-        } catch (reason) { setSelection(clips); setError(errorMessage(reason, `Could not prepare ${noun}.`)); }
+        } catch (reason) { setSelection(clips); setError(errorMessage(reason, 'Could not prepare Export.')); }
         finally { setBusy(false); }
     }
-    async function start() {
-        if (!review || blocked || !included.length) return;
-        setBusy(true); setError(null);
+    async function start(contents: ExportContents) {
+        const chosen = reviews[contents];
+        if (!chosen || !ready(contents)) return;
+        setBusy(true); setStarting(contents); setError(null);
         try {
-            try { await window.desktop.startLibrarySync(review.token, included.map(c => c.id), primary); }
+            const ids = includedIn(chosen).map(c => c.id);
+            try { await window.desktop.startLibrarySync(chosen.token, ids, primary); }
             catch (reason) {
                 const status = await window.desktop.getIngestStatus();
-                if (!status.acceptedReviews?.includes(review.token)) throw reason;
+                if (!status.acceptedReviews?.includes(chosen.token)) throw reason;
             }
             onClose();
-        } catch (reason) { setError(errorMessage(reason, `Could not queue ${noun}.`)); }
-        finally { setBusy(false); }
+        } catch (reason) { setError(errorMessage(reason, contents === 'context' ? 'Could not queue the Context export.' : 'Could not queue Export.')); }
+        finally { setBusy(false); setStarting(null); }
     }
     const display = review?.clips ?? selection?.map(s => ({ id: s.id, filename: s.filename, issue: undefined, waiting: false, bytes: 0, mode: 'new' as const })) ?? [];
+    const refusal = refusals.full ?? refusals.context;
     return <>
-        {busy && !selection && <PreparingBackdrop label={context ? 'Preparing Agent Context Export' : 'Preparing Export'} />}
-        {selection && <ModalDialog titleId="sync-title" title={context ? 'Ready to Export Agent Context?' : 'Ready to Export?'} busy={busy} onCancel={onClose}>
-            {context && <p className="mt-4 text-sm text-zinc-400">No media. Choose an empty or earlier Agent Context folder.</p>}
+        {busy && !selection && <PreparingBackdrop label="Preparing Export" />}
+        {selection && <ModalDialog titleId="sync-title" title="Ready to Export?" busy={busy} onCancel={onClose}>
             <div className="mt-4 flex items-center gap-3">
                 <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review || chosenPath ? 'Change Destination' : 'Choose Destination'}</button>
                 {(review?.destinationPath ?? chosenPath) && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review?.destinationPath ?? chosenPath}</p>}
             </div>
             {vocabulary && <PrimaryFields vocabulary={vocabulary} value={primary} disabled={busy} onChange={setPrimary} />}
-            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {context ? 'Context only' : sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0))}</p>}
+            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {reviews.full ? sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0)) : 'Context only'}</p>}
             <ShotList label="Export shots">
                 {display.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} context="Export" included={!excluded.includes(clip.id)}
                     busy={busy} warning={clip.waiting} onToggle={() => setExcluded(current => current.includes(clip.id)
@@ -110,12 +137,14 @@ export function ExportDialog({ shots, contents, onClose }: { shots: VideoShot[];
                     </div>
                 </ClipReviewRow>)}
             </ShotList>
-            {included.some(c => c.mode === 'replace') && <p className="mt-3 text-xs text-zinc-500">{context ? 'Existing context files marked Update will be replaced.' : 'Existing files marked Update will be replaced.'}</p>}
+            {included.some(c => c.mode === 'replace') && <p className="mt-3 text-xs text-zinc-500">Existing files marked Update will be replaced.</p>}
             {included.some(c => c.issue) && <p className="mt-3 text-xs text-zinc-400">Exclude or fix the shots marked above.</p>}
+            {refusal && <p className="mt-3 text-xs text-zinc-400">{refusal}</p>}
             {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
             <div className="mt-5 flex justify-end gap-3">
                 <button autoFocus className={secondaryButton} disabled={busy} onClick={onClose}>Cancel</button>
-                <button className={primaryButton} disabled={busy || !review || !included.length || blocked} onClick={() => void start()}>{busy ? 'Preparing…' : context ? 'Export Agent Context' : 'Export'}</button>
+                {exportActions.map(({ contents, label, hint }) => <button key={contents} title={hint} className={primaryButton}
+                    disabled={busy || !ready(contents)} onClick={() => void start(contents)}>{starting === contents ? 'Preparing…' : label}</button>)}
             </div>
         </ModalDialog>}
     </>;

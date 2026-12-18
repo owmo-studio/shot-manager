@@ -334,7 +334,6 @@ if (!app.requestSingleInstanceLock()) {
     installApplicationMenu(lutDirectory, hideMainWindow, {
       openOrphanCleanup: sendToWindow('library:open-orphan-cleanup'),
       openReprocess: sendToWindow('library:open-reprocess'),
-      exportAgentContext: sendToWindow('sync:open-agent-context'),
     })
     const validateIngestIds = (value: unknown): string[] => {
       if (!Array.isArray(value) || !value.length || value.length > 1000 || value.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))) throw new Error('Invalid commit selection')
@@ -380,14 +379,6 @@ if (!app.requestSingleInstanceLock()) {
       return organizationWrites.run(() => backendRequest(`/api/sync/${action}`, { method: 'POST', body: JSON.stringify(action === 'review' ? { shotIds, destinationToken: token, contents: third }
         : { shotIds, token, ...(primary ? { primary: { brand: (primary as ExportPrimary).brand, series: (primary as ExportPrimary).series, production: (primary as ExportPrimary).production } } : {}) }) }))
     })
-    // Advanced menu items that act on the Library tab follow the renderer's selection.
-    for (const [channel, id] of [['sync:agent-context-enabled', 'export-agent-context']] as const) {
-      handle(channel, (event, enabled: unknown) => {
-        requireMainWindow(event)
-        const item = Menu.getApplicationMenu()?.getMenuItemById(id)
-        if (item) item.enabled = enabled === true
-      })
-    }
     handle('library:vocabulary', event => { requireMainWindow(event); return viewRequest('/api/library/vocabulary') })
     handle('library:retry-processing', async (event, value?: unknown) => {
       requireMainWindow(event)
