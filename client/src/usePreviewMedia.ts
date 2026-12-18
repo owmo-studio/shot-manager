@@ -3,17 +3,37 @@ import type { RefObject } from 'react';
 import type { DesktopAPI } from '../../shared/desktop';
 import type { VideoShot } from '../../shared/shots';
 
+// The Proxy toggle is a global, persisted preference (`previewProxy` in configuration.json).
+// Read it once per launch and keep the latest choice here so every preview starts from it.
+let savedProxy: boolean | undefined;
+let loadingProxy: Promise<boolean> | undefined;
+function loadProxyPreference(api: DesktopAPI) {
+    loadingProxy ??= Promise.resolve().then(() => api.getConfiguration())
+        .then(configuration => configuration.previewProxy === true, () => false)
+        .then(value => savedProxy ??= value);
+    return loadingProxy;
+}
+
 export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot: VideoShot, original: string, api: DesktopAPI) {
     const [available, setAvailable] = useState<boolean | null>(null);
-    const [preferred, setPreferred] = useState(() => sessionStorage.getItem('preview:proxy') === 'on');
+    const [preferred, setPreferred] = useState<boolean | undefined>(savedProxy);
     const [segment, setSegment] = useState({ start: 0 });
     const offset = segment.start;
     const [duration, setDuration] = useState(shot.durationSeconds ?? 0);
     const [position, setPosition] = useState(0);
     const pending = useRef<{ time: number; play: boolean } | null>(null);
-    const proxy = preferred && available === true;
+    const proxy = preferred === true && available === true;
+    // Wait for whichever answer could still change the source, so a saved Proxy choice doesn't load the original first.
+    const waiting = available === null ? preferred !== false : available === true && preferred === undefined;
     const source = proxy ? `shot-media://local/library/${shot.id}/proxy?start=${offset.toFixed(3)}`
-        : preferred && available === null ? null : original;
+        : waiting ? null : original;
+
+    useEffect(() => {
+        if (preferred !== undefined) return;
+        let active = true;
+        void loadProxyPreference(api).then(value => { if (active) setPreferred(value); });
+        return () => { active = false; };
+    }, [api, preferred]);
 
     useEffect(() => {
         let active = true;
@@ -38,12 +58,15 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
         return Math.max(0, duration > 0 ? Math.min(time, duration - 0.001) : time);
     }
 
-    function switchMedia(next: boolean) {
+    function switchMedia(next: boolean, remember = true) {
         const player = video.current!;
         const time = pending.current?.time ?? (proxy ? offset : 0) + player.currentTime;
         pending.current = { time, play: pending.current?.play ?? !player.paused };
         setSegment({ start: next ? proxyStart(time) : 0 });
-        sessionStorage.setItem('preview:proxy', next ? 'on' : 'off');
+        if (remember) {
+            savedProxy = next;
+            api.setPreviewProxy(next).catch(error => console.error('Could not save the Proxy preference:', error));
+        }
         setPreferred(next);
     }
 
@@ -85,7 +108,8 @@ export function usePreviewMedia(video: RefObject<HTMLVideoElement | null>, shot:
     function proxyFailed() {
         if (!proxy) return false;
         console.error('Proxy playback failed:', video.current?.error?.message);
-        switchMedia(false);
+        // Fall back for this shot only; a playback failure shouldn't change the saved preference.
+        switchMedia(false, false);
         return true;
     }
 

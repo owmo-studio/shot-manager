@@ -153,7 +153,7 @@ The preview has two optional controls:
 - **Proxy** (top right, off by default) requires FFmpeg and a proxy for the selected shot. It streams the proxy without creating another file. If either is missing, the button stays hidden and the player uses the original.
 - **LUT** (top left, on by default) appears for matching Sony S-Log3 or Apple Log footage when its [viewing LUT](resources/README.md) is installed. The LUT works with original and proxy playback and is also used for thumbnails.
 
-Both toggles remember your choice for the session. Restart Shot Manager after installing FFmpeg or a LUT. The shot’s proxy is checked when you select it, not during playback.
+**Proxy** remembers your choice across launches and applies to every shot; it is saved as `previewProxy` in Shot Manager's `configuration.json` and has no Configuration control. **LUT** remembers your choice for the session. Restart Shot Manager after installing FFmpeg or a LUT. The shot’s proxy is checked when you select it, not during playback.
 
 ### Export
 

@@ -520,6 +520,7 @@ if (!process.versions.electron) {
             await click('Toggle proxy playback');
             const proxyDecoded = `document.querySelector('video').currentSrc.includes('/proxy?start=') && document.querySelector('video').readyState>=2`;
             await until(()=>js(proxyDecoded),'Electron decodes the streamed ProRes proxy');
+            await until(()=>js('window.desktop.getConfiguration().then(c=>c.previewProxy===true)'),'The Proxy toggle is saved as a global setting');
             assert.equal(await js(`${lutToggle}.getAttribute('aria-pressed')`), 'false', 'Proxy uses the same LUT choice');
             await click('Toggle viewing LUT');
             await fillAttribute('Seek preview', '0.1');
@@ -542,6 +543,7 @@ if (!process.versions.electron) {
             await until(()=>js(proxyDecoded),'Reselecting discovers the proxy without losing the session preference');
             await click('Toggle proxy playback');
             await until(()=>js(`document.querySelector('video').currentSrc.endsWith('/original') && document.querySelector('video').readyState>=2`),'Switching off restores original playback');
+            await until(()=>js('window.desktop.getConfiguration().then(c=>c.previewProxy===false)'),'Switching off saves the global setting');
             // The card slides into place on entry. Compare its settled position across refresh.
             await js(`Promise.all(document.querySelector('[data-shot-card]').getAnimations().map(animation => animation.finished)).then(() => true)`);
             await screenshot("library-view");
