@@ -21,7 +21,7 @@ All editor-entered fields remain optional. The editor generally expects to fill 
 | A — Hero | The primary view for most of the edit: presenter, main action, or overhead, as appropriate. |
 | B — Secondary | A supporting angle for hiding cuts, adding interest, or showing a detail such as hands playing keys or assembling hardware, including in a multi-view layout. |
 | C — Tertiary | An additional perspective to use sparingly, generally less often than B. |
-| S — Screen recording | Signals a screen-led layout: typically S is the main picture, A is the presenter inset, and B may provide another inset. This is a layout cue, not a fourth-priority angle. |
+| S — Screen | Screen or game capture: footage recorded straight from a display, such as a desktop recording or gameplay, rather than shot with a camera. Signals a screen-led layout: typically S is the main picture, A is the presenter inset, and B may provide another inset. This is a layout cue, not a fourth-priority angle. |
 | W — Audio | Separately recorded audio for the take, such as a safety recording of dialogue or a music mix. It has no picture and is synced in Resolve by waveform. Notes say how to use it; the Primary audio checkbox makes it the take's dialogue source. |
 
 Count distinct nonblank Camera values among clips for the same Shot and Take within their Production and Sequence. Zero or one distinct value is single-camera coverage; two or more indicate multi-camera coverage. W adds sound, not a view, so it does not count toward picture coverage. Repeated clips with the same value do not create another angle. A lone S still identifies screen footage; do not assume an inset exists.

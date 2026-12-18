@@ -6,7 +6,7 @@ export const OPTION_FIELDS = ['brand', 'series', 'production'] as const;
 export const SCENE_MAX_LENGTH = 80;
 export const GROUPING_MAX_LENGTH = 128;
 // W is a separately recorded audio track for the take, such as a safety recording or a music mix.
-export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen recording', W: 'Audio' } as const;
+export const cameraLabels = { A: 'Hero', B: 'Secondary', C: 'Tertiary', S: 'Screen', W: 'Audio' } as const;
 export const rankLabels = { preferred: 'Preferred', approved: 'Approved', fallback: 'Fallback' } as const;
 export type ClipRank = keyof typeof rankLabels | null;
 // How a shot can be used in the edit. Letters show on cards; the letter and title show in the drop-down.

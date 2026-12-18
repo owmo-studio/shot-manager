@@ -963,12 +963,12 @@ if (!process.versions.electron) {
             await wait(`!document.querySelector('button[aria-label="Production selection"]').disabled`);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-brand-row] [data-attribute-field]')).map(e=>e.dataset.attributeField)`), ['brand', 'series', 'production']);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] > div')).map(row=>Array.from(row.querySelectorAll(':scope > [data-attribute-field]')).map(e=>e.dataset.attributeField))`),
-                [['sequence', 'shot', 'take'], ['camera', 'role', 'rank']], 'Rows read Sequence, Shot, Take, then Camera, Role, Rank');
+                [['sequence', 'shot', 'take'], ['role', 'camera', 'rank']], 'Rows read Sequence, Shot, Take, then Role, Camera, Rank');
             assert.deepEqual(
                 await js(
                     `Array.from(document.querySelectorAll('#clip-inspector [data-attribute-field]')).map(node=>node.dataset.attributeField)`,
                 ),
-                ["brand", "series", "production", "sequence", "shot", "take", "camera", "primaryAudio", "role", "rank", "scene", "notes", "tags"],
+                ["brand", "series", "production", "sequence", "shot", "take", "role", "camera", "primaryAudio", "rank", "scene", "notes", "tags"],
             );
             await fill("Scene", "Walking home, before sunset.");
             await wait(
