@@ -6,7 +6,8 @@ import type { AppConfiguration } from '../shared/desktop'
 export async function readConfiguration(path: string): Promise<AppConfiguration> {
   try {
     const value = JSON.parse(await readFile(path, 'utf8'))
-    if (value.version !== 1 || (value.startHidden !== undefined && typeof value.startHidden !== 'boolean') || (value.workerMode !== undefined && typeof value.workerMode !== 'boolean') || !(value.libraryPath === null ||
+    if (value.version !== 1 || (value.startHidden !== undefined && typeof value.startHidden !== 'boolean') || (value.workerMode !== undefined && typeof value.workerMode !== 'boolean') ||
+        (value.previewProxy !== undefined && typeof value.previewProxy !== 'boolean') || !(value.libraryPath === null ||
       (typeof value.libraryPath === 'string' && isAbsolute(value.libraryPath) && !value.libraryPath.includes('\0'))) ||
         (value.libraryMount !== undefined && (typeof value.libraryMount !== 'string' || !value.libraryMount || value.libraryMount.includes('\0'))) ||
         (value.scratchPath !== undefined && value.scratchPath !== null && (typeof value.scratchPath !== 'string' || !isAbsolute(value.scratchPath) || value.scratchPath.includes('\0'))) ||
@@ -16,6 +17,7 @@ export async function readConfiguration(path: string): Promise<AppConfiguration>
     return { version: 1, libraryPath: value.libraryPath,
       ...(value.startHidden !== undefined ? { startHidden: value.startHidden } : {}),
       ...(value.workerMode !== undefined ? { workerMode: value.workerMode } : {}),
+      ...(value.previewProxy !== undefined ? { previewProxy: value.previewProxy } : {}),
       ...(value.libraryMount ? { libraryMount: value.libraryMount } : {}),
       ...(value.scratchPath !== undefined ? { scratchPath: value.scratchPath } : {}), ...(value.scratchMount ? { scratchMount: value.scratchMount } : {}) }
   } catch (error) {

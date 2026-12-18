@@ -734,6 +734,15 @@ if (!app.requestSingleInstanceLock()) {
       requireMainWindow(event)
       return viewRequest(`/api/library/${validateIngestIds([value])[0]}/preview-proxy`)
     })
+    // The Proxy toggle is a global preference. It is saved with the other settings but has no Configuration control.
+    handle('preview:set-proxy', async (event, enabled: unknown) => {
+      requireMainWindow(event)
+      if (typeof enabled !== 'boolean') throw new Error('Invalid proxy preference.')
+      await organizationWrites.run(async () => {
+        const current = await readConfiguration(configurationPath)
+        if (current.previewProxy !== enabled) await saveConfiguration(configurationPath, { ...current, previewProxy: enabled })
+      })
+    })
     protocol.handle('shot-media', async (request) => {
       const url = new URL(request.url)
       const match = /^\/(shots|library)\/([a-f0-9]{64})\/(original|proxy)$/.exec(url.pathname)

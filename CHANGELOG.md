@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.19.7 - 2026-12-18
+
+- **The preview's Proxy toggle is remembered across launches.** It is one global setting for every shot, saved with Shot Manager's other settings rather than per session. It has no control in Configuration. A proxy that fails to play falls back to the original without changing the saved choice.
+
 ## 0.19.6 - 2026-12-18
 
 - **Camera S reads S — Screen.** It covers screen or game capture, such as a desktop recording or gameplay, in place of "Screen recording".

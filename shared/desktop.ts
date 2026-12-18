@@ -28,6 +28,8 @@ export interface AppConfiguration {
   libraryPath: string | null
   workerMode?: boolean
   startHidden?: boolean
+  // Hidden preference: the preview player's Proxy toggle, remembered across launches. Not shown in Configuration.
+  previewProxy?: boolean
   libraryMount?: string
   scratchPath?: string | null
   scratchMount?: string
@@ -139,6 +141,7 @@ export interface DesktopAPI {
   getShotThumbnail: (id: string) => Promise<string | null>
   setShotThumbnail: (id: string, dataUrl: string) => Promise<void>
   hasPreviewProxy: (id: string) => Promise<boolean>
+  setPreviewProxy: (enabled: boolean) => Promise<void>
   getShotDetails: (id: string) => Promise<ShotDetails>
   getViewingLut: (profile: ViewingProfile) => Promise<ViewingLut | null>
 }
