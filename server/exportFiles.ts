@@ -110,6 +110,17 @@ export async function inspectExportFrames(root: string, context: ContextRoot, id
     if (await directoryIdentity(path) !== directory) throw new Error('Export folder changed. Review Export again.');
     return { directory, files };
 }
+// The first bytes of a reviewed export file, read only if it is still the file that was reviewed.
+export async function readExportFileHead(root: string, name: string, expected: string, bytes: number, location?: LibraryLocation) {
+    const path = exportPath(root, name);
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+        const head = Buffer.alloc(bytes);
+        const { bytesRead } = await file.read(head, 0, bytes, 0);
+        if (await exportFileIdentity(path, undefined, location) !== expected) throw new Error('Export file changed after review. Review Export again.');
+        return head.subarray(0, bytesRead);
+    } finally { await closeReadOnly(file); }
+}
 // The digest only needs to know which frame images are still present.
 export async function exportFrameNames(root: string, context: ContextRoot, id: string) {
     const folder = contextFiles(context).frames(id), path = exportPath(root, folder);
