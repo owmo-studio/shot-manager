@@ -63,8 +63,8 @@ export interface IngestStatus {
     metadataRevision?: number;
     work?: { libraryProcessingCount?: number; missingRequirements?: string[]; pythonCheckFailed?: boolean; workerEnabled?: boolean; paused: boolean; busy: boolean; encoding: boolean; queued: number; scratchPath: string | null; error?: string;
         current?: { id: string; percent: number; stage?: string; kind?: import('./library').WorkerTask } };
-    // Independent active transfer lanes; current is the Commit worker.
-    current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync' };
+    // Independent active transfer lanes; current is the Commit worker. detail names the step a job is on, such as reading frame images.
+    current?: { id: string; filename: string; percent: number; phase: 'transferring' | 'metadata'; kind?: 'commit' | 'sync'; detail?: string };
     exportCurrent?: IngestStatus['current'];
     errors: { id: string; filename: string; message: string; eventId: string; kind?: 'commit' | 'sync' | 'proxy' }[];
     acceptedReviews?: string[];

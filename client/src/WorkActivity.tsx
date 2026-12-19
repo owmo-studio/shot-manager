@@ -64,7 +64,9 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
                 const stop = !paused && canStop;
                 const spinning = stop && working;
                 const action = stop ? `Stop ${label}` : paused ? `Resume ${label}` : `Refresh ${label}`;
-                const percent = Math.max(0, Math.min(100, current?.percent ?? 0));
+                const percent = Math.floor(Math.max(0, Math.min(100, current?.percent ?? 0)));
+                // The step the current job is on, such as reading frame images during an Export.
+                const detail = working && !paused && current && 'detail' in current ? current.detail : undefined;
                 return <div key={queue} data-work-kind={kind} data-active={count > 0} data-paused={!!paused} className="flex min-w-0 items-center gap-2">
                     {queue === 'proxy' && <button type="button" role="switch" aria-label="Worker Mode" aria-checked={worker === true} aria-busy={saving}
                         title={worker ? 'Turn Worker Mode off' : 'Turn Worker Mode on'} disabled={disabled || worker === undefined || saving}
@@ -91,9 +93,10 @@ export function WorkActivity({ status, receiveStatus, disabled, checking, onRefr
                         <div className="mb-1 flex items-center gap-2">
                             <span className={`text-[11px] ${count > 0 ? 'text-zinc-200' : 'text-zinc-600'}`}>{label}</span>
                             <span className={`font-medium ${count > 0 ? 'text-white' : 'text-zinc-600'}`}>{count}</span>
+                            {detail && <span data-work-detail title={detail} className="min-w-0 truncate text-[11px] text-zinc-400">{detail}</span>}
                         </div>
                         <div role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
-                            aria-valuetext={paused ? 'Paused' : working ? `${percent}%` : count > 0 ? 'Waiting' : 'Idle'}
+                            aria-valuetext={paused ? 'Paused' : working ? (detail ? `${percent}%, ${detail}` : `${percent}%`) : count > 0 ? 'Waiting' : 'Idle'}
                             className="h-1.5 overflow-hidden rounded-full bg-white/8">
                             <div key={current?.id ?? 'idle'} className={`h-full rounded-full motion-safe:transition-[width] ${color}`} style={{ width: `${percent}%` }} />
                         </div>
