@@ -2,11 +2,15 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
-## 0.20.1 - 2026-12-18
+## 0.20.2 - 2026-12-19
 
 - **Exports show what they are doing.** The Exports bar moves as each frame image is checked, read and written, and names the step beside the count, such as "Reading frames 120 of 282". An Export with media moves through copying media first.
 - **Re-exporting a clip keeps frame images that haven't changed.** Each exported frame image records, in a JPEG comment, the Library proxy and time it came from. A later Export into the same folder keeps the images that still match and extracts only new or changed ones. Images exported by 0.20.0 or earlier are extracted once more to gain the record.
 - **Frame images are read in one pass when that's faster.** When a clip has many described frames close together, one ffmpeg pass reads the proxy and picks every frame, instead of opening the proxy once per frame. Frames far apart are still seeked, two at a time. Both pick the same pictures. A described frame past the end of the proxy now leaves only that image out, with a warning, instead of every image.
+
+## 0.20.1 - 2026-12-19
+
+- **Hiding the window also hides the Dock icon.** Hide Window, closing the window or Command–Q leaves only the menu bar icon, and Show Window brings the Dock icon back. With Hide on Launch on, the app starts out of the Dock too.
 
 ## 0.20.0 - 2026-12-18
 
