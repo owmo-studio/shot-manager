@@ -153,8 +153,9 @@ if (!process.versions.electron) {
                 item.click(item);
             };
             assert.equal(window.isVisible(), !startHidden, 'Startup preference controls initial visibility');
+            assert.equal(app.dock.isVisible(), !startHidden, 'Hide on Launch also keeps the app out of the Dock');
             if (startHidden) trayAction('Show Window');
-            await wait(() => window.isVisible());
+            await wait(() => window.isVisible() && app.dock.isVisible());
             assert.deepEqual(trayMenu.items.map(item => item.label), ['Hide Window', 'Hide on Launch', '', 'Exit']);
             assert.equal(trayMenu.getMenuItemById('start-hidden').checked, startHidden, 'Hide on Launch reflects the saved preference');
             const savedStartHidden = () => { try { return JSON.parse(fs.readFileSync(join(profile, 'configuration.json'), 'utf8')).startHidden === true; } catch { return undefined; } };
@@ -171,10 +172,11 @@ if (!process.versions.electron) {
             } else trayAction('Hide Window');
             await wait(() => !window.isVisible());
             assert.ok(!observedQuit && !window.isDestroyed() && !shutdownRequested);
+            assert.equal(app.dock.isVisible(), false, 'Hiding the window removes the Dock icon');
             assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Window', 'Hide on Launch', '', 'Exit']);
             assert.equal((await window.webContents.executeJavaScript('window.desktop.getBackendStatus()')).state, 'connected');
             trayAction('Show Window');
-            await wait(() => window.isVisible());
+            await wait(() => window.isVisible() && app.dock.isVisible());
             const ipcError = await window.webContents.executeJavaScript(`window.desktop.getShotDetails('0'.repeat(64)).then(()=>null,error=>({message:error.message,code:error.code,status:error.status,outcome:error.outcome}))`);
             assert.equal(ipcError.status,404,'HTTP status survives the real preload boundary');
             assert.equal(ipcError.outcome,'failed');
