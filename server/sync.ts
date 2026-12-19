@@ -388,7 +388,7 @@ export class LibrarySync {
                         // each step reporting as it goes, and leaves the last few percent for the files written after them.
                         const visual = visualSpans(insights.report.visual?.result?.frames ?? [], insights.report.durationMs);
                         const mediaEnd = !full ? 2 : visual.length ? 75 : 95, framesEnd = 95;
-                        progress(1, full ? 'Checking media' : 'Checking files');
+                        progress(1);
                         const { metadata } = await readLibraryMetadata(review.library, capture.id);
                         const plan = this.formatter.clip(metadata, capture.extension!);
                         if (plan.source !== capture.plan!.source || plan.proxy !== capture.plan!.proxy)
@@ -424,7 +424,7 @@ export class LibrarySync {
                             if (await exportFileIdentity(file.to, undefined, review.destination) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
                             this.protectOriginal(file.to, file.targetIdentity, file.sourceIdentity);
                             if (!file.transferred) {
-                                await this.transfer(file.from, file.to, signal, percent => progress((completed + file.bytes * percent / 100) / total * mediaEnd, 'Copying media'));
+                                await this.transfer(file.from, file.to, signal, percent => progress((completed + file.bytes * percent / 100) / total * mediaEnd));
                                 await guard();
                                 file.targetIdentity = await exportFileIdentity(file.to, undefined, review.destination);
                                 file.transferred = true;
@@ -443,7 +443,7 @@ export class LibrarySync {
                         const frames = capture.frames!, proxy = capture.files[1], frameGuard = () => guard(signal);
                         await checkExportFrames(review.destination.path, review.context, capture.id, frames, review.destination, frameGuard);
                         const frameTimes = [...new Set(visual.map(span => span.frameMs))].sort((a, b) => a - b);
-                        const frameProgress = (fraction: number, detail: string) => progress(mediaEnd + (framesEnd - mediaEnd) * fraction, detail);
+                        const frameProgress = (fraction: number) => progress(mediaEnd + (framesEnd - mediaEnd) * fraction);
                         const kept = new Set<number>();
                         for (const [index, timeMs] of frameTimes.entries()) {
                             const name = frameImageName(review.context, capture.id, timeMs), identity = frames.files[name];
@@ -453,17 +453,17 @@ export class LibrarySync {
                                     if (frameKeyOf(head) === exportFrameKey(proxy.sourceIdentity, timeMs)) kept.add(timeMs);
                                 } catch { signal.throwIfAborted(); }
                             }
-                            if (index % 10 === 9) frameProgress(0.05 * (index + 1) / frameTimes.length, `Checking frames ${index + 1} of ${frameTimes.length}`);
+                            if (index % 10 === 9) frameProgress(0.05 * (index + 1) / frameTimes.length);
                         }
                         const needed = frameTimes.filter(timeMs => !kept.has(timeMs));
                         let images = new Map<number, Buffer>();
                         if (needed.length) {
-                            frameProgress(0.05, `Reading frames 0 of ${needed.length}`);
+                            frameProgress(0.05);
                             try {
                                 const source = await inspectProxySource(proxy.from, signal);
                                 const timing = Number.isFinite(source.pictureStart) && source.durationSeconds > 0 ? source : await packetPictureInterval(proxy.from, signal);
                                 const extracted = await exportFrameImages(proxy.from, needed, timing.pictureStart, signal, { durationSeconds: timing.durationSeconds, proxyBytes: proxy.bytes,
-                                    progress: (done, total) => frameProgress(0.05 + 0.7 * done / total, `Reading frames ${done} of ${total}`) });
+                                    progress: (done, total) => frameProgress(0.05 + 0.7 * done / total) });
                                 images = extracted.images;
                                 if (extracted.missing.length) warnings.push(`${extracted.missing.length} frame ${extracted.missing.length === 1 ? 'image was' : 'images were'} not exported because the proxy has no picture there.`);
                             } catch (error) {
@@ -480,10 +480,10 @@ export class LibrarySync {
                             frames.files[name] = (await publishExportFile(review.destination.path, name, withFrameKey(bytes, exportFrameKey(proxy.sourceIdentity, timeMs)), frames.files[name] ?? null, signal, frameGuard, review.destination))!;
                             written.add(name);
                             count++;
-                            frameProgress(0.75 + 0.25 * count / images.size, `Writing frames ${count} of ${images.size}`);
+                            frameProgress(0.75 + 0.25 * count / images.size);
                         }
                         for (const span of visual) span.frame = images.has(span.frameMs) || kept.has(span.frameMs) ? frameImageName(review.context, capture.id, span.frameMs) : null;
-                        progress(framesEnd, 'Updating digest');
+                        progress(framesEnd);
                         let thumbnail: string | null = null;
                         if (capture.thumbnail!.identity) {
                             const asset = await readLibraryAsset(review.library, capture.id, 'thumb', 'jpg', 4 * 1024 * 1024);
