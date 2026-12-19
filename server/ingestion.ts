@@ -33,7 +33,7 @@ interface Entry {
 interface LibrarySnapshot extends LibraryListing { location: LibraryLocation }
 interface Retirement { id: string; filename: string; signature: string }
 interface Review { token: string; location: LibraryLocation; entries: Entry[]; retirements: Retirement[]; created: number }
-export interface LibraryTransferJob { id: string; filename: string; kind?: TransferKind; ready?: () => boolean; finished?: () => Promise<void>; execute: (signal: AbortSignal, progress: (percent: number, detail?: string) => void) => Promise<void> }
+export interface LibraryTransferJob { id: string; filename: string; kind?: TransferKind; ready?: () => boolean; finished?: () => Promise<void>; execute: (signal: AbortSignal, progress: (percent: number) => void) => Promise<void> }
 
 export class IngestQueue {
     get workRevision() { return this.workGeneration; }
@@ -476,10 +476,9 @@ export class IngestQueue {
                 this.publish();
                 let requeued = false;
                 try {
-                    if (libraryJob) await libraryJob.execute(clipSignal, (percent, detail) => {
+                    if (libraryJob) await libraryJob.execute(clipSignal, percent => {
                         if (!stateKey || !current || clipSignal.aborted || this.state[stateKey] !== current) return;
                         current.percent = Math.max(0, Math.min(99, percent));
-                        current.detail = detail;
                         this.scanner.setTransferProgress(shot.id, current.percent); this.publish(true);
                     });
                     else if (item) {
@@ -491,7 +490,7 @@ export class IngestQueue {
                         } else await commit(clipSignal);
                     }
                     this.state.errors = this.state.errors.filter(failure => failure.id !== shot.id || failure.kind !== (kind === 'sync' ? 'sync' : 'commit'));
-                    if (current) { current.percent = 100; current.detail = undefined; }
+                    if (current) current.percent = 100;
                     if (stateKey) this.state.completed = (this.state.completed ?? 0) + 1;
                     this.publish();
                 } catch (error) {

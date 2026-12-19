@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.20.3 - 2026-12-19
+
+- **The Exports bar is back to a plain bar and count.** It no longer names the step beside the count. It still fills as each frame image is checked, read and written.
+
 ## 0.20.2 - 2026-12-19
 
 - **Exports show what they are doing.** The Exports bar moves as each frame image is checked, read and written, and names the step beside the count, such as "Reading frames 120 of 282". An Export with media moves through copying media first.
