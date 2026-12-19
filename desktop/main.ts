@@ -256,19 +256,28 @@ async function startBackend(): Promise<void> {
   return started
 }
 
+// The Dock icon follows the main window: hiding the window leaves only the menu bar icon.
 function showMainWindow() {
   if (quitting || !mainWindow) return
-  if (app.isHidden()) app.show()
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
-  menuBar?.refresh()
+  const window = mainWindow
+  const reveal = () => {
+    if (quitting || window.isDestroyed()) return
+    if (app.isHidden()) app.show()
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+    menuBar?.refresh()
+  }
+  // Showing the window waits for the Dock icon, so the window comes forward with focus.
+  if (app.dock && !app.dock.isVisible()) void app.dock.show().then(reveal, reveal)
+  else reveal()
 }
 
 function hideMainWindow() {
   if (quitting) return
   diagnosticsWindow?.hide()
   mainWindow?.hide()
+  app.dock?.hide()
   menuBar?.refresh()
 }
 
@@ -872,6 +881,7 @@ if (!app.requestSingleInstanceLock()) {
       diagnostics.record('Startup', error instanceof Error ? error.message : String(error))
       console.error('Backend could not start.', error)
     })
+    if (startHidden) app.dock?.hide()
     createWindow(!startHidden)
     // The menu bar icon owns the startup preference: toggling it saves immediately and takes effect on the next launch.
     const toggleStartHidden = () => {

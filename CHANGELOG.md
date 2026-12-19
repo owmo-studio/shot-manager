@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.20.1 - 2026-12-19
+
+- **Hiding the window also hides the Dock icon.** Hide Window, closing the window or Command–Q leaves only the menu bar icon, and Show Window brings the Dock icon back. With Hide on Launch on, the app starts out of the Dock too.
+
 ## 0.20.0 - 2026-12-18
 
 - **Primary audio becomes Key audio.** The toggle beside Camera is now a drop-down of the same size with three choices: Not key audio, Dialogue (a speaking icon) and Music (a note). Any number of clips in a take can be key audio, such as a lavalier for dialogue and a second camera or WAV recording of the instruments.
