@@ -46,6 +46,16 @@ const { resolve } = require('node:path');
     assert.equal(log.snapshot()[0].count, 2, 'Another confirmed outage is recorded after recovery');
     log.check('Application status', 'Invalid backend response');
     assert.equal(log.snapshot().at(-1).message, 'Invalid backend response');
+    let changes = 0;
+    const advice = new SessionDiagnostics(() => { changes++; });
+    advice.note('Take', 'a', 'a.mov', 'Skipped'); advice.note('Take', 'a', 'a.mov', 'Skipped');
+    assert.equal(advice.snapshot()[0].count, 1, 'Selecting a clip again does not repeat its advice');
+    advice.note('Take', 'a', 'a.mov', 'Repeated'); advice.note('Take', 'b', 'b.mov', 'Skipped');
+    advice.record('Export', 'Failed', 'a.mov', 'a');
+    assert.deepEqual(advice.snapshot().map(entry => entry.message), ['Repeated', 'Skipped', 'Failed'], 'New advice replaces old');
+    advice.note('Take', 'a', 'a.mov', null); advice.note('Take', 'a', 'a.mov', null);
+    assert.deepEqual(advice.snapshot().map(entry => entry.message), ['Skipped', 'Failed'], 'Resolved advice goes, errors stay');
+    assert.equal(changes, 5);
     await assert.rejects(request({method:'PATCH'}, async () => new Response('{"message":"Disk failure"}', {status:500})),
         error => error.outcome === 'unknown' && error.message.includes('Disk failure'));
     assert.deepEqual(await request({method:'PATCH'}, async (_url, options) => {

@@ -71,9 +71,14 @@ export interface LocalDataSummary extends CacheSummary {
 // `shot` is the display name; `shotId` lets the entry reveal its shot in the main window.
 export interface DiagnosticEntry { operation: string; message: string; shot?: string; shotId?: string; time: number; count: number }
 
+// A clip whose Take looks wrong, or a null message once it doesn't.
+export interface TakeNote { shotId: string; shot: string; message: string | null }
+
 export interface DesktopAPI {
   openWorkerRequirements: () => Promise<void>
   clearDiagnostics: () => Promise<void>
+  // Keeps at most one Take entry per clip in Session diagnostics.
+  noteTakeIssues: (notes: TakeNote[]) => Promise<void>
   // With a shot ID, the viewer scrolls to and highlights that shot's latest entry.
   openDiagnostics: (shotId?: string) => Promise<void>
   getDiagnostics: () => Promise<DiagnosticEntry[]>

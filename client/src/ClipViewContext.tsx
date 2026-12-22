@@ -6,6 +6,8 @@ const ClipViewContext = createContext<'import' | 'library'>('import');
 export function ClipViewProvider({ mode, children }: { mode: 'import' | 'library'; children: ReactNode }) {
     return <ClipViewContext.Provider value={mode}>{children}</ClipViewContext.Provider>;
 }
+// Why each selected clip's Take looks wrong, by clip ID.
+export const TakeIssuesContext = createContext<Map<string, string>>(new Map());
 export function useClipView() {
     const mode = useContext(ClipViewContext);
     const api = useMemo((): DesktopAPI => mode === 'import' ? window.desktop : {

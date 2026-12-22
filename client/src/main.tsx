@@ -1,4 +1,5 @@
-import { ClipViewProvider } from "./ClipViewContext";
+import { ClipViewProvider, TakeIssuesContext } from "./ClipViewContext";
+import { takeIssues } from "./takeIssues";
 import type { LibraryCollection } from "../../shared/library";
 import { canStopClip, hasPendingCommit } from "./clipState";
 import { AppError, errorMessage } from '../../shared/errors';
@@ -75,6 +76,17 @@ function App() {
     const selection = tab === 'import' ? importSelection : librarySelection;
     const selectedIds = new Set(selection.editingIds);
     const selectedShots = visibleCollection.shots.filter((shot) => selectedIds.has(shot.id));
+    const selectedKey = selectedShots.map(shot => shot.id).join();
+    const takeWarnings = useMemo(() => {
+        const [current, other] = tab === 'import' ? [importCollection, libraryCollection] : [libraryCollection, importCollection];
+        return takeIssues(selectedShots, [...current.shots, ...other.shots]);
+    }, [tab, importCollection, libraryCollection, selectedKey]);
+    // Log the reasons once typing settles. Each clip keeps one Take entry, removed when its Take looks right again.
+    const takeNotes = JSON.stringify(selectedShots.slice(0, 50).map(shot => ({ shotId: shot.id, shot: shot.filename, message: takeWarnings.get(shot.id) ?? null })));
+    useEffect(() => {
+        const timer = setTimeout(() => void window.desktop.noteTakeIssues?.(JSON.parse(takeNotes)).catch(() => undefined), 1000);
+        return () => clearTimeout(timer);
+    }, [takeNotes]);
     const inspectedShot = selectedShots.length === 1 ? selectedShots[0] : undefined;
     const displayedShots = orderedShots(visibleCollection.shots, newestFirst);
     const selectableShots = displayedShots
@@ -436,7 +448,7 @@ function App() {
     }, []);
 
     return (
-        <ClipViewProvider mode={tab}><div className="flex h-screen flex-col bg-[#111318] text-sm text-zinc-200">
+        <ClipViewProvider mode={tab}><TakeIssuesContext.Provider value={takeWarnings}><div className="flex h-screen flex-col bg-[#111318] text-sm text-zinc-200">
             <SaveStatusBanner />
             <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-6 border-b border-white/8 px-6 py-4">
                 <h1 className="font-semibold tracking-tight">Shot Manager</h1>
@@ -549,7 +561,7 @@ function App() {
                 </div>
                 <CommitControls key={tab} workControlTarget={workControlTarget} status={workStatus.status} receiveStatus={workStatus.receiveStatus} selectedShotIds={selectedShots.map(shot => shot.id)} shots={visibleCollection.shots} catalogueRefreshing={tab === 'library' && (libraryStarting || libraryCollection.refreshing)} connected={status.state === 'connected'} onRefresh={async () => receiveView(await (tab === 'library' ? window.desktop.getLibrary() : window.desktop.getShots()))} />
             </footer>
-        </div></ClipViewProvider>
+        </div></TakeIssuesContext.Provider></ClipViewProvider>
     );
 }
 

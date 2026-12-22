@@ -2,6 +2,10 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.21.0 - 2026-12-22
+
+- **The Take label turns red when a Take looks wrong.** It checks the selected clips against others of the same Production, Sequence and Shot, in Import and the Library, for a Camera used twice in one take, a skipped take number, or a missing Take when other clips are numbered. Clips with no Camera are compared by recognized device. Separately recorded audio can repeat in a take. Session diagnostics says why, and drops the entry when the clip's Take looks right again. Nothing is changed for you, and Commit and Export are not affected.
+
 ## 0.20.3 - 2026-12-19
 
 - **The Exports bar is back to a plain bar and count.** It no longer names the step beside the count. It still fills as each frame image is checked, read and written.
