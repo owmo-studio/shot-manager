@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
-export function AttributeLabel({ children, className = '', onClear }: {
-    children: ReactNode; className?: string; onClear: () => void;
+export function AttributeLabel({ children, className = '', title, onClear }: {
+    children: ReactNode; className?: string; title?: string; onClear: () => void;
 }) {
     const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
     const menu = useRef<HTMLDivElement>(null);
@@ -15,7 +15,7 @@ export function AttributeLabel({ children, className = '', onClear }: {
         popup.querySelector('button')?.focus({preventScroll: true});
     }, [position]);
     return <>
-        <span className={'attribute-label ' + className} onContextMenu={event => {
+        <span className={'attribute-label ' + className} title={title} onContextMenu={event => {
             event.preventDefault();
             if (!event.currentTarget.closest('fieldset')?.disabled) setPosition({x: event.clientX, y: event.clientY});
         }}>{children}</span>

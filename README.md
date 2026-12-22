@@ -111,6 +111,8 @@ Commit queues the proxy. Once it is published, one Worker claims the shot for An
 
 The shot inspector keeps ten optional fields: Brand, Production, Sequence, Shot, Take, Camera, Rank, Scene, Notes, and Tags. The key audio drop-down beside Camera marks a clip's audio as Dialogue or Music for its take in the agent digest; any number of clips in a take can be key audio. Thumbnails show Sequence at top left, Shot and Take together at bottom left, and Camera at bottom right, hiding empty values. Sequence groups related footage; Shot identifies an intended shot within the project/sequence; Take is a positive integer. Camera is an editorial role (A, B, C, S for screen or game capture, or W for separately recorded audio) and Rank applies only to the selected clip. Notes are editor direction: they export but do not match shot search. The export digest carries all ten fields and key audio (`keyAudio`: `dialogue`, `music` or null) under each clip’s `attributes`; Resolve CSV keeps the description in Description, the shot code in Scene, the numerical attempt in Take, and editor direction in Comments.
 
+The Take label turns red when a Take looks wrong: another clip of the same Shot and Take has the same Camera, a take number is skipped, or the clip has no Take while others of its Shot do. **Session diagnostics** says why. Clips with no Camera are compared by recognized device, and separately recorded audio can repeat in a take. The warning is only advice: nothing is changed for you, and Commit and Export are not affected.
+
 Role says how a clip is meant to be used in the edit. It is set by hand, shows as a letter on each card, and exports to the digest and the Resolve CSV:
 
 | Role | Digest value | Meaning |

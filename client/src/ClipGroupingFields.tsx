@@ -1,8 +1,9 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VideoShot } from '../../shared/shots';
 import { cameraLabels, GROUPING_MAX_LENGTH, keyAudioLabels, type KeyAudio, normalizeGroupingText, rankLabels, roleLabels, roleName, validateOrganizationAction, type OrganizationAction } from '../../shared/organization';
 import { AttributeLabel } from './AttributeLabel';
+import { TakeIssuesContext } from './ClipViewContext';
 import { libraryAttributeChanged } from './libraryDiff';
 
 const inputStyle = 'mt-1.5 block h-9 w-full min-w-0 rounded-lg border border-white/10 bg-black/10 px-3 text-xs text-zinc-200 outline-none focus:border-blue-400/50 placeholder:text-zinc-600';
@@ -29,19 +30,22 @@ function FieldInput({ field, shots, pending, failure, submit, onInvalid, flush, 
         if (!pending && !failure && (!input.current || document.activeElement !== input.current)) setValue(saved);
     }, [pending, failure, saved]);
     const changed = libraryAttributeChanged(shots, field);
+    // A Take that looks wrong turns its label red. Session diagnostics gives the reason.
+    const issues = useContext(TakeIssuesContext);
+    const warned = field === 'take' && shots.some(clip => issues.has(clip.id));
     function edit(next: string) {
         setValue(next);
         try { submit(validateOrganizationAction({field, operation:'set', value:next})); }
         catch (error) { onInvalid((error as Error).message); }
     }
     return <div data-attribute-field={field} data-library-diff={changed} className={'min-w-0 text-xs text-zinc-400' + (changed ? ' rounded-md bg-amber-400/5 ring-1 ring-amber-400/50' : '')}>
-        <AttributeLabel onClear={() => edit('')}>{label}</AttributeLabel>
+        <AttributeLabel className={warned ? 'text-red-400' : ''} title={warned ? 'This Take may be wrong. Session diagnostics says why.' : undefined} onClear={() => edit('')}>{label}</AttributeLabel>
         {choices ? <div className={children ? 'flex' : undefined}><select aria-label={label} value={value}
             className={inputStyle + (children ? ' rounded-r-none' : '')} onChange={e => edit(e.target.value)}>
             <option value="">{optionLabel('', field === 'rank' ? 'Unranked' : 'Unassigned')}</option>
             {mixed && <option disabled value="mixed">Mixed</option>}
             {Object.entries(choices).map(([key, title]) => <option key={key} value={key}>{optionLabel(key, field === 'camera' ? key + ' — ' + title : title)}</option>)}
-        </select>{children}</div> : <input ref={input} type="text" aria-label={label} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
+        </select>{children}</div> : <input ref={input} type="text" aria-label={label} aria-invalid={warned || undefined} inputMode={field === 'take' ? 'numeric' : 'text'} autoComplete="off"
             className={inputStyle} maxLength={GROUPING_MAX_LENGTH} placeholder={mixed ? 'Mixed' : ''} value={value}
             onChange={e => edit(e.target.value)} onBlur={() => {
                 if (!failure) setValue(field === 'take' && value ? String(Number(value)) : normalizeGroupingText(value));

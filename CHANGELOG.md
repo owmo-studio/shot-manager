@@ -2,10 +2,14 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
-## 0.20.4 - 2026-12-21
+## 0.21.1 - 2026-12-22
 
 - **The export calls clips angles only when their Camera labels say so.** A clip without a Camera is now a take of its own in the agent digest, even when other clips with its Shot and Take have one. Before, one Camera in a Shot and Take made every clip in it an angle, and clips with no Camera at all were angles when their recordings overlapped. Recording times no longer decide it, so a wrong camera clock can't join clips. Set Camera on each angle of a multicam take.
 - **The digest explains repeated Cameras and camera clocks.** It tells the agent that `A-2` is another clip from Camera A rather than another view, and that recording times are only for ordering clips.
+
+## 0.21.0 - 2026-12-22
+
+- **The Take label turns red when a Take looks wrong.** It checks the selected clips against others of the same Production, Sequence and Shot, in Import and the Library, for a Camera used twice in one take, a skipped take number, or a missing Take when other clips are numbered. Clips with no Camera are compared by recognized device. Separately recorded audio can repeat in a take. Session diagnostics says why, and drops the entry when the clip's Take looks right again. Nothing is changed for you, and Commit and Export are not affected.
 
 ## 0.20.3 - 2026-12-19
 
