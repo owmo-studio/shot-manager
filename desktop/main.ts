@@ -625,6 +625,15 @@ if (!app.requestSingleInstanceLock()) {
       mainWindow.webContents.send('shots:reveal', shotId)
       mainWindow.show(); mainWindow.focus()
     })
+    handle('diagnostics:take-issues', (event, notes: unknown) => {
+      requireMainWindow(event)
+      if (!Array.isArray(notes) || notes.length > 50) throw new Error('Invalid Take notes')
+      for (const note of notes) {
+        if (typeof note?.shotId !== 'string' || !SHOT_ID.test(note.shotId) || typeof note.shot !== 'string' ||
+          !(note.message === null || typeof note.message === 'string')) throw new Error('Invalid Take notes')
+        diagnostics.note('Take', note.shotId, note.shot, note.message)
+      }
+    })
     handle('diagnostics:clear', event => {
       if (event.sender !== diagnosticsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted sender')
       diagnostics.clear()

@@ -9,6 +9,7 @@ function invoke<T>(channel: string, ...args: unknown[]): Promise<IPCResult<T>> {
 const desktop: DesktopBridge = {
   openWorkerRequirements: () => invoke('worker:requirements'),
   clearDiagnostics: () => invoke('diagnostics:clear'),
+  noteTakeIssues: notes => invoke('diagnostics:take-issues', notes),
   openDiagnostics: shotId => invoke('diagnostics:open', shotId),
   getDiagnostics: () => invoke('diagnostics:list'),
   onDiagnosticsChanged: listener => {

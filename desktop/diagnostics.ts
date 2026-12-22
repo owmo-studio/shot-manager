@@ -26,6 +26,15 @@ export class SessionDiagnostics {
         if (this.entries.size > 500) this.entries.delete(this.entries.keys().next().value!);
         this.changed();
     }
+    // Advice that can stop applying. Each shot has at most one entry per operation: repeating it changes nothing,
+    // a new message replaces it, and no message removes it.
+    note(operation: string, shotId: string, shot: string, message: string | null) {
+        const previous = [...this.entries].filter(([, entry]) => entry.operation === operation && entry.shotId === shotId);
+        if (message && previous.some(([, entry]) => entry.message === message)) return;
+        for (const [key] of previous) this.entries.delete(key);
+        if (message) this.record(operation, message, shot, shotId);
+        else if (previous.length) this.changed();
+    }
     clear() { this.entries.clear(); this.changed(); }
     snapshot() { return [...this.entries.values()]; }
 }
