@@ -199,6 +199,8 @@ Speech produces a source-aligned subtitle file in `Media/Subtitles/<fingerprint>
 
 Series and Key audio have their own CSV columns from 0.22. Exporting into an existing folder adds the columns and keeps every earlier row, with the new cells blank until that clip is exported again. If you import with a saved Resolve template, map the two new columns to custom metadata fields once and save the template again.
 
+Media is copied under a hidden temporary name, compared with the Library by size and the same 64 samples as Commit, and only then given its real name. A stopped or failed export never leaves a cut-off file under a real name. When you export again to the same folder, media that already matches is kept, and a damaged file is replaced. A drive that disconnects during a copy can keep a hidden `.partial` file, which is cleared when that clip is copied there again a day or more later.
+
 When importing `Media/Metadata/resolve-import.csv` into Resolve, keep filename and clip start/end timecode matching enabled for rows with **Start TC** and **End TC**. Export reads the original media, including shots already in the Library. If a row has blank timing fields or you have overridden its timecode in Resolve, use filename matching alone.
 
 Use the first merge option to import populated cells and preserve existing values for blank cells. Choose the second option when blank cells should clear those fields in Resolve.

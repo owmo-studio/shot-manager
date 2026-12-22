@@ -19,7 +19,7 @@ export function copySampleRanges(size: number) {
     });
 }
 
-async function readSamples(label: string, path: string, ranges: ReturnType<typeof copySampleRanges>, signal: AbortSignal) {
+async function readSamples(name: string, label: string, path: string, ranges: ReturnType<typeof copySampleRanges>, signal: AbortSignal) {
     try {
         const { stdout } = await execute('/usr/bin/perl', ['-e', script, '--', path, ...ranges.map(range => `${range.offset}:${range.length}`)], { signal });
         const [size, ...samples] = stdout.trim().split('\n');
@@ -28,20 +28,20 @@ async function readSamples(label: string, path: string, ranges: ReturnType<typeo
     } catch (cause) {
         signal.throwIfAborted();
         const reason = String((cause as { stderr?: string }).stderr || (cause instanceof Error ? cause.message : cause)).trim();
-        throw new Error(`Could not check the Library copy: reading the ${label} failed. ${reason}`, { cause });
+        throw new Error(`Could not check the ${name}: reading the ${label} failed. ${reason}`, { cause });
     }
 }
 
-export type CopyCheck = (source: string, copy: string, bytes: number, signal: AbortSignal) => Promise<string | undefined>;
+export type CopyCheck = (source: string, copy: string, bytes: number, signal: AbortSignal, name?: string) => Promise<string | undefined>;
 
 // Compare a finished copy with its original by size and samples, read from the storage itself.
 // Returns what differs, or undefined when they match. A read that fails throws.
-export const checkCopy: CopyCheck = async (source, copy, bytes, signal) => {
+export const checkCopy: CopyCheck = async (source, copy, bytes, signal, name = 'Library copy') => {
     const ranges = copySampleRanges(bytes);
     // Compare sizes first: samples past the end of a cut-off copy cannot be read.
-    const { size } = await readSamples('Library copy', copy, [], signal);
+    const { size } = await readSamples(name, name, copy, [], signal);
     if (size !== bytes) return `it is ${size} bytes and the original is ${bytes}`;
-    const [original, stored] = await Promise.all([readSamples('original', source, ranges, signal), readSamples('Library copy', copy, ranges, signal)]);
+    const [original, stored] = await Promise.all([readSamples(name, 'original', source, ranges, signal), readSamples(name, name, copy, ranges, signal)]);
     if (original.size !== bytes) throw new Error('Source changed since review.');
     const different = stored.samples.findIndex((sample, index) => sample !== original.samples[index]);
     if (different >= 0) return `its contents differ near byte ${ranges[different].offset}`;

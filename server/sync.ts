@@ -22,7 +22,7 @@ import { emptyLinks, suggestPrimary } from '../shared/organization';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
 import { exportFrameImages, exportFrameKey, frameKeyBytes, frameKeyOf, withFrameKey } from './visualSampling';
-import { rsyncFile } from './rsync';
+import { copyForExport } from './exportCopy';
 import { DEFAULT_STORAGE_WAIT_SECONDS, isTransientStorageFailure, withStorageRecovery } from './storageRecovery';
 import type { StorageRetryInfo } from './storageRecovery';
 
@@ -43,7 +43,7 @@ export class LibrarySync {
     private busy = false;
     private exportOwners = new Map<string, string>();
     constructor(private catalogue: LibraryCatalogue, private scanner: ShotScanner, private queue: IngestQueue,
-        private libraryLocation: () => Promise<LibraryLocation>, private transfer = rsyncFile, private formatter: ExportFormatter = resolveFormatter,
+        private libraryLocation: () => Promise<LibraryLocation>, private transfer = copyForExport, private formatter: ExportFormatter = resolveFormatter,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
         private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined) {}
 
