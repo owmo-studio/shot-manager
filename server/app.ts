@@ -5,6 +5,7 @@ import { ApplicationMonitor } from './applicationStatus';
 import { assertCacheReady, cacheFiles, pruneManagedCache } from './cacheFiles';
 import { inspectLibrary } from './library';
 import { ProxyQueue } from './proxies';
+import { copyForExport } from './exportCopy';
 import { rsyncFile } from './rsync';
 import { IngestQueue } from './ingestion';
 import { LibraryCatalogue } from './catalogue';
@@ -84,7 +85,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
     const path = (await configuration()).libraryPath
     if (!path) throw new Error('Library Not Configured')
     return inspectConfigured(path)
-  }, rsyncFile, undefined, storageWait, storageRetry)
+  }, copyForExport, undefined, storageWait, storageRetry)
   catalogue.onChange = () => onLibraryChanged?.({ revision: ++libraryRevision, vocabularyRevision: libraryRevision })
   workspace.scanner.organization.onChange = () => { catalogue.changed(); void workspace.scanner.reloadOrganizations().catch(error => server.log.warn(error)) }
   let catalogueQueueState = '', catalogueTransferProgress = ''

@@ -11,11 +11,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
     let queue, catalogue, scanner;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
+        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/exportCopy.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { LibrarySync, LibraryCatalogue, ShotScanner, IngestQueue, inspectLibrary, emptyVideoMetadata, rsyncFile, resolveTimecodeFields, resolveFormatter, validateLibraryMetadata, exportPath, VideoFingerprintStore, readExportOwner } = loaded.exports;
+        const { LibrarySync, LibraryCatalogue, ShotScanner, IngestQueue, inspectLibrary, emptyVideoMetadata, copyForExport, resolveTimecodeFields, resolveFormatter, validateLibraryMetadata, exportPath, VideoFingerprintStore, readExportOwner } = loaded.exports;
         const library = join(root, 'library'), cache = join(root, 'cache'), destination = join(root, 'destination');
         for (const path of [library, cache, destination]) await fs.mkdir(path);
         const fingerprints = new VideoFingerprintStore();
@@ -67,7 +67,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
                 gate = () => { args[2].removeEventListener('abort', abort); gate = undefined; resolve(); };
             }); }
             if (fail) { fail = false; throw new Error('Synthetic transfer failure'); }
-            return rsyncFile(...args);
+            return copyForExport(...args);
         });
         const exists = async path => fs.access(path).then(() => true, () => false);
         const idle = () => until(async () => !(await queue.status()).active);

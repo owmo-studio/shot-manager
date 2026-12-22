@@ -12,11 +12,11 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
     let queue, catalogue, scanner;
     try {
         const entry = join(root, 'entry.ts');
-        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/rsync.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
+        await fs.writeFile(entry, ['server/sync.ts', 'server/catalogue.ts', 'server/scanner.ts', 'server/ingestion.ts', 'server/library.ts', 'shared/shots.ts', 'server/exportCopy.ts','server/resolveExport.ts','server/resolveTimecode.ts','server/exportFiles.ts','shared/library.ts','server/fingerprints.ts','server/transcript.ts','server/proxies.ts'].map(file => `export * from ${JSON.stringify(resolve(file))};`).join('\n'));
         const bundle = await (await import('vite')).build({ configFile: false, logLevel: 'silent', build: { ssr: true, write: false, rollupOptions: { input: entry, output: { format: 'cjs' } } } });
         const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { LibrarySync, LibraryCatalogue, ShotScanner, IngestQueue, inspectLibrary, emptyVideoMetadata, rsyncFile, resolveTimecodeFields, resolveFormatter, validateLibraryMetadata, exportPath, VideoFingerprintStore, readExportOwner } = loaded.exports;
+        const { LibrarySync, LibraryCatalogue, ShotScanner, IngestQueue, inspectLibrary, emptyVideoMetadata, copyForExport, resolveTimecodeFields, resolveFormatter, validateLibraryMetadata, exportPath, VideoFingerprintStore, readExportOwner } = loaded.exports;
         const library = join(root, 'library'), cache = join(root, 'cache'), destination = join(root, 'destination');
         for (const path of [library, cache, destination]) await fs.mkdir(path);
         const fingerprints = new VideoFingerprintStore();
@@ -70,7 +70,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
                 gate = () => { args[2].removeEventListener('abort', abort); gate = undefined; resolve(); };
             }); }
             if (fail) { fail = false; throw new Error('Synthetic transfer failure'); }
-            return rsyncFile(...args);
+            return copyForExport(...args);
         });
         const choice = await sync.choose(destination);
         const review = selected => sync.preview(selected, choice.token);
@@ -131,7 +131,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const librarySource = join(library, `${ids[0]}.source.mp4`);
         const before = await fs.stat(destinationFile);
         await sync.submit(r.token, [ids[0]]); await idle();
-        assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'rsync quick check avoids recopying');
+        assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'An unchanged file is not copied again');
         assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Takes','Transcripts','Visual','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
         assert.deepEqual(await fs.readFile(metadataFile),firstManifest,'Re-export updates the same row without duplicates');
         assert.deepEqual(Object.keys((await readDigest()).clips), [ids[0]], 'Re-export never duplicates a digest clip');
@@ -265,7 +265,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(await fs.readFile(legacyInsights, 'utf8'), '{broken');
         assert.equal(await fs.readFile(legacyCSVFile, 'utf8'), 'old flat CSV');
         assert.deepEqual(await parseCSV(metadataFile), previousExports, 'Re-export preserves rows for previously exported names');
-        // A subfolder redirected during rsync must also block subsequent publication.
+        // A subfolder redirected during the copy must also block subsequent publication.
         let redirectedStarted; const redirectedActive=new Promise(resolve=>{redirectedStarted=resolve;});gate=true;entered=redirectedStarted;
         await submit([ids[0]]);await redirectedActive;
         await fs.rename(join(destination,'Media','Proxy'),join(destination,'Media','Proxy-saved'));await fs.symlink(outside,join(destination,'Media','Proxy'));
@@ -358,7 +358,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.copyFile(libraryProxy, join(smbDestination,'Media','Proxy',ids[0]+'.mov'));
         const smb = new LibrarySync(catalogue, scanner, queue, async () => ({...await inspect(), mount:'fixture:/share:smbfs'}),
             async (from, ...args) => {
-                await rsyncFile(from, ...args);
+                await copyForExport(from, ...args);
                 const mode = (await fs.stat(from)).mode & 0o777;
                 await fs.chmod(from, mode ^ 0o100);
                 await fs.chmod(from, mode);
