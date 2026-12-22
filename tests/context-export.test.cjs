@@ -1,6 +1,7 @@
 // Export Agent Context: synthetic flat Libraries and disposable destinations only; never user settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const { readExportedDigest, asVersion5 } = require('./digest.cjs');
 const { join, resolve } = require('node:path');
 const execute = require('node:util').promisify(require('node:child_process').execFile);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -78,7 +79,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             return review;
         };
         // An Agent Context export keeps its digest at the top of the folder; an Export with media keeps it in Context/.
-        const readDigest = async (folder, nested = folder !== contextFolder) => JSON.parse(await fs.readFile(join(folder, ...(nested ? ['Context'] : []), 'digest.json'), 'utf8'));
+        const readDigest = async (folder, nested = folder !== contextFolder) => readExportedDigest(folder, nested ? 'Context/' : '');
         const contextFolder = join(root, 'context'), fullFolder = join(root, 'full'), mixedFolder = join(root, 'mixed');
         for (const path of [contextFolder, fullFolder, mixedFolder]) await fs.mkdir(path);
 
@@ -86,7 +87,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let review = await exportTo(contextFolder, ids, 'context');
         assert.equal(review.contents, 'context');
         assert.deepEqual(review.clips.map(clip => [clip.bytes, clip.mode, clip.outputFilename]), [[0, 'new', undefined], [0, 'new', undefined]], 'Nothing is copied, so nothing is sized');
-        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json'], 'No Context/ or Media/ folder, source, proxy, subtitles or Resolve CSV');
+        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Takes', 'Transcripts', 'Visual', 'digest.json'], 'No Context/ or Media/ folder, source, proxy, subtitles or Resolve CSV');
         let digest = await readDigest(contextFolder);
         assert.equal(digest.contents, 'context');
         assert.match(digest.readingOrder.join('\n'), /no media was copied/);
@@ -108,7 +109,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort(), 'A Context export never drops clips for missing media');
         assert.ok(await exists(join(contextFolder, 'Transcripts', `${ids[1]}.json`)), "Other clips' transcripts are kept");
         assert.ok(await exists(join(contextFolder, 'script.md')), 'A file the agent wrote is never removed');
-        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json', 'script.md']);
+        assert.deepEqual((await fs.readdir(contextFolder)).sort(), ['Frames', 'Takes', 'Transcripts', 'Visual', 'digest.json', 'script.md']);
 
         // A clip whose transcript was removed from a Context export is dropped, as missing media drops one in a full export.
         await fs.unlink(join(contextFolder, 'Transcripts', `${ids[1]}.json`));
@@ -120,13 +121,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const olderFolder = join(root, 'older-context');
         await fs.mkdir(join(olderFolder, 'Context'), { recursive: true });
         await fs.cp(contextFolder, join(olderFolder, 'Context'), { recursive: true });
-        const older = await readDigest(contextFolder);
+        await fs.rm(join(olderFolder, 'Context', 'Takes'), { recursive: true });
+        const older = asVersion5(await readDigest(contextFolder));
         await fs.writeFile(join(olderFolder, 'Context', 'digest.json'), JSON.stringify(older).replaceAll('"Transcripts/', '"Context/Transcripts/')
             .replaceAll('"Frames/', '"Context/Frames/').replaceAll('"Visual/', '"Context/Visual/'));
         review = await exportTo(olderFolder, [ids[0]], 'context');
         assert.equal(review.clips[0].mode, 'replace', 'The older export is recognised, not treated as a new folder');
         assert.deepEqual(await fs.readdir(olderFolder), ['Context'], 'Nothing is written beside Context/');
         digest = await readDigest(olderFolder, true);
+        assert.equal(digest.schemaVersion, 6, 'The export converts an older digest');
         assert.equal(digest.clips[ids[0]].paths.transcript, `Context/Transcripts/${ids[0]}.json`);
 
         // The two kinds never share a folder.
@@ -155,7 +158,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await assert.rejects(sync.submit(review.token, [ids[0]]), /must not contain Media/);
         assert.deepEqual(await fs.readdir(mixedFolder), ['Media']);
         // A digest written before Context exports, without contents, counts as a full export.
-        const legacy = await readDigest(fullFolder); delete legacy.contents;
+        const legacy = asVersion5(await readDigest(fullFolder)); delete legacy.contents;
         await fs.writeFile(join(fullFolder, 'Context', 'digest.json'), JSON.stringify(legacy));
         choice = await sync.choose(fullFolder);
         await assert.rejects(sync.preview([ids[0]], choice.token, 'context'), /holds an Export with media: it has a Media\/ folder\./);

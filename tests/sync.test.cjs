@@ -1,6 +1,7 @@
 // Synthetic flat Libraries and disposable destinations only; never user settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const { readExportedDigest } = require('./digest.cjs');
 const { join, resolve } = require('node:path');
 const execute = require('node:util').promisify(require('node:child_process').execFile);
 const parseCSV = async path => JSON.parse((await execute('python3',['-c','import csv,json,sys; print(json.dumps(list(csv.DictReader(open(sys.argv[1], newline="", encoding="utf-8")))))',path])).stdout);
@@ -54,7 +55,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
             await fs.writeFile(join(library, `${id}.thumb.jpg`), Buffer.from([255, 216, 255, 217]));
         }
         const metadataFile=join(destination,'Media','Metadata','resolve-import.csv'), digestFile=join(destination,'Context','digest.json');
-        const readDigest = async (folder = destination) => JSON.parse(await fs.readFile(join(folder,'Context','digest.json'),'utf8'));
+        const readDigest = async (folder = destination) => readExportedDigest(folder);
         const original = new Map(await Promise.all((await fs.readdir(library)).map(async name => [name, await fs.readFile(join(library, name))])));
         const inspect = () => inspectLibrary(library);
         scanner = new ShotScanner(join(cache, 'thumbnails'), undefined, join(cache, 'metadata.json'));
@@ -90,13 +91,13 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.deepEqual(await fs.readdir(join(destination,'Context','Frames',ids[0])), ['000000000.jpg', 'thumb.jpg'], 'One frame per visual description and the thumbnail');
         assert.deepEqual(await fs.readFile(join(destination,'Context','Frames',ids[0],'thumb.jpg')), original.get(`${ids[0]}.thumb.jpg`));
         assert.deepEqual((await fs.readFile(join(destination,'Context','Frames',ids[0],'000000000.jpg'))).subarray(0, 2), Buffer.from([255, 216]), 'Frames are JPEG images');
-        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['Frames', 'Transcripts', 'Visual', 'digest.json']);
+        assert.deepEqual((await fs.readdir(join(destination,'Context'))).sort(), ['Frames', 'Takes', 'Transcripts', 'Visual', 'digest.json']);
         assert.deepEqual((await fs.readdir(join(destination,'Media'))).sort(), [`${ids[0]}.mp4`, 'Metadata', 'Proxy', 'Subtitles'].sort());
         assert.deepEqual(await fs.readFile(join(destination,'Media',`${ids[0]}.mp4`)),original.get(`${ids[0]}.source.mp4`));
         assert.deepEqual(await fs.readFile(join(destination,'Media','Proxy',`${ids[0]}.mov`)),original.get(`${ids[0]}.proxy.mov`));
         assert.deepEqual(await fs.readFile(join(destination,'Context','Transcripts',`${ids[0]}.json`)),original.get(`${ids[0]}.transcript.json`),'The full transcript is copied unchanged');
         let digest = await readDigest();
-        assert.equal(digest.schemaVersion, 5);
+        assert.equal(digest.schemaVersion, 6);
         assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'Clips are keyed by fingerprint');
         const exported = digest.clips[ids[0]];
         const take = digest.takes[exported.take];
@@ -131,7 +132,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         const before = await fs.stat(destinationFile);
         await sync.submit(r.token, [ids[0]]); await idle();
         assert.equal((await fs.stat(destinationFile)).ino, before.ino, 'rsync quick check avoids recopying');
-        assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Transcripts','Visual','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
+        assert.deepEqual([...await fs.readdir(join(destination,'Context')), ...await fs.readdir(join(destination,'Media','Metadata'))].sort(),['Frames','Takes','Transcripts','Visual','digest.json','resolve-import.csv'],'Repeated exports keep one CSV and one digest');
         assert.deepEqual(await fs.readFile(metadataFile),firstManifest,'Re-export updates the same row without duplicates');
         assert.deepEqual(Object.keys((await readDigest()).clips), [ids[0]], 'Re-export never duplicates a digest clip');
         r = await review([ids[0]]);
@@ -568,6 +569,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await assert.rejects(sync.submit(await reviewed(), [ids[0]]), /Choose the Brand this export is for/, 'No suggestion can come from clips without a Brand');
         await sync.submit(await reviewed(), [ids[0]], { brand: 'Studio', series: null, production: null }); await idle();
         assert.deepEqual((await readDigest()).primary, { brand: { name: 'Studio', key: 'studio' }, series: null, production: null }, 'The chosen primary is written');
+        // The folder can also be replaced while a clip is copying, as a dropped network share leaves an ordinary folder behind.
+        let replacedStarted; const replacedActive = new Promise(resolve => { replacedStarted = resolve; }); gate = true; entered = replacedStarted;
+        await sync.submit(await reviewed(), [ids[0]], { brand: 'Studio', series: null, production: null }); await replacedActive;
+        await fs.rename(destination, `${destination}-dropped`); await fs.mkdir(destination);
+        const errorsBeforeReplace = (await queue.status()).errors.length;
+        gate(); await idle();
+        assert.equal((await queue.status()).errors.length, errorsBeforeReplace + 1, 'The clip is reported as failed');
+        assert.deepEqual(await fs.readdir(destination), [], 'Nothing is written to a folder that replaced the destination during a clip');
+        await fs.rmdir(destination); await fs.rename(`${destination}-dropped`, destination);
         r = await review([ids[0]]); await fs.rename(destination, `${destination}-offline`); await fs.mkdir(destination);
         await assert.rejects(sync.submit(r.token, [ids[0]]), /destination changed/);
         assert.deepEqual(await fs.readdir(destination), [], 'Changed destination root is never written');
