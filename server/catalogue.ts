@@ -36,6 +36,7 @@ import { checkReplacement, renamedFileKey, regularIdentity, verifyPublishedProxy
 import type { StagedReplacement } from './proxyReplacements';
 import { checkReviewedMedia, exportFileIdentity, readExportOwner } from './exportFiles';
 import { AppError } from '../shared/errors';
+import type { ChangeReading, LibraryChanges } from './libraryChanges';
 
 interface ReplacementCapture {
     name: string; source: string; sourceIdentity: string; targetIdentity: string | null;
@@ -53,6 +54,10 @@ function transientRead(error: unknown) {
 
 // Refreshes run every 10 s, so a transient read is reported after about 2 minutes of failures.
 const TRANSIENT_READ_LIMIT = 12;
+// Between full checks, a check reads only the shots the change files list and those being processed.
+const FULL_CHECK_INTERVAL = 10 * 60_000;
+// SMB can serve a shot's old files for a while after a change is announced, so read it again until then.
+const RECHECK_PERIOD = 30_000;
 const REPROCESS_REVIEW_LIFETIME = 30 * 60_000;
 type ReprocessEntry = { id: string; filename: string; source: string; path: string };
 type ReprocessResult = { cleared: number; skipped: { filename: string; reason: string }[] };
@@ -62,7 +67,9 @@ export class LibraryCatalogue {
     private state: CatalogueState = { path: null, entries: [] };
     private loaded?: Promise<void>;
     private pending: Promise<unknown> = Promise.resolve();
-    private refreshRun?: Promise<LibraryCollection>;
+    private refreshRun?: { run: Promise<LibraryCollection>; light: boolean };
+    private fullCheckAt = 0;
+    private recheck = new Map<string, number>();
     private readonly scanShutdown = new AbortController();
     private refreshing = false;
     private revision = 0;
@@ -92,6 +99,8 @@ export class LibraryCatalogue {
     private deleteReview?: { token: string; location: LibraryLocation; generation: number; created: number;
         entries: { metadata: LibraryMetadata; assets: DeleteAsset[] }[] };
     private orphanReview?: { token: string; location: LibraryLocation; created: number; assets: OrphanAsset[] };
+    // Without it every check is a full check.
+    changes?: LibraryChanges;
     onDiagnostic?: (operation: string, message: string, shot?: string, shotId?: string) => void;
     onChange?: () => void;
     constructor(private scanner: ShotScanner, private configured: () => Promise<string | null>,
@@ -105,6 +114,7 @@ export class LibraryCatalogue {
             console.error('Shot Analysis:', filename, message);
             this.onDiagnostic?.('Shot Analysis', message, filename, id);
         });
+        this.processing.onChanged = this.analyzing.onChanged = (location, id) => this.announce(location, [id]);
         if (proxies) {
             proxies.onProgressChanged = () => this.changed();
             proxies.onProcessed = (location, id, published, kind) => this.serialize(async () => {
@@ -220,6 +230,49 @@ export class LibraryCatalogue {
     }
 
     changed() { this.revision++; this.onChange?.(); }
+    // Every change this app makes to a shot's Library files goes through here: other Macs learn of it, and
+    // this Mac's next check reads the shot again.
+    announce(location: LibraryLocation, ids: string[]) {
+        for (const id of ids) this.recheck.set(id, Date.now() + RECHECK_PERIOD);
+        this.changes?.record(location, ids);
+    }
+    // What the window can see of a check's results. A claim's expiry matters only once it has passed.
+    private visibleState() {
+        const now = Date.now();
+        const jobs = (records: Map<string, ProcessingRecord>) => [...records].sort(([a], [b]) => a < b ? -1 : 1)
+            .map(([id, { claim, requests, ...record }]) => [id, record, claim && [claim.until > now, claim.stage, claim.percent]]);
+        return JSON.stringify([this.state.path, this.state.entries, jobs(this.records), jobs(this.analysisRecords),
+            [...this.verified].sort(([a], [b]) => a < b ? -1 : 1), [...this.staged], this.error, this.warnings]);
+    }
+    // The shots a check between full checks has to read, besides those other Macs changed.
+    private unsettled() {
+        const now = Date.now(), ids = new Set<string>(this.transientReads.keys());
+        for (const [id, until] of this.recheck) if (until > now) ids.add(id); else this.recheck.delete(id);
+        for (const records of [this.records, this.analysisRecords]) for (const [id, record] of records) if (record.claim) ids.add(id);
+        for (const [id, { error }] of this.verified) if (error) ids.add(id);
+        for (const key of this.deferredQueuePublications) ids.add(JSON.parse(key)[3]);
+        return ids;
+    }
+    // The regular check, every 10 s: a full one at launch, when the Library comes back and every 10 minutes.
+    check() { return this.refresh(true, undefined, !!this.changes); }
+    // The names a listing would give for these shots, found without listing the Library. Undefined when one
+    // is new or missing a file, which only a listing settles.
+    private async namesOf(location: LibraryLocation, ids: Set<string>, old: Map<string, CatalogueEntry>) {
+        const assets = new Map<string, string[]>(), regularAssets = new Set<string>();
+        let complete = true;
+        await forEachLimited(ids, async id => {
+            const entry = old.get(id);
+            if (!complete || !entry?.source) { complete = false; return; }
+            const required = [libraryAssetName(id, 'metadata', 'json'), entry.source, libraryAssetName(id, 'thumb', 'jpg')];
+            const names: string[] = [];
+            for (const name of [...required, id + '.insights.json']) {
+                if (await libraryFileIdentity(join(location.path, name)).catch(() => null)) { names.push(name); regularAssets.add(name); }
+                else if (required.includes(name) || entry.insights) { complete = false; return; }
+            }
+            assets.set(id, names);
+        }, 4);
+        return complete ? { assets, regularAssets } : undefined;
+    }
     private serialize<T>(operation: () => Promise<T>): Promise<T> {
         const result = this.pending.then(operation); this.pending = result.catch(() => undefined); return result;
     }
@@ -355,30 +408,48 @@ export class LibraryCatalogue {
         return { revision, shots, scans: [], libraryPath: path, refreshing: this.refreshing,
             refreshedAt: this.state.path === path ? this.state.refreshedAt : undefined, error: this.error, warnings: [...this.warnings] };
     }
-    refresh(background = false, retry?: string | Set<string>): Promise<LibraryCollection> {
+    refresh(background = false, retry?: string | Set<string>, light = false): Promise<LibraryCollection> {
         // An explicit retry must run even if a read-only poll is already in flight.
-        if (this.refreshRun && !retry) return this.refreshRun;
+        // Only a check may settle for the few shots another check is reading.
+        if (this.refreshRun && !retry && (light || !this.refreshRun.light)) return this.refreshRun.run;
         const { signal } = this.scanShutdown;
         if (signal.aborted) return this.snapshot();
         this.refreshing = !background;
         if (!background) this.changed();
         const run = this.serialize(async () => {
             await this.load();
+            if (!background && !this.refreshing) { this.refreshing = true; this.changed(); }
+            const before = this.visibleState();
             try {
                 const location = await this.inspect();
+                await this.changes?.flush();
+                // Read before any shot, so a change made during this check is seen by the next one.
+                let reading: ChangeReading | undefined;
+                try { reading = await this.changes?.read(location); }
+                catch (error) { if (light) this.onDiagnostic?.('Library refresh', `Changes from other Macs could not be read: ${error instanceof Error ? error.message : error}`); }
+                let only: Set<string> | undefined;
+                if (light && !this.error && Date.now() - this.fullCheckAt < FULL_CHECK_INTERVAL && this.state.path === location.path &&
+                    JSON.stringify(this.stagedLibrary) === JSON.stringify(location)) {
+                    const announced = reading ? this.changes!.since(reading) : new Set<string>();
+                    if (announced) {
+                        for (const id of announced) this.recheck.set(id, Date.now() + RECHECK_PERIOD);
+                        only = this.unsettled();
+                    }
+                }
                 const staged = await this.proxies?.replacementInventory(location) ?? new Map<string, StagedReplacement>();
-                const listing = await listLibrary(location, signal);
-                const ids = [...listing.assets.keys()].filter(id => listing.assets.get(id)!.includes(libraryAssetName(id, 'metadata', 'json')));
-                const entries = new Map<string, CatalogueEntry>();
-                const verified = new Map<string, { path: string; error?: string }>();
-                const old = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
-                const metadataIdentities = new Map<string, string>();
-                const records = new Map<string, ProcessingRecord>();
-                const analysisRecords: typeof this.analysisRecords = new Map();
+                const known = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
+                const listing = only && await this.namesOf(location, only, known) || await listLibrary(location, signal);
+                const ids = [...listing.assets.keys()].filter(id => (!only || only.has(id)) && listing.assets.get(id)!.includes(libraryAssetName(id, 'metadata', 'json')));
+                // A check of a few shots keeps what is known about the rest.
+                const others = <T,>(current: Map<string, T>) => new Map(only ? [...current].filter(([id]) => !only.has(id)) : []);
+                const old = known;
+                const entries = others(known), verified = others(this.verified), metadataIdentities = others(this.metadataIdentities);
+                const records = others(this.records), analysisRecords = others(this.analysisRecords);
                 const deferred = new Set<string>();
                 const worker = !!this.proxies && await this.workerEnabled() && !this.proxies.status().paused;
                 const enabled = worker && this.proxies!.canProcess();
-                const warnings: string[] = [];
+                const present = new Set(ids);
+                for (const id of [...this.transientReads.keys()]) if ((!only || only.has(id)) && !present.has(id)) this.transientReads.delete(id);
                 let next = 0;
                 // Small fixed pool: hundreds of JSON opens must not swamp an SMB share.
                 await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
@@ -490,13 +561,13 @@ export class LibraryCatalogue {
                             verified.set(id, { path: location.path, error: message });
                             if (prior?.path !== location.path || prior.error !== message)
                                 this.onDiagnostic?.('Library refresh', message, entries.get(id)?.metadata.originalFilename ?? id, id);
-                            if (warnings.length < 100) warnings.push(`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
                         }
                     }
                 }));
                 signal.throwIfAborted();
                 await this.validateLocation(location, signal);
                 signal.throwIfAborted();
+                const warnings = [...verified].flatMap(([id, { error }]) => error ? [`${entries.get(id)?.metadata.originalFilename ?? id.slice(0, 12)}: ${error}`] : []).slice(0, 100);
                 const state = { path: location.path, refreshedAt: new Date().toISOString(), entries: [...entries.values()].sort((a,b) => a.metadata.id.localeCompare(b.metadata.id)) };
                 const canPull = (id: string) => !this.scanner.commitLock(id) || this.scanner.workKind(id) === 'sync';
                 // An idle poll should not rewrite the whole catalogue and every
@@ -520,6 +591,8 @@ export class LibraryCatalogue {
                 this.deferredQueuePublications = deferred;
                 this.metadataIdentities = metadataIdentities; this.records = records; this.analysisRecords = analysisRecords; this.verified = verified;
                 this.error = undefined; this.warnings = warnings;
+                if (reading) this.changes!.accept(reading);
+                if (!only) this.fullCheckAt = Date.now();
                 if (this.proxies) {
                     this.updateProcessingCount();
                     const shots = enabled ? (await this.snapshot()).shots : [];
@@ -545,11 +618,15 @@ export class LibraryCatalogue {
                 this.proxies?.setLibraryProcessingCount(0);
                 this.proxies?.setLibraryJobs([]);
             }
-            finally { this.refreshing = false; this.changed(); }
+            finally {
+                this.refreshing = false;
+                // The window reloads the shot list on every change, so an uneventful check announces none.
+                if (!background || this.visibleState() !== before) this.changed();
+            }
             return this.snapshot();
         });
-        this.refreshRun = run;
-        void run.finally(() => { if (this.refreshRun === run) this.refreshRun = undefined; }).catch(() => undefined);
+        this.refreshRun = { run, light };
+        void run.finally(() => { if (this.refreshRun?.run === run) this.refreshRun = undefined; }).catch(() => undefined);
         return run;
     }
     private async validateLocation(expected: LibraryLocation, signal?: AbortSignal, configuredWait?: number) {
@@ -641,7 +718,8 @@ export class LibraryCatalogue {
             await this.validateLocation(review.location);
             if (await readExportOwner(entry.path) !== entry.id) throw new Error('The Library source does not match this shot.');
             const snapshot = await reviewProcessingReset(review.location, entry.id, entry.source);
-            await clearProcessingResults(review.location, entry.id, entry.source, snapshot, kinds);
+            try { await clearProcessingResults(review.location, entry.id, entry.source, snapshot, kinds); }
+            finally { this.announce(review.location, [entry.id]); }
             // Show the cleared outputs and release this shot now instead of after the whole batch.
             // If its records cannot be read, it stays locked until the final refresh observes it.
             if (await this.observeCleared(review.location, entry.id, kinds).catch(() => false)) {
@@ -813,6 +891,7 @@ export class LibraryCatalogue {
                     log(`Delete failed for ${filename}: ${text(error)}`);
                 }
             }
+            this.announce(location, [...complete.map(entry => entry.metadata.id), ...incomplete.keys()]);
             await this.serialize(async () => {
                 for (const [id, message] of incomplete) this.verified.set(id, { path: location.path, error: `Delete incomplete: ${message}` });
                 if (!complete.length) return;
@@ -938,6 +1017,7 @@ export class LibraryCatalogue {
             log(`Cleanup ${result.stopped ? 'stopped' : 'finished'}: ${result.deleted} of ${label} deleted${result.errors.length ? `, ${result.errors.length} failed` : ''}${result.stopped ? `. ${result.stopped}` : ''}`);
             return result;
         } finally {
+            if (result.deleted || result.errors.length) this.announce(location, fingerprints);
             // Unlock only after the refresh, so an inspector that reloads on unlock sees the updated Library.
             try { if (result.deleted || result.errors.length) await this.queue.refreshLibrary(true).catch(() => undefined); }
             finally { this.scanner.unlockIngest(fingerprints); this.changed(); }
@@ -1224,6 +1304,8 @@ export class LibraryCatalogue {
                 'PROXY_COMMIT_INCOMPLETE', 'unknown');
             throw error;
         } finally {
+            // Includes a Commit that failed or was stopped after replacing some of the shot's files.
+            this.announce(location, [id]);
             await this.validateLocation(location, undefined, configuredWait).then(() => unlink(temporary)).catch(() => undefined);
             if (staging) await rm(staging, { recursive: true, force: true });
         }
@@ -1335,5 +1417,5 @@ export class LibraryCatalogue {
     }
     stopRefreshing() { this.scanShutdown.abort(); }
     // A background Delete stops before its next shot, so no shot is left half-deleted by closing.
-    async close() { this.deleteShutdown.abort(); this.stopRefreshing(); await this.deleteJobs; await this.refreshRun; await this.pending; }
+    async close() { this.deleteShutdown.abort(); this.stopRefreshing(); await this.deleteJobs; await this.refreshRun?.run; await this.pending; await this.changes?.close(); }
 }

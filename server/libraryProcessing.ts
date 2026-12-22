@@ -151,7 +151,12 @@ export async function readProcessing(location: LibraryLocation, id: string, kind
     return record;
 }
 
+// These extend or stage work under a claim or request other Macs already follow, so they are not announced.
+const quietOperations: Operation[] = ['renew', 'checkpoint', 'request', 'withdraw'];
+
 export class ProcessingStore {
+    // Called after a write that other Macs should see, including one whose outcome is unknown.
+    onChanged?: (location: LibraryLocation, id: string) => void;
     constructor(private inspect: () => Promise<LibraryLocation>, private duration = leaseMs, readonly kind: WorkerTask = 'proxy',
         private reportFailure?: (message: string, filename: string, id: string) => void) {}
     async validate(location: LibraryLocation) {
@@ -161,7 +166,9 @@ export class ProcessingStore {
     }
     async change(location: LibraryLocation, id: string, operation: Operation, token: string, ...details: string[]) {
         await this.validate(location);
-        return await recordCommand(location, id, this.kind, operation, token, this.duration, details) === '1';
+        let changed = true;
+        try { return changed = await recordCommand(location, id, this.kind, operation, token, this.duration, details) === '1'; }
+        finally { if (changed && !quietOperations.includes(operation)) this.onChanged?.(location, id); }
     }
 
     async process(location: LibraryLocation, shot: VideoShot, signal: AbortSignal, progress: (percent: number, stage?: string) => void,

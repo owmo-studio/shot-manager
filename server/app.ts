@@ -8,6 +8,7 @@ import { ProxyQueue } from './proxies';
 import { rsyncFile } from './rsync';
 import { IngestQueue } from './ingestion';
 import { LibraryCatalogue } from './catalogue';
+import { changeWriter, LibraryChanges } from './libraryChanges';
 import { LibrarySync } from './sync';
 import { exportContents, type ExportContents } from '../shared/sync';
 import { dirname, join } from 'node:path';
@@ -72,6 +73,12 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   organizationFile ? cacheFiles(dirname(organizationFile)).library.thumbnails : undefined, assertWritable,
   storageWait, storageRetry, proxies, async () => !!(await configuration()).workerMode)
   catalogue.onDiagnostic = onDiagnostic
+  if (configurationFile) catalogue.changes = new LibraryChanges(changeWriter(configurationFile), async () => {
+    const path = (await configuration()).libraryPath
+    if (!path) throw new Error('Library Not Configured')
+    return inspectConfigured(path)
+  }, message => onDiagnostic?.('Library refresh', message))
+  ingestion.onLibraryWritten = (location, id) => catalogue.announce(location, [id])
   let libraryRevision = 0
   const sync = new LibrarySync(catalogue, workspace.scanner, ingestion, async () => {
     const path = (await configuration()).libraryPath
@@ -117,7 +124,7 @@ export function createServer(token: string, onShotsChanged?: (change: ShotChange
   server.post('/api/library/refresh', () => catalogue.refresh())
   let previewFFmpeg: string | undefined
   let poll: ReturnType<typeof setInterval> | undefined
-  const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.refresh(true) }
+  const refresh = async () => { if ((await configuration()).libraryPath) await catalogue.check() }
   server.addHook('onReady', async () => {
     previewFFmpeg = await findWorkerTool('ffmpeg')
     await workspace.scanner.viewingLuts

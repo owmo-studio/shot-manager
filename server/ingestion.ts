@@ -55,6 +55,7 @@ export class IngestQueue {
     private transferKeys = new Map<string, string>();
     private pending: { entry: Entry; location: LibraryLocation; storageWaitSeconds: number }[] = [];
     private libraryPending: LibraryTransferJob[] = [];
+    onLibraryWritten?: (location: LibraryLocation, id: string) => void;
     onPublished?: (metadata: LibraryMetadata, location: LibraryLocation, names: string[]) => Promise<void>;
     private readonly waiting = new Set<() => void>();
     private wakeWorkers() { for (const wake of this.waiting) wake(); }
@@ -742,6 +743,8 @@ export class IngestQueue {
 
             await this.onPublished?.(metadata, location, entry.names);
         } finally {
+            // Includes a Commit that failed after replacing some of the shot's files.
+            if (entry.transferred) this.onLibraryWritten?.(location, shot.id);
             await unlink(temporaryJSON).catch(() => undefined);
             await rm(staging, { recursive: true, force: true });
         }

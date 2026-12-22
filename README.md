@@ -139,6 +139,10 @@ New frame observations also carry a `shotType` from the same vision request: one
 
 Select shots in **Library**, choose **Advanced → Rebuild Shot Outputs**, then check the outputs to rebuild and confirm the filenames. Both options start checked. Choose **Analysis** alone to rerun all Analysis stages using the existing proxy. Choose **Proxy** alone to regenerate the proxy and keep the transcript and Insights. Media Readiness gates Export until both outputs are ready. Existing tags stay on the shot. A later pass can add a previously removed tag again.
 
+### Several Macs on one Library
+
+Each Mac checks the Library every 10 seconds. It reads the short lists of changes the other Macs keep in the Library's `.shot-manager-changes` folder, then only the shots on them and those being processed. A change made on one Mac shows on the others at their next check. At launch, when the NAS comes back, every 10 minutes, and when you click **Refresh Library**, it checks every shot. That also finds files changed outside Shot Manager, and changes made by a Mac on a version before 0.23. Leave the folder in place; if it is deleted, it is created again.
+
 ### Camera recognition
 
 Shot Manager reads device information embedded in each original. Import scans MP4, MOV, MXF, M4V, MTS, M2TS, AVI, MKV, and WebM files, plus WAV, AIFF, and M4A audio.
