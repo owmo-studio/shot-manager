@@ -123,6 +123,12 @@ cp.execFile[util.promisify.custom] = (file, ...rest) => { helpers++; return util
             b.due();
             assert.equal((await b.check()).get(key(5)).organization.scene, 'Unannounced', 'The regular full check finds what was not announced');
 
+            // A share can still serve a shot's old files to the full check that meets its announcement. The next check reads it again.
+            b.settle(); a.changes.record(location, [key(10)]); await a.changes.flush();
+            b.due(); await b.check();
+            await edit(key(10), 'Served late');
+            assert.equal((await b.check()).get(key(10)).organization.scene, 'Served late');
+
             // A damaged change file is passed over. The next full check corrects what it hid, and its Mac's next change is seen.
             const file = join(library, changesFolder, 'a'.repeat(32) + '.json'), intact = await fs.readFile(file);
             await edit(key(6), 'Hidden'); await fs.writeFile(file, '{"version":1,');

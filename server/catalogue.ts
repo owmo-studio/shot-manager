@@ -427,14 +427,13 @@ export class LibraryCatalogue {
                 let reading: ChangeReading | undefined;
                 try { reading = await this.changes?.read(location); }
                 catch (error) { if (light) this.onDiagnostic?.('Library refresh', `Changes from other Macs could not be read: ${error instanceof Error ? error.message : error}`); }
+                const announced = reading ? this.changes!.since(reading) : new Set<string>();
+                // A full check too can be given a shot's old files, so later checks read these again.
+                if (this.fullCheckAt) for (const id of announced ?? []) this.recheck.set(id, Date.now() + RECHECK_PERIOD);
                 let only: Set<string> | undefined;
-                if (light && !this.error && Date.now() - this.fullCheckAt < FULL_CHECK_INTERVAL && this.state.path === location.path &&
+                if (light && announced && !this.error && Date.now() - this.fullCheckAt < FULL_CHECK_INTERVAL && this.state.path === location.path &&
                     JSON.stringify(this.stagedLibrary) === JSON.stringify(location)) {
-                    const announced = reading ? this.changes!.since(reading) : new Set<string>();
-                    if (announced) {
-                        for (const id of announced) this.recheck.set(id, Date.now() + RECHECK_PERIOD);
-                        only = this.unsettled();
-                    }
+                    only = this.unsettled();
                 }
                 const staged = await this.proxies?.replacementInventory(location) ?? new Map<string, StagedReplacement>();
                 const known = new Map(this.state.path === location.path ? this.state.entries.map(entry => [entry.metadata.id, entry] as const) : []);
