@@ -635,7 +635,7 @@ if (!process.versions.electron) {
             const exportBase=publishedId;
             assert.deepEqual(fs.readdirSync(join(root,'destination')).sort(),['Context','Media']);
             assert.ok(fs.readdirSync(join(root,'destination','Context','Frames',exportBase)).includes('thumb.jpg'),'Export copies the chosen thumbnail');
-            assert.deepEqual(fs.readdirSync(join(root,'destination','Context')).sort(),['Frames','Transcripts','Visual','digest.json']);
+            assert.deepEqual(fs.readdirSync(join(root,'destination','Context')).sort(),['Frames','Takes','Transcripts','Visual','digest.json']);
             assert.deepEqual(fs.readdirSync(join(root,'destination','Media')).sort(),['Metadata','Proxy',`${exportBase}.mp4`].sort());
             for(const [name,role] of [[`Media/${exportBase}.mp4`,'source.mp4'],[`Media/Proxy/${exportBase}.mov`,'proxy.mov'],[`Context/Transcripts/${exportBase}.json`,'transcript.json']]) assert.deepEqual(fs.readFileSync(join(root,'destination',name)),fs.readFileSync(join(root,'library',`${publishedId}.${role}`)));
             assert.ok(!fs.existsSync(join(root,'destination','Metadata')),'Export does not create a top-level Metadata folder');
@@ -660,7 +660,7 @@ if (!process.versions.electron) {
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && ${dialogButton('Context')}?.disabled===false && ${dialogButton('Export')}?.disabled===false`),'An empty folder offers both');
             await click('Context');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'digest.json')),'Context export completes');
-            assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Transcripts','Visual','digest.json'],'Context copies no media and adds no Context/ folder');
+            assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Takes','Transcripts','Visual','digest.json'],'Context copies no media and adds no Context/ folder');
             assert.equal(JSON.parse(fs.readFileSync(join(agentContextFolder,'digest.json'),'utf8')).contents,'context');
             await click('Export');
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes('holds a Context export') && ${dialogButton('Context')}?.disabled===false`),'A Context folder refuses Export but still offers Context');
@@ -803,7 +803,7 @@ if (!process.versions.electron) {
             await until(()=>js(`document.querySelectorAll('[data-review-included]').length===1 && !!document.querySelector('[data-review-mode="synced"]')`),'Selected synced clip reviews only its own workspace removal');
             await click('Cancel');
             assert.equal(await js(`!!document.getElementById('shot-${ingested.id}')`),true,'Cancel preserves the selected synced clip');
-            const selectedSyncedMedia=fs.readdirSync(join(root,'library')).map(name=>[name,fs.readFileSync(join(root,'library',name))]);
+            const selectedSyncedMedia=fs.readdirSync(join(root,'library')).filter(name=>name!=='.shot-manager-changes').map(name=>[name,fs.readFileSync(join(root,'library',name))]);
             const selectedSyncedTransfers=(await js('window.desktop.getIngestStatus()')).total;
             await click('Commit');
             await until(()=>js(`!!document.querySelector('[data-review-mode="synced"]')`),'Selected synced review reopens');

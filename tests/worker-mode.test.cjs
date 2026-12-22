@@ -198,7 +198,7 @@ async function until(read, label) {
         assert.equal(rows.find(row=>row['File Name']===waiting+'.mp4').Scene,'14', 'Shot Manager Scene has its own column');
         assert.ok(!(await fs.readdir(join(destination, 'Media'))).includes(ordinary+'.mp4'));
         await until(async()=> (await fs.readdir(library)).includes(ordinary+'.proxy.mov'),'ordinary job completes');
-        assert.equal(JSON.parse(await fs.readFile(join(destination,'Context','digest.json'))).clips[waiting].attributes.scene,'14');
+        assert.equal((await require('./digest.cjs').readExportedDigest(destination)).clips[waiting].attributes.scene,'14');
         await mini.setWorker(false);
         const [reviewed] = await Promise.all([1, 2].map(() => laptop.request('library/reprocess/review', {shotIds:[proxyReady,ready]})));
         assert.deepEqual(await laptop.request('library/reprocess', {token:reviewed.token,shotIds:[proxyReady]}), {shots:1}, 'Rebuild continues in the background');
