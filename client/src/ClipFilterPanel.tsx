@@ -13,7 +13,7 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
     statusContext?: StatusContext;
 }) {
     const [resetRevision, setResetRevision] = useState(0);
-    const toggle = (field: 'productions' | 'devices' | 'tags' | 'statuses', value: string) => {
+    const toggle = (field: 'series' | 'productions' | 'devices' | 'tags' | 'statuses', value: string) => {
         const current: string[] = filters[field];
         onChange({ ...filters, [field]: current.includes(value) ? current.filter(item => item !== value) : [...current, value] });
     };
@@ -38,7 +38,7 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
     }
     const brands = filterOptions(shots, filters, 'brand');
     const availableBrands = brands.filter(([, count]) => count > 0);
-    const hasFilters = !!filters.brand || !!filters.productions.length || !!filters.tags.length || !!filters.devices.length || !!filters.statuses.length;
+    const hasFilters = !!filters.brand || !!filters.series.length || !!filters.productions.length || !!filters.tags.length || !!filters.devices.length || !!filters.statuses.length;
     return <section aria-label="Filters" className="space-y-5">
         <div className="space-y-2">
             <h2 className="text-sm font-medium text-zinc-200">Search</h2>
@@ -63,6 +63,8 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
                 {brands.map(([value]) => <option key={value} value={value}>{value === UNASSIGNED_BRAND ? 'Unassigned' : value}</option>)}
             </select>
         </div>
+        <FilterDropdown key={`series-${resetRevision}`} label="Series" options={filterOptions(shots, filters, 'series')}
+            selected={filters.series} onToggle={value => toggle('series', value)} />
         <FilterDropdown key={`productions-${resetRevision}`} label="Production" options={filterOptions(shots, filters, 'productions')}
             selected={filters.productions} onToggle={value => toggle('productions', value)} />
         <FilterDropdown key={`tags-${resetRevision}`} label="Tags" options={filterOptions(shots, filters, 'tags')}

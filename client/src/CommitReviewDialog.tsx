@@ -38,6 +38,12 @@ export function CommitReviewDialog({
             {retiring > 0 && transfers > 0 && <p className="mt-2 text-xs text-zinc-400">{transfers} to commit · {retiring} synced to remove from workspace.</p>}
             <p className="mt-2 break-all text-sm text-zinc-500">{review.libraryPath}</p>
             <ShotList label="Shots to commit">
+                {review.skipped?.map(shot => (
+                    <ClipReviewRow key={shot.id} filename={shot.filename} mode="skip" failed>
+                        <span className="shrink-0 rounded bg-red-400/15 px-2 py-0.5 text-xs text-red-300">Skip</span>
+                        <ShotName name={shot.filename} />
+                    </ClipReviewRow>
+                ))}
                 {review.clips.map((clip) => {
                     const included = includedIds.has(clip.id);
                     return (

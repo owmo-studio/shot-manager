@@ -6,7 +6,7 @@ const { resolve } = require('node:path');
     } });
     const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
     loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-    const { emptyClipFilters, matchesClipFilters, filterOptions, UNASSIGNED_BRAND } = loaded.exports;
+    const { emptyClipFilters, matchesClipFilters, filterOptions, clipQueryDataChanged, UNASSIGNED_BRAND } = loaded.exports;
     const shot = (name, brand, production, model, tags, notes = '') => ({ filename: name,
         metadata: { device: { manufacturer: 'Sony', model } }, organization: { brand, production, tags, notes, scene: '', sequence: '', take: null, shot: '', camera: '' } });
     const shots = [shot('Intro.mp4', 'AGENCY', 'Tour', 'ILME-FX30', ['talk', 'studio'], 'Bright room'),
@@ -41,6 +41,19 @@ const { resolve } = require('node:path');
     assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), brand: 'Other' }, 'tags'), [['talk', 1]], 'Brand cascades into Tags');
     assert.deepEqual(filterOptions(shots, { ...emptyClipFilters(), productions: ['Build'] }, 'devices'), [['Sony FX30', 1]], 'Production cascades into Device');
     assert.deepEqual(filterOptions(shots, { ...filters, tags: ['studio'] }, 'tags'), [['studio', 0]], 'Incompatible selected values remain removable');
+    // Series sits between Brand and Production, and stays optional.
+    const inSeries = (item, series) => ({ ...item, organization: { ...item.organization, series } });
+    const seriesShots = [inSeries(shots[0], 'Diaries'), inSeries(shots[1], 'Workshop'), inSeries(shots[2], 'Diaries'), unassigned];
+    const bySeries = filters => seriesShots.filter(item => matchesClipFilters(item, { ...emptyClipFilters(), ...filters })).map(item => item.filename);
+    assert.deepEqual(bySeries({}), seriesShots.map(item => item.filename), 'Shots without a Series stay visible until one is chosen');
+    assert.deepEqual(bySeries({ series: ['Diaries'] }), ['Intro.mp4', 'Outside.mp4']);
+    assert.deepEqual(bySeries({ series: ['Diaries', 'Workshop'], brand: 'AGENCY' }), ['Intro.mp4', 'Desk.mp4']);
+    assert.deepEqual(bySeries({ search: 'Diaries' }), [], 'Series is not searchable');
+    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), brand: 'Other' }, 'series'), [['Diaries', 1]], 'Brand cascades into Series');
+    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), series: ['Workshop'] }, 'productions'), [['Build', 1]], 'Series cascades into Production');
+    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), series: ['Workshop'] }, 'devices'), [['Sony FX30', 1]], 'and into Device');
+    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), productions: ['Build'] }, 'series'), [['Diaries', 2], ['Workshop', 1]], 'Production does not restrict the Series above it');
+    assert.equal(clipQueryDataChanged(shots[0], seriesShots[0]), true, 'Editing Series makes Refresh available');
     // Status is a facet too. It needs the view and the queue failures, which the shot alone does not carry.
     const base = { available: true, editable: true, warnings: [], mediaReadiness: { state: 'filled' }, analysisTasks: { shot: 'complete' } };
     const statusShots = [

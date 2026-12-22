@@ -162,8 +162,8 @@ const { tmpdir } = require('node:os');
             { startMs: 1000, endMs: 3500, text: 'So we start right here.' },
             { startMs: 5600, endMs: 6000, text: 'Then this' }, { startMs: 8100, endMs: 8400, text: 'part.' }]);
 
-        // Key audio: Dialogue clips give the take's dialogue in full; Music clips are listed but never read as dialogue.
-        const [k1, k2, k3] = ['1', '2', '3'].map(letter => letter.repeat(64));
+        // Key audio: Dialogue clips give the take's dialogue in full. Music is only information: words on a Music clip are listed too.
+        const [k1, k2, k3, k4] = ['1', '2', '3', '4'].map(letter => letter.repeat(64));
         const spoken = { [k1]: [{ startMs: 0, endMs: 1000, text: 'Camera words.' }], [k2]: [{ startMs: 0, endMs: 1000, text: 'Lavalier words.' }], [k3]: [{ startMs: 0, endMs: 1000, text: 'La la la.' }] };
         const keyFolder = { ...folder, readLines: async id => spoken[id] ?? [] };
         const keyMerge = async (existing, id, attributes) => JSON.parse((await mergeDigest(existing, id, clip(id, { shot: 'K1', ...attributes }), { lines: spoken[id] }, exportedAt, [], keyFolder, 'full', [])).content);
@@ -172,18 +172,35 @@ const { tmpdir } = require('node:os');
         keyed = await keyMerge(keyed, k3, { camera: 'B', keyAudio: 'music' });
         let keyTake = keyed.takes[keyed.clips[k1].take];
         assert.deepEqual(keyTake.keyAudio, { dialogue: [k2], music: [k3] });
-        assert.deepEqual(Object.keys(keyTake.dialogue), ['W'], 'Dialogue key audio replaces the primary angle');
+        assert.deepEqual(Object.fromEntries(Object.entries(keyTake.dialogue).map(([angle, lines]) => [angle, lines.map(line => line.text)])),
+            { W: ['Lavalier words.'], B: ['La la la.'] }, 'Dialogue key audio replaces the primary angle, and words on the Music clip are listed under its angle');
         assert.deepEqual(keyTake.angleDifferences, []);
         assert.equal(keyed.clips[k2].attributes.keyAudio, 'dialogue');
         assert.equal(keyed.clips[k1].attributes.keyAudio, null);
         assert.ok(!('primaryAudio' in keyed.clips[k1].attributes) && !('primaryAudio' in keyTake));
         assert.match(keyed.conventions.keyAudio, /derive context from every key clip/);
-        // With only Music key audio, dialogue comes from the primary angle and the music clip is left out of angleDifferences.
+        // With only Music key audio, the take reads exactly as it does without the flag.
         keyed = await keyMerge(keyed, k2, { camera: 'W' });
         keyTake = keyed.takes[keyed.clips[k1].take];
         assert.deepEqual(keyTake.keyAudio, { dialogue: [], music: [k3] });
         assert.deepEqual(Object.keys(keyTake.dialogue), ['A']);
-        assert.deepEqual(keyTake.angleDifferences.map(line => line.angle), ['W']);
+        assert.deepEqual(keyTake.angleDifferences.map(line => line.angle), ['B', 'W']);
+        const heard = item => { const take = item.takes[item.clips[k1].take]; return { dialogue: take.dialogue, angleDifferences: take.angleDifferences, matches: Object.values(take.angles).map(angle => angle.dialogueMatch) }; };
+        const unflagged = heard(await keyMerge(keyed, k3, { camera: 'B' }));
+        assert.deepEqual(heard(keyed), unflagged);
+        // The primary angle keeps its dialogue when it is the Music clip, and so does another angle's match share.
+        const primaryMusic = await keyMerge(await keyMerge(keyed, k3, { camera: 'B' }), k1, { camera: 'A', keyAudio: 'music' });
+        assert.deepEqual(heard(primaryMusic), unflagged);
+        assert.deepEqual(primaryMusic.takes[primaryMusic.clips[k1].take].keyAudio, { dialogue: [], music: [k1] });
+        // So does a take with a single clip, and a recording in a take without picture.
+        spoken[k4] = [{ startMs: 0, endMs: 1000, text: 'Only words.' }];
+        for (const attributes of [{ camera: 'A' }, { camera: '' }, { camera: 'W' }]) {
+            const single = await keyMerge(undefined, k4, { ...attributes, keyAudio: 'music' });
+            assert.deepEqual(Object.values(single.takes)[0].dialogue[attributes.camera || 'unassigned'].map(line => line.text), ['Only words.']);
+            assert.deepEqual(Object.values(single.takes)[0].keyAudio.music, [k4]);
+        }
+        assert.match(keyed.conventions.keyAudio, /It never removes words/);
+        assert.doesNotMatch(keyed.conventions.keyAudio, /never dialogue/);
         // A version 4 digest's primary audio clip reads as Dialogue key audio, in the same place among its attributes.
         const v4 = JSON.parse(JSON.stringify(keyed));
         v4.schemaVersion = 4;

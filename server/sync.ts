@@ -13,7 +13,7 @@ import { checkExportDirectories, checkExportFrames, checkReviewedMedia, contextF
 import type { ContextRoot, ExportDirectories, ExportFrames } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
-import { withSourceInUse } from './libraryProcessing';
+import { readProcessing, withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
 import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualSpans, type DigestClip, type DigestFailure, type DigestHierarchy, type DigestPrimary } from './agentDigest';
@@ -244,7 +244,7 @@ export class LibrarySync {
         const store = this.catalogue.processing;
         const waitingForProxy = !capture.files[1].sourceIdentity;
         if (waitingForProxy) await store.change(library, capture.id, 'request', token);
-        let ready = false, renewed = Date.now();
+        let ready = false, renewed = Date.now(), proxyRecordRead = 0;
         let failure: unknown;
         let renewal: Promise<boolean> | undefined;
         const wake = () => {
@@ -257,7 +257,19 @@ export class LibrarySync {
                 const proxy = capture.files[1];
                 const subtitle = capture.subtitle!;
                 const identity = await exportFileIdentity(proxy.from, library);
-                const insights = identity ? await completedInsights(library, capture.id) : undefined;
+                // Only a failure recorded in the Library ends the wait. Queued, running and requeued work has no
+                // error, and an unreachable Library never gets this far. The job is failed here rather than by
+                // throwing, because the recorded reason can read like a storage outage.
+                let analysis: Awaited<ReturnType<typeof readProcessing>>;
+                if (identity) {
+                    analysis = await readProcessing(library, capture.id, 'analysis');
+                    if (analysis?.error) return job.fail(new Error('Analysis failed: ' + analysis.error));
+                } else if (Date.now() - proxyRecordRead > 10000) {
+                    proxyRecordRead = Date.now();
+                    const record = await readProcessing(library, capture.id, 'proxy');
+                    if (record?.error) return job.fail(new Error('Proxy failed: ' + record.error));
+                }
+                const insights = analysis ? await completedInsights(library, capture.id, analysis) : undefined;
                 // Only pin a transcript sampled after Analysis has published its completion record.
                 const result = await libraryFileIdentity(subtitle.from);
                 if (!this.waiting.has(job)) return;
@@ -285,7 +297,7 @@ export class LibrarySync {
                     await renewal;
                 }
             },
-            fail: (error: unknown) => { failure = error; wake(); },
+            fail: (error: unknown) => { if (this.waiting.has(job)) { failure = error; wake(); } },
         };
         this.waiting.add(job); this.pollWaiting();
         return {

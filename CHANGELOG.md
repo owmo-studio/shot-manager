@@ -2,6 +2,17 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.22.0 - 2026-12-22
+
+- **Commit checks each Library copy against its original.** After copying, it compares the file size and 64 samples spread across the file, reading a network Library from the server rather than this Mac's memory. A copy that doesn't match is never committed, the card shows an error, and committing again replaces it. Shot fingerprints are unchanged.
+- **One bad shot no longer blocks a Commit.** A shot that can't be read is listed in the Commit pop-up in red with a **Skip** flag, and the others are committed. Its card shows an error, and Session diagnostics has the reason.
+- **Filter by Series.** A Series drop-down sits between Brand and Production in the filters. Text search is unchanged.
+- **Series and Key audio are in the Resolve CSV.** Each has its own column. Exporting into an existing folder adds the columns and keeps earlier rows. If you import with a saved Resolve template, map the two new columns once.
+- **Scene survives in older Resolve CSVs.** Merging into a CSV exported by 0.17 or earlier with Identity and Project columns blanked the Scene of rows that weren't exported again. They now keep it.
+- **Music never removes dialogue from the agent digest.** Music is only information for the agent. A take reads the same with or without it, and in a take with a Dialogue clip, words heard on a Music clip are listed too, under that clip's angle. This replaces the rule from 0.20.0 that left Music clips out of dialogue and angle differences.
+- **An Export stops waiting when Proxy or Analysis fails.** That clip's Export ends with the reason and the clip unlocks, so you can retry the failed processing and export again. Other clips carry on.
+- **Loading cards animate only while they're on screen.** Cards scrolled out of view no longer use power for their loading animation.
+
 ## 0.21.2 - 2026-12-22
 
 - **A frame past the end of a proxy no longer costs a clip its other frame images.** ffmpeg 9 reports an error for a described frame past the last picture, where earlier versions reported nothing, so an Export left out every new frame image for that clip. It now leaves out only that frame, with a warning, as 0.20.2 intended.

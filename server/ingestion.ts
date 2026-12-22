@@ -14,6 +14,7 @@ import { parseLibraryAssetName } from '../shared/library';
 import type { LibraryMetadata } from '../shared/library';
 import { withSourceInUse } from './libraryProcessing';
 import { rsyncFile } from './rsync';
+import { checkCopy } from './copyCheck';
 import { AppError } from '../shared/errors';
 import type { ProxyQueue } from './proxies';
 import { DEFAULT_STORAGE_WAIT_SECONDS, withStorageRecovery } from './storageRecovery';
@@ -29,10 +30,13 @@ interface Entry {
     names: [string, string, string, string];
     existing: Record<string, string | null>;
     transferred?: Record<string, string | null>;
+    // The Library source matched the original after this Commit's transfer.
+    copyChecked?: boolean;
 }
 interface LibrarySnapshot extends LibraryListing { location: LibraryLocation }
 interface Retirement { id: string; filename: string; signature: string }
-interface Review { token: string; location: LibraryLocation; entries: Entry[]; retirements: Retirement[]; created: number }
+interface SkippedShot { id: string; filename: string; reason: string }
+interface Review { token: string; location: LibraryLocation; entries: Entry[]; skipped: SkippedShot[]; retirements: Retirement[]; created: number }
 export interface LibraryTransferJob { id: string; filename: string; kind?: TransferKind; ready?: () => boolean; finished?: () => Promise<void>; execute: (signal: AbortSignal, progress: (percent: number) => void) => Promise<void> }
 
 export class IngestQueue {
@@ -65,7 +69,7 @@ export class IngestQueue {
     constructor(private scanner: ShotScanner, private configuredLibrary: () => Promise<string | null>,
         private inspect = inspectLibrary, private transfer = rsyncFile, private proxies?: ProxyQueue,
         private configuredStorageWait: () => Promise<number> = async () => DEFAULT_STORAGE_WAIT_SECONDS,
-        private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined) {
+        private onStorageRetry: (info: StorageRetryInfo) => void = () => undefined, private check = checkCopy) {
         if (proxies) proxies.onChange = () => this.backgroundChanged();
     }
 
@@ -291,15 +295,23 @@ export class IngestQueue {
             const retirements = includeSynced ? this.scanner.syncedForReview(ids) : [];
             const syncedIds = new Set(retirements.map(entry => entry.id));
 
-            const entries: Entry[] = [];
+            const entries: Entry[] = [], skipped: SkippedShot[] = [];
             for (const id of [...new Set(ids)]) {
                 if (this.queuedIds.includes(id) || syncedIds.has(id)) continue;
-                const capture = await this.scanner.captureIngest(id);
+                let capture: Capture;
+                try { capture = await this.scanner.captureIngest(id); }
+                catch (error) {
+                    // A shot that cannot be read is reported beside the others, so it never holds them back.
+                    const problem = this.scanner.unreadable(id);
+                    if (!problem) throw error;
+                    skipped.push({ id, ...problem });
+                    continue;
+                }
                 if (library.complete.has(id) && capture.shot.ingestion?.libraryPath === location.path && capture.shot.ingestion.signature === capture.signature) continue;
                 const names = this.names(capture);
                 entries.push({ capture, names, existing: await this.existing(location, id, names, library) });
             }
-            if (!entries.length && !retirements.length) throw new Error('No shots need committing.');
+            if (!entries.length && !retirements.length) throw new Error(skipped.length ? 'None of these shots can be read. Session diagnostics has the details.' : 'No shots need committing.');
             await this.location(location);
             if (generation !== this.workGeneration || this.state.stopping) throw new Error('Work was stopped. Refresh or Commit again when ready.');
 
@@ -308,8 +320,9 @@ export class IngestQueue {
             const present = new Set(this.scanner.snapshot().shots.map(shot => shot.id));
             if (entries.some(entry => !present.has(entry.capture.shot.id) || this.scanner.isEjecting(entry.capture.shot.id) || this.queuedIds.includes(entry.capture.shot.id))) throw new Error('Shots changed while preparing review. Review again.');
             this.scanner.validateSyncedRetirement(retirements);
-            this.review = { token: randomUUID(), location, entries, retirements, created: Date.now() };
-            return { token: this.review.token, libraryPath: location.path, proxyPreparation: false, clips: entries.map<IngestReview['clips'][number]>(entry => ({
+            this.review = { token: randomUUID(), location, entries, skipped, retirements, created: Date.now() };
+            return { token: this.review.token, libraryPath: location.path, proxyPreparation: false,
+                ...(skipped.length ? { skipped: skipped.map(({ id, filename }) => ({ id, filename })) } : {}), clips: entries.map<IngestReview['clips'][number]>(entry => ({
                 id: entry.capture.shot.id, filename: entry.capture.shot.filename, bytes: entry.capture.shot.bytes + entry.capture.thumbnail.length,
                 mode: entry.names.some(name => entry.existing[name]) ? 'replace' : 'new',
                 proxyReady: false,
@@ -339,6 +352,7 @@ export class IngestQueue {
                 if (generation !== this.workGeneration || this.state.stopping) throw new Error('Work was stopped. Review Commit again.');
                 this.validateRetirements(retirements, listing);
                 this.scanner.retireSynced(retirements);
+                this.reportSkipped(review.skipped);
                 this.review = undefined;
                 this.state.acceptedReviews = [...(this.state.acceptedReviews ?? []), token].slice(-128);
                 this.publish();
@@ -382,6 +396,7 @@ export class IngestQueue {
             this.validateRetirements(retirements, listing);
 
             this.scanner.retireSynced(retirements);
+            this.reportSkipped(review.skipped);
             this.review = undefined;
             const storageWaitSeconds = await this.configuredStorageWait();
             this.pending.push(...entries.filter(entry => !this.cancelledIds.has(entry.capture.shot.id)).map(entry => ({ entry, location: review.location, storageWaitSeconds })));
@@ -407,6 +422,13 @@ export class IngestQueue {
             this.wakeWorkers();
             this.working = false;
         }
+    }
+
+    // Skipped shots stay in Import with a commit error. A later successful Commit clears it.
+    private reportSkipped(skipped: SkippedShot[]) {
+        const ids = new Set(skipped.map(shot => shot.id));
+        this.state.errors = this.state.errors.filter(failure => !ids.has(failure.id) || failure.kind !== 'commit')
+            .concat(skipped.map(({ id, filename, reason }) => ({ id, filename, message: `Skipped by Commit. ${reason}`, eventId: randomUUID(), kind: 'commit' })));
     }
 
     private async checkExisting(location: LibraryLocation, entry: Entry, listing?: LibraryListing) {
@@ -658,6 +680,9 @@ export class IngestQueue {
                     await this.location(location, undefined, configuredWait);
                     (entry.transferred ??= {})[file.name] = await libraryFileIdentity(target);
                 }
+                // The thumbnail is generated here. Only the source has to match an original.
+                if (file.name === entry.names[0] && !entry.copyChecked) await this.checkSource(entry, location, signal, configuredWait,
+                    Boolean(entry.existing[file.name]));
                 transferred += file.bytes;
             }
             await validate();
@@ -720,6 +745,26 @@ export class IngestQueue {
             await unlink(temporaryJSON).catch(() => undefined);
             await rm(staging, { recursive: true, force: true });
         }
+    }
+
+    // rsync's exit status says the copy finished, not that the Library holds the same bytes.
+    // Compare them before anything is published. The original is only ever read.
+    private async checkSource(entry: Entry, location: LibraryLocation, signal: AbortSignal, configuredWait: number, existed: boolean) {
+        const { shot, path } = entry.capture;
+        const name = entry.names[0], target = join(location.path, name);
+        let difference = await this.check(path, target, shot.bytes, signal);
+        if (difference && existed) {
+            // rsync keeps a file already there when its size and time match the original, as a
+            // damaged copy's can. Copy it again regardless, then check that copy.
+            await this.transfer(path, target, signal, () => undefined, true);
+            await this.location(location, undefined, configuredWait);
+            entry.transferred![name] = await libraryFileIdentity(target);
+            difference = await this.check(path, target, shot.bytes, signal);
+        }
+        await this.location(location, signal, configuredWait);
+        if (await libraryFileIdentity(target) !== entry.transferred![name]) throw new Error('Library media changed while it was checked. Review the Commit again.');
+        if (difference) throw new Error(`The Library copy does not match the original: ${difference}. The shot was not committed and the original was not changed. Commit it again to replace the copy.`);
+        entry.copyChecked = true;
     }
 
     private async cancelTransfers() {

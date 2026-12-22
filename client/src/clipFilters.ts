@@ -9,20 +9,22 @@ export interface StatusContext { mode: 'import' | 'library'; transfers: Map<stri
 export interface ClipFilters {
     search: string;
     brand: string;
+    series: string[];
     productions: string[];
     devices: string[];
     tags: string[];
     statuses: CardStatus[];
 }
-export const emptyClipFilters = (): ClipFilters => ({ search: '', brand: '', productions: [], devices: [], tags: [], statuses: [] });
-export type Facet = 'brand' | 'productions' | 'devices' | 'tags' | 'statuses';
+export const emptyClipFilters = (): ClipFilters => ({ search: '', brand: '', series: [], productions: [], devices: [], tags: [], statuses: [] });
+export type Facet = 'brand' | 'series' | 'productions' | 'devices' | 'tags' | 'statuses';
 // Matches the panel's top-to-bottom order: each facet's options reflect only the choices above it.
-const cascadeOrder: Facet[] = ['brand', 'productions', 'tags', 'statuses', 'devices'];
+const cascadeOrder: Facet[] = ['brand', 'series', 'productions', 'tags', 'statuses', 'devices'];
 export const UNASSIGNED_BRAND = '\u0000unassigned';
 export function facetValues(shot: VideoShot, facet: Facet, context?: StatusContext): string[] {
     if (facet === 'statuses') return context ? [cardStatus(shot, context.mode, context.transfers.get(shot.id))] : [];
     const data = shot.organization;
     if (facet === 'brand') return [data?.brand || UNASSIGNED_BRAND];
+    if (facet === 'series') return data?.series ? [data.series] : [];
     if (facet === 'productions') return data?.production ? [data.production] : [];
     if (facet === 'devices') return [deviceLabel(shot.metadata.device, true) ?? 'Unknown'];
     return data?.tags ?? [];
@@ -52,7 +54,7 @@ export function matchesClipFilters(shot: VideoShot, filters: ClipFilters, except
         const folded = searchForm(text);
         if (!words.every(word => text.includes(word) || folded.includes(searchForm(word)))) return false;
     }
-    return (['brand', 'productions', 'devices', 'tags', 'statuses'] as const).every(facet => {
+    return (['brand', 'series', 'productions', 'devices', 'tags', 'statuses'] as const).every(facet => {
         if (facet === except) return true;
         const selected: string[] = facet === 'brand' ? (filters.brand ? [filters.brand] : []) : filters[facet] ?? [];
         return !selected.length || facetValues(shot, facet, context).some(value => selected.includes(value));
