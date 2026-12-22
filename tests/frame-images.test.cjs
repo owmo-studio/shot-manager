@@ -45,6 +45,15 @@ const execute = require('node:util').promisify(require('node:child_process').exe
         assert.equal(seek.images.size, picked.length);
         for (const timeMs of picked) assert.ok(pass.images.get(timeMs).equals(seek.images.get(timeMs)), `One pass and a seek pick the same picture at ${timeMs} ms`);
 
+        // The seek path reports the end the same way: only the frame without a picture is left out.
+        const end = await exportFrameImages(proxy, [picked[0], past], start, new AbortController().signal);
+        assert.deepEqual([end.method, end.missing, [...end.images.keys()]], ['seek', [past], [picked[0]]], 'A seek past the last picture leaves out only that image');
+        const afterLast = Math.ceil((times.at(-1) - start) * 1000) + 5;
+        assert.deepEqual((await exportFrameImages(proxy, [afterLast], start, new AbortController().signal)).missing, [afterLast], 'A time inside the last picture but after its timestamp has no image');
+        const broken = join(root, 'broken.mov');
+        await fs.writeFile(broken, 'not a movie');
+        await assert.rejects(exportFrameImages(broken, [0], 0, new AbortController().signal), /ffmpeg/, 'An unreadable proxy is a failure, not a missing picture');
+
         // Each frame differs from the next, so a wrong picture would not match.
         const [first, second] = picked;
         assert.ok(!pass.images.get(first).equals(pass.images.get(second)));
