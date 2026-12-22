@@ -333,6 +333,7 @@ function TranscriptSection({ lines, onSeek }: { lines: TranscriptLine[]; onSeek:
                                         : word.text}</span>;
                                 })
                                 : line.text}
+                            {line.track ? <span className="ml-1.5 text-zinc-500">Track {line.track}</span> : null}
                         </p>
                     </li>
                 ))}

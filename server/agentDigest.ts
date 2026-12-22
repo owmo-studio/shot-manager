@@ -1,5 +1,6 @@
 // The digest is the curated first read for an editing agent. It is rebuilt from
 // Library records at each Export and references only files in the export folder.
+import { createHash } from 'node:crypto';
 import { version } from '../package.json';
 import type { LibraryMetadata } from '../shared/library';
 import { brandKey, cameraLabels, emptyLinks, optionSlug, roleLabels, type ClipAttributes, type ClipRole, type KeyAudio, type ExportPrimary, type OptionLinks } from '../shared/organization';
@@ -20,7 +21,11 @@ export const digestSchema = 'shot-manager/agent-digest';
 // with brands, every Brand each belongs to.
 // Version 5 replaced the Primary audio flag with key audio: attributes.keyAudio is dialogue, music or null, and each take's
 // primaryAudio list became keyAudio, its dialogue and music clips. A version 4 primary audio clip reads as dialogue.
-export const digestSchemaVersion = 5;
+// Version 6 made digest.json an index with one line per take. Everything else about a take, its dialogue and its clips'
+// details, moved unchanged into one Context/Takes/ file per take, and a clip's warnings are listed only with its take.
+export const digestSchemaVersion = 6;
+export const takeSchema = 'shot-manager/take';
+export const takeSchemaVersion = 1;
 export const visualSchema = 'shot-manager/visual-spans';
 // Version 2 replaced free-text framing and angle with shotType.
 export const visualSchemaVersion = 2;
@@ -29,6 +34,8 @@ export const visualFileName = (id: string, root: '' | 'Context/' = 'Context/') =
 const containerSection = 'Container and stream metadata';
 // A pause this long ends a sentence even without closing punctuation.
 const sentencePauseMs = 2000;
+// Two tracks of one clip share a clock, so the same words on both fall within this of each other.
+const sameMomentMs = 1500;
 const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
 // An angle's line matches the primary when this share of its words appears in the primary's wording.
 const matchThreshold = 0.6;
@@ -38,7 +45,8 @@ const cameraOrder = ['A', 'B', 'C', 'S', 'W'];
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
 // Source timecode of startMs and endMs, filled in from the clip's time. Absent in digests written before timecodes.
 interface SourceTimes { startTimecode?: string | null; endTimecode?: string | null }
-export interface DigestLine extends SourceTimes { startMs: number; endMs: number; text: string; nonSpeech?: true }
+// track is set only on a line heard on another audio track than the one in the clip's audio.analysed.
+export interface DigestLine extends SourceTimes { startMs: number; endMs: number; text: string; nonSpeech?: true; track?: number }
 export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; shotType: ShotType | null; frame: string | null }
 // A clip this export session tried and could not export.
 export interface DigestFailure { clip: string; originalFilename: string; error: string }
@@ -56,6 +64,8 @@ export type DigestPrimary = ExportPrimary;
 // or Context/ (an Export with media, or an Agent Context folder from 0.17 or earlier). Context/ when absent.
 export interface DigestHierarchy { primary: DigestPrimary; links: OptionLinks; contextRoot?: '' | 'Context/' }
 export const emptyHierarchy = (): DigestHierarchy => ({ primary: { brand: null, series: null, production: null }, links: emptyLinks() });
+// One channel of one audio stream, numbered from 1 across the whole clip, as a camera numbers its tracks.
+export interface DigestAudioTrack { track: number; stream: string; channel: number; holds: 'speech' | 'copy' | 'sound' | 'silent'; copyOf: number | null; peakDb: number | null; transcribed: boolean }
 export interface DigestClip {
     originalFilename: string;
     exportedAt: string;
@@ -68,7 +78,8 @@ export interface DigestClip {
         resolution: { width: number | null; height: number | null };
     };
     time: { startTimecode: string | null; timecodeRate: string | null; dropFrame: boolean | null };
-    audio: { analysed: { stream: string; channel: string } | null; streams: DigestAudioStream[] | null };
+    // tracks is null when the clip was analysed before Shot Manager checked every track, and absent in digests written before that.
+    audio: { analysed: { stream: string; channel: string } | null; streams: DigestAudioStream[] | null; tracks?: DigestAudioTrack[] | null };
     analysis: { status: Insights['status']; dialogue: string | null; warnings: string[] };
     paths: DigestPaths;
     warnings: string[];
@@ -98,9 +109,11 @@ export interface VisualDocument {
     time: DigestClip['time'];
     spans: DigestSpan[];
 }
+// The whole digest in memory, in the shape of version 5: every take and clip in full. On disk, digest.json holds the
+// index and Context/Takes/ holds the takes and clips (digestDocuments writes them and readDigest joins them).
 export interface Digest {
     schema: typeof digestSchema;
-    schemaVersion: typeof digestSchemaVersion;
+    schemaVersion: number;
     generator: string;
     exportedAt: string;
     // Absent in digests written before Context exports, which were all full exports.
@@ -124,45 +137,56 @@ export interface Digest {
     failed?: DigestFailure[];
     warnings: string[];
 }
+// Context/Takes/: one take in full, with the details of its clips.
+export interface TakeDocument { schema: typeof takeSchema; schemaVersion: typeof takeSchemaVersion; key: string; take: DigestTake; clips: Record<string, DigestClip> }
+// digest.json's entry for a take. Angles are named by their labels here.
+interface IndexTake extends TakeGroup {
+    file: string; role: ClipRole | null; scene: string | null; notes?: string[]; primaryAngle: string;
+    keyAudioAngles?: { dialogue: string[]; music: string[] };
+    sentences: number; speechMs: number;
+    angles: Record<string, { clip: string; originalFilename: string; durationMs: number; rank?: string }>;
+    warnings?: string[];
+}
 // What the export job knows about the clip it just exported, beyond its digest entry.
 export interface ExportedContent { lines: DigestLine[] | null }
 
 const visualStep = "When choosing shots, cutaways or the moment to cut, open the paths.visual file of the clips you are considering, not every clip: it lists what the picture shows over time. Open a span's frame image only to check a description, compare similar shots or read a screen.";
+const indexStep = "Read Context/digest.json first. It is an index: takes lists every take on one line, with its Scene, Notes, angles, key audio, how much is said, warnings, and file, the path of its take file. Decide from these which takes the script could use.";
+const takeStep = "Open the file of every take you are considering. It holds the take's dialogue once, with timecodes, what other angles add, and the facts for each of its clips. For a script, read the take file of every a-roll take, and of any take with speech whose role is not set. Never judge what is said in a take from the index alone.";
 const readingOrders: Record<ExportContents, string[]> = {
     full: [
-        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes and dialogue once; clips holds the facts for each exported file. Plan the script's structure from these.",
-        visualStep,
+        indexStep, takeStep, visualStep,
         "Open a clip's Context/Transcripts/ file only when you need word timing.",
         'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
     context: [
-        "Read Context/digest.json first. takes holds each take's angles, Scene, Notes and dialogue once; clips holds the facts for each clip. Plan the script's structure from these.",
-        visualStep,
+        indexStep, takeStep, visualStep,
         "Open a clip's Context/Transcripts/ file only when you need word timing.",
         `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null.`,
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
 };
 const conventions = {
+    files: "digest.json is the index and Context/Takes/ holds one file per take. In a take file, key is the take's key in the index, take is the take in full (angles, primary, keyAudio, dialogue, angleDifferences), and clips holds the details of each of its clips: attributes, recorded, technical, time, audio, analysis, paths and warnings. The other conventions name these fields. Every clip is in exactly one take file. In the index, primaryAngle and keyAudioAngles name angles by label, sentences and speechMs count the lines in the take's dialogue, and notes, keyAudioAngles, rank and warnings are left out when there are none. A take file is named after its contents, so its name changes whenever the take does: always take the path from the current digest.json, never from an earlier one or from a list of the folder.",
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Context/Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
-    clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
+    clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames. Each names its take. The index lists takes in the recording order of their first clip.',
     takes: 'takes groups clips by Production, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips are angles of one take only when each has a Camera. A clip without a Camera forms a take of its own, even when other clips share its Shot and Take; such takes are keyed in recording order with (2), (3) and so on, after the take that holds the angles, if any. Nothing says how they relate, so do not assume they show the same moment. Angles are named by Camera. A name such as A-2 is another clip labelled with the same Camera, not another view, so do not assume it was recorded at the same time as A. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
     recorded: 'recorded.at and its confidence are for ordering clips only. Each camera has its own clock, which can be wrong and can change partway through a shoot, so do not use these times to line up clips from different cameras or to decide which clips are angles.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more. For clips transcribed with WhisperX (transcript recipe whisperx-small.en-v1), a sentence starts at its first word's aligned start and ends at its last word's aligned end, so the gap to the next sentence is the actual pause; leave your own handle when cutting. Alignment sometimes stretches a word over the silence beside it, so a sentence's first or last word counts for at most 600 ms plus 70 ms per letter: the sentence starts no earlier than that before its first word's end, and ends no later than that after its last word's start. For clips transcribed before Shot Manager 0.15, each end includes up to 400 ms after the last word's time. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When keyAudio.dialogue lists clips, dialogue holds each of those clips in full, plus every line found on the take's music clips under their own angles, and angleDifferences is empty. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
-    visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, shotType and frame. ' +
+    visual: 'The index and take files hold no visual descriptions. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, shotType and frame. ' +
         'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     keyAudio: 'attributes.keyAudio marks the audio a person chose as a source of context for its take: dialogue is speech to transcribe and build the script from; music says the clip has a music track to use: an instrument, music equipment or a music mix to listen to for timing, beats and what is being played or demonstrated. null means not key audio. Each take\'s keyAudio lists its dialogue and music clips by fingerprint; any number of clips can be key. When a take lists key audio, derive context from every key clip. Take the transcript and script from its dialogue clips, or, when it has none, from the primary angle as described under dialogue. Music says only that the clip has a music track to use. It never removes words: a music clip is transcribed like any other, and its lines are in dialogue or angleDifferences under its angle. They may be speech or lyrics, so judge them by their wording. In a take with key audio, the audio of other clips is safe to ignore unless their notes say otherwise: it usually repeats a key clip\'s sound from a worse position. When a take lists none, use the primary angle\'s dialogue as described under dialogue.',
-    audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. Analysis and transcripts use only the stream and channel in audio.analysed. Other streams, for example a separate music track, were not analysed.',
-    transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech.",
+    audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. audio.tracks lists what every channel of every stream holds, numbered from 1 across the clip as a camera numbers its tracks (stream and channel count from 0, as in FFmpeg): speech; copy, the same recording as the track in copyOf, usually a safety track at another level (peakDb gives each track\'s peak); sound, anything else that is audible, such as music or room tone; or silent. Speech wins when a track has both, and singing can count as speech. audio.analysed is the stream and channel of the main transcript. Other tracks with speech were transcribed too, as transcribed says. Their lines are in the take with track, the number of the track they were heard on, but only where their wording differs from what is already listed at that moment, so two microphones in one room list each line once. A line without track is from the main transcript. When tracks is null, the clip was analysed before Shot Manager 0.23 and only audio.analysed was checked: speech on its other tracks would be missing, so say so if it matters.',
+    transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech. otherTracks, when present, holds the same kind of result for each other track that was transcribed, in full, with its track number.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the brand, series and production they belong to, and the sequence, shot, take and camera grouping.',
     hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its key, its name in lowercase letters and digits joined by hyphens, which names its files and folders elsewhere and always matches the name. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and brands, every Brand it belongs to, which may be several or none. A production also gives the Series it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
     primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the Brand\'s key and the slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. keyAudio says whether it was chosen for its dialogue or its music.',
-    warnings: 'Top-level warnings and failed come from the most recent export session. Each take and clip keeps its own warnings.',
+    warnings: 'Top-level warnings and failed come from the most recent export session. Each take lists its own warnings in the index together with those of its clips, which start with their angle.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
     cameras: 'attributes.camera names a clip\'s view within its take, by letter, as Shot Manager shows them: ' + Object.entries(cameraLabels).map(([key, title]) => `${key} (${title})`).join(', ') + '. ' +
@@ -200,7 +224,7 @@ export function audioTimeReferenceMs(sections: EmbeddedMetadata[]): number | nul
     return Number.isSafeInteger(reference) && reference >= 0 && Number.isSafeInteger(rate) && rate > 0 ? reference * 1000 / rate : null;
 }
 
-export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): DigestAudioStream[] | null {
+export function audioStreams(sections: EmbeddedMetadata[], analysed: string[]): DigestAudioStream[] | null {
     const section = sections.find(item => item.label === containerSection && item.format === 'json');
     if (!section) return null;
     let streams: unknown;
@@ -211,7 +235,7 @@ export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): D
     return streams.filter(stream => stream?.codec_type === 'audio').map((stream, position) => ({
         index: Number(stream.index), selector: `0:a:${position}`, codec: text(stream.codec_name), channels: count(stream.channels),
         channelLayout: text(stream.channel_layout), sampleRateHz: count(stream.sample_rate), title: text(stream.tags?.title),
-        analysed: analysed && position === 0,
+        analysed: analysed.includes(`0:a:${position}`),
     }));
 }
 
@@ -230,6 +254,19 @@ function sentences(cues: { startMs: number; endMs: number; text: string }[]) {
 // Sentences from the aligned subtitle cues, plus the recognizer's bracketed annotations
 // such as [laughs]. Silence markers are dropped. Subtitle files are filtered separately.
 export function dialogueLines(transcript: TranscriptResult, id: string): DigestLine[] {
+    const lines = recognizedLines(transcript, id);
+    // Two microphones in one room pick up the same words, so another track adds only what was not already
+    // heard at that moment. Comparing by time as well keeps a second person's "yes" when both say it.
+    for (const { track, recognition } of transcript.otherTracks ?? []) {
+        const known = [...lines];
+        for (const line of recognizedLines({ ...transcript, recognition, outcome: 'speech', otherTracks: undefined }, id)) {
+            const near = known.filter(other => other.startMs <= line.endMs + sameMomentMs && other.endMs >= line.startMs - sameMomentMs);
+            if (!matcher(near)(line).same) lines.push({ ...line, track });
+        }
+    }
+    return lines.sort((a, b) => a.startMs - b.startMs);
+}
+function recognizedLines(transcript: TranscriptResult, id: string): DigestLine[] {
     // WhisperX sentences end with their last word. whisper.cpp has no word ends, so its sentences keep the subtitle tail.
     const lines = sentences(validateTranscript(transcript, id).map(cue => ({ startMs: cue.start, endMs: cue.wordEnd ?? cue.end, text: cue.text })));
     for (const segment of transcriptSegments(transcript)) {
@@ -250,7 +287,8 @@ export function transcriptLines(transcript: TranscriptResult, id: string): Trans
     const words = transcriptWords(transcript);
     let next = 0;
     return dialogueLines(transcript, id).map(line => {
-        if (line.nonSpeech) return { startMs: line.startMs, text: line.text, nonSpeech: true as const };
+        if (line.nonSpeech) return { startMs: line.startMs, text: line.text, nonSpeech: true as const, ...(line.track ? { track: line.track } : {}) };
+        if (line.track) return { startMs: line.startMs, text: line.text, track: line.track };
         const matched: NonNullable<TranscriptLine['words']> = [];
         let position = next;
         for (const text of line.text.split(/\s+/u).filter(Boolean)) {
@@ -326,7 +364,8 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
             resolution: { width: video.resolution.displayWidth ?? video.resolution.width, height: video.resolution.displayHeight ?? video.resolution.height },
         },
         time: { startTimecode, timecodeRate: timing?.timecodeRate ?? null, dropFrame: startTimecode ? startTimecode.includes(';') : null },
-        audio: { analysed: insights.audio ? { stream: insights.audio.stream, channel: insights.audio.channel } : null, streams: input.streams },
+        audio: { analysed: insights.audio ? { stream: insights.audio.stream, channel: insights.audio.channel } : null, streams: input.streams,
+            tracks: insights.audioTracks?.map(({ track, stream, channel, holds, copyOf, peakDb, transcribed }) => ({ track, stream, channel, holds, copyOf, peakDb, transcribed })) ?? null },
         analysis: { status: insights.status, dialogue: insights.dialogue?.result?.outcome ?? null, warnings: [...insights.warnings] },
         paths: input.paths,
         warnings: input.warnings,
@@ -370,18 +409,20 @@ function keyAudioTake(item: Record<string, unknown>) {
     return Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key !== 'primaryAudio' ? [[key, value]] :
         'keyAudio' in item ? [] : [['keyAudio', { dialogue, music: [] }]]));
 }
+// Validates digest.json alone. From version 6 that is only the index, so clips is absent: use readDigest for the whole digest.
 export function parseDigest(content: string | undefined): Digest | undefined {
     if (content === undefined) return;
     const invalid = 'The export digest is invalid or from a newer version. The file has been preserved.';
     let digest;
     try { digest = JSON.parse(content); } catch (cause) { throw new Error(invalid, { cause }); }
     const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
-    if (digest?.schema !== digestSchema || ![1, 2, 3, 4, digestSchemaVersion].includes(digest.schemaVersion) || !record(digest.clips) ||
-        (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
+    if (digest?.schema !== digestSchema || ![1, 2, 3, 4, 5, digestSchemaVersion].includes(digest.schemaVersion) ||
+        !record(digest.schemaVersion === digestSchemaVersion ? digest.takes : digest.clips) || (digest.takes !== undefined && !record(digest.takes)) || (digest.contents !== undefined && digest.contents !== 'full' && digest.contents !== 'context'))
         throw new Error(invalid);
     // Earlier versions named Brand identity and Production project. Kept clips carry the new keys, in the old keys' places;
     // the lookups are rebuilt on assembly.
-    if ([2, 3, 4].includes(digest.schemaVersion)) digest.schemaVersion = digestSchemaVersion;
+    if (digest.schemaVersion === digestSchemaVersion) return digest;
+    if ([2, 3, 4].includes(digest.schemaVersion)) digest.schemaVersion = 5;
     const renamed: Record<string, string> = { identity: 'brand', project: 'production' };
     const upgrade = (item: Record<string, unknown>) => !Object.keys(renamed).some(key => key in item) ? item :
         Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key in renamed ? (renamed[key] in item ? [] : [[renamed[key], value]]) : [[key, value]]));
@@ -390,6 +431,29 @@ export function parseDigest(content: string | undefined): Digest | undefined {
     // Takes kept unchanged on the next export keep their own copy of the Production.
     for (const [label, take] of Object.entries(digest.takes ?? {})) if (record(take)) digest.takes[label] = keyAudioTake(upgrade(take as Record<string, unknown>));
     return digest;
+}
+
+// The take files an index lists. A name this app would not write is ignored, so it is never read, kept or removed.
+const takeFile = /^(?:Context\/)?Takes\/[a-z0-9-]*[a-f0-9]{16}\.json$/;
+const indexedFile = (entry: unknown) => { const file = (entry as Partial<IndexTake> | undefined)?.file; return typeof file === 'string' && takeFile.test(file) ? file : undefined; };
+
+// Reads a digest of any version as a whole. files names the take files it was read from.
+// A take file that is gone leaves its clips out, with a notice, since nothing else describes them.
+export async function readDigest(content: string | undefined, readFile: (name: string) => Promise<string | undefined>): Promise<{ digest: Digest | undefined; files: string[]; missing: string[] }> {
+    const digest = parseDigest(content);
+    if (digest?.schemaVersion !== digestSchemaVersion) return { digest, files: [], missing: [] };
+    const files: string[] = [], missing: string[] = [];
+    const takes: Digest['takes'] = {}, clips: Digest['clips'] = {};
+    for (const [label, entry] of Object.entries(digest.takes)) {
+        const file = indexedFile(entry), text = file && await readFile(file);
+        if (!text) { missing.push(`${label}: its take file is no longer in the export folder. Export its clips again to restore them.`); continue; }
+        const invalid = `The export's ${file} is invalid or from a newer version. The file has been preserved.`;
+        let document: TakeDocument;
+        try { document = JSON.parse(text); } catch (cause) { throw new Error(invalid, { cause }); }
+        if (document?.schema !== takeSchema || document.schemaVersion !== takeSchemaVersion || !document.take?.angles || !document.clips) throw new Error(invalid);
+        files.push(file); takes[label] = document.take; Object.assign(clips, document.clips);
+    }
+    return { digest: { ...digest, takes, clips }, files, missing };
 }
 
 const words = (text: string) => text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[’']/g, '')
@@ -483,7 +547,7 @@ export interface DigestFolder {
     dropClip: (id: string) => Promise<void>;
 }
 // visual lists the Context/Visual/ files to write before the digest: spans that a version 1 digest kept in its takes.
-export interface DigestMerge { content: string; dropped: { id: string; media: string | null }[]; visual: { id: string; name: string; content: string }[] }
+export interface DigestMerge { digest: Digest; dropped: { id: string; media: string | null }[]; visual: { id: string; name: string; content: string }[] }
 // Merge one exported clip into the digest by fingerprint, check every entry against the
 // export folder, then rebuild the takes whose members changed.
 export async function mergeDigest(existing: Digest | undefined, id: string, clip: DigestClip, content: ExportedContent, exportedAt: string,
@@ -492,7 +556,7 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
     if (existing && digestContents(existing) !== contents) throw new Error(contentsMismatch(contents, contents === 'context' ? mediaEvidenceFor(existing, false, false) : undefined));
     const { present, readLines } = folder;
     const name = (key: string, entry: Partial<DigestClip>) => `${typeof entry?.originalFilename === 'string' ? entry.originalFilename : 'Clip'} (${key.slice(0, 8)})`;
-    const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
+    const notices = keptNotices(existing, exportedAt);
     notices.push(...sessionNotices);
     const failed = sessionFailed(existing, exportedAt, sessionFailures).filter(failure => failure.clip !== id);
     notices.push(...failed.map(failureNotice));
@@ -525,8 +589,6 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         clips.set(key, entry);
     }
     clips.set(id, clip);
-    if (clip.analysis.status === 'complete-with-warnings') notices.push(`${name(id, clip)}: Analysis completed with warnings.`);
-    notices.push(...clip.warnings.map(warning => `${name(id, clip)}: ${warning}`));
 
     // Group by Production, Sequence, Shot and Take. A clip without a Shot is related to no other clip.
     const ordered = [...clips].sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));
@@ -589,7 +651,7 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
         takes.push([group.label, take]);
     }
     for (const [, take] of takes) addTimecodes(take, clips);
-    return { content: assemble(contents, exportedAt, takes, ordered, notices, failed, hierarchy), dropped, visual };
+    return { digest: assemble(contents, exportedAt, takes, ordered, notices, failed, hierarchy), dropped, visual };
 }
 
 // The reading order and conventions, with paths as they are where this export keeps its agent files.
@@ -598,7 +660,7 @@ export function digestText(contents: ExportContents, contextRoot: '' | 'Context/
     return { readingOrder: readingOrders[contents].map(atRoot), conventions: Object.fromEntries(Object.entries(conventions).map(([key, text]) => [key, atRoot(text)])) };
 }
 function assemble(contents: ExportContents, exportedAt: string, takes: [string, DigestTake][], ordered: [string, DigestClip][],
-    notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1) {
+    notices: string[], failed: DigestFailure[], hierarchy: DigestHierarchy, legacyVersion?: 1): Digest {
     const values = (field: 'brand' | 'series' | 'production') => [...new Set(ordered.map(([, entry]) => entry.attributes[field])
         .filter((value): value is string => typeof value === 'string' && !!value))].sort();
     const { links, primary } = hierarchy;
@@ -612,8 +674,8 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
     const unnamed = ordered.filter(([, entry]) => !entry.attributes.brand).map(([key, entry]) => `${entry.originalFilename} (${key.slice(0, 8)})`);
     if (unnamed.length) notices.push(`${unnamed.length === 1 ? 'This clip has' : `${unnamed.length} clips have`} no Brand: ${unnamed.slice(0, 10).join(', ')}${unnamed.length > 10 ? ', …' : ''}.`);
     if (!primary.brand) notices.push('No primary Brand was chosen for this export.');
-    const digest: Digest = {
-        schema: digestSchema, schemaVersion: digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
+    return {
+        schema: digestSchema, schemaVersion: legacyVersion ?? digestSchemaVersion, generator: `Shot Manager ${version}`, exportedAt, contents,
         ...digestText(contents, hierarchy.contextRoot), scope: { brands: values('brand'), series: values('series'), productions: values('production') },
         primary: {
             brand: primary.brand ? { name: primary.brand, key: key(primary.brand) } : null,
@@ -628,10 +690,58 @@ function assemble(contents: ExportContents, exportedAt: string, takes: [string, 
         roleLegend,
         takes: Object.fromEntries(takes), clips: Object.fromEntries(ordered), failed, warnings: [...new Set(notices)],
     };
-    if (legacyVersion) return JSON.stringify({ ...digest, schemaVersion: legacyVersion }, null, 2) + '\n';
-    return JSON.stringify(digest, null, 2) + '\n';
 }
 
+// One entry per line down to a depth: small to read, and still readable in parts by an agent that reads files by line.
+type Depth = number | { [key: string]: Depth };
+function layout(value: unknown, depth: Depth): string {
+    if (!depth || !value || typeof value !== 'object' || !Object.keys(value).length) return JSON.stringify(value);
+    const inner = (key: string) => typeof depth === 'number' ? depth - 1 : depth[key] ?? 0;
+    return Array.isArray(value) ? '[\n' + value.map(item => layout(item, typeof depth === 'number' ? depth - 1 : 0)).join(',\n') + '\n]'
+        : '{\n' + Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => JSON.stringify(key) + ': ' + layout(item, inner(key))).join(',\n') + '\n}';
+}
+
+// What the index says about a take, to choose the ones worth opening. Fields that would be empty are left out.
+function indexTake(file: string, take: DigestTake, clips: Digest['clips']): IndexTake {
+    const label = (id: string) => Object.entries(take.angles).find(([, angle]) => angle.clip === id)?.[0] ?? id;
+    const said = Object.values(take.dialogue).flat().filter(line => !line.nonSpeech);
+    const warnings = [...take.warnings, ...Object.entries(take.angles).flatMap(([angle, { clip }]) => [...clips[clip].warnings,
+        ...(clips[clip].analysis.status === 'complete-with-warnings' ? ['Analysis completed with warnings.'] : [])].map(warning => `${angle}: ${warning}`))];
+    const { dialogue, music } = take.keyAudio;
+    return { file, production: take.production, sequence: take.sequence, shot: take.shot, take: take.take, role: take.role ?? null, scene: take.scene,
+        ...(take.notes.length ? { notes: take.notes } : {}), primaryAngle: label(take.primary),
+        ...(dialogue.length || music.length ? { keyAudioAngles: { dialogue: dialogue.map(label), music: music.map(label) } } : {}),
+        sentences: said.length, speechMs: said.reduce((sum, line) => sum + line.endMs - line.startMs, 0),
+        angles: Object.fromEntries(Object.entries(take.angles).map(([angle, { clip, durationMs, rank }]) =>
+            [angle, { clip, originalFilename: clips[clip].originalFilename, durationMs, ...(rank ? { rank } : {}) }])),
+        ...(warnings.length ? { warnings } : {}) };
+}
+
+// The files that hold a digest: the index, and one file per take named after its contents. A take that changes gets a
+// new name, so files are never overwritten and digest.json, written last, always lists files that match it.
+export function digestDocuments(digest: Digest, contextRoot: '' | 'Context/' = 'Context/'): { content: string; takes: { name: string; content: string }[] } {
+    if (digest.schemaVersion === 1) return { content: JSON.stringify(digest, null, 2) + '\n', takes: [] };
+    const takes: { name: string; content: string }[] = [], index: Record<string, IndexTake> = {};
+    for (const [label, take] of Object.entries(digest.takes)) {
+        const members = Object.values(take.angles).map(angle => angle.clip);
+        const document: TakeDocument = { schema: takeSchema, schemaVersion: takeSchemaVersion, key: label, take,
+            clips: Object.fromEntries(members.map(id => [id, digest.clips[id]])) };
+        const content = layout(document, { take: { angles: 1, dialogue: 2, angleDifferences: 1 }, clips: 1 }) + '\n';
+        const slug = optionSlug(label)?.slice(0, 60).replace(/-$/, '');
+        const name = `${contextRoot}Takes/${slug ? slug + '-' : ''}${createHash('sha256').update(content).digest('hex').slice(0, 16)}.json`;
+        takes.push({ name, content });
+        index[label] = indexTake(name, take, digest.clips);
+    }
+    const { clips: _, ...rest } = digest;
+    return { content: layout({ ...rest, takes: index }, { readingOrder: 1, conventions: 1, brands: 1, series: 1, productions: 1, roleLegend: 1, takes: 1, failed: 1, warnings: 1 }) + '\n', takes };
+}
+
+// This session's earlier notices, except those that are worked out again from the clips and failures at every write.
+const derivedNotice = /^(?:Failed |No primary Brand was chosen|(?:This clip has|\d+ clips have) no Brand: |Brand .* has no key\.)/;
+function keptNotices(existing: Digest | undefined, exportedAt: string) {
+    return existing?.exportedAt === exportedAt && Array.isArray(existing.warnings)
+        ? existing.warnings.filter(item => typeof item === 'string' && !derivedNotice.test(item)) : [];
+}
 const failureNotice = (failure: DigestFailure) =>
     `Failed ${failure.originalFilename} (${failure.clip.slice(0, 8)}): ${failure.error}${/[.!?]$/.test(failure.error) ? '' : '.'} It is not in this export.`;
 // This session's failures: those already recorded in the digest and those the session still holds, one per clip, latest last.
@@ -647,10 +757,10 @@ function sessionFailed(existing: Digest | undefined, exportedAt: string, session
 // Returns undefined when there is nothing to write: the folder holds the other kind of export, or this
 // session already published the clip, so the error came after its digest entry was written.
 export function recordFailure(existing: Digest | undefined, failure: DigestFailure, exportedAt: string,
-    sessionFailures: DigestFailure[], contents: ExportContents, hierarchy: DigestHierarchy = emptyHierarchy()): string | undefined {
+    sessionFailures: DigestFailure[], contents: ExportContents, hierarchy: DigestHierarchy = emptyHierarchy()): Digest | undefined {
     if (existing && digestContents(existing) !== contents) return;
     if (existing?.clips?.[failure.clip]?.exportedAt === exportedAt) return;
-    const notices = existing?.exportedAt === exportedAt && Array.isArray(existing.warnings) ? existing.warnings.filter(item => typeof item === 'string') : [];
+    const notices = keptNotices(existing, exportedAt);
     const failed = sessionFailed(existing, exportedAt, [...sessionFailures, failure]);
     notices.push(...failed.map(failureNotice));
     const ordered = Object.entries(existing?.clips ?? {}).filter(([, entry]) => entry?.attributes && entry.technical)

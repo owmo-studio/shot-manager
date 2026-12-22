@@ -18,6 +18,7 @@ const { tmpdir } = require('node:os');
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
         const { OrganizationStore, organizationKey, emptyOrganization, brandKey, normalizeBrand, optionSlug, suggestPrimary,
             validateClipAttributes, digestClip, mergeDigest, recordFailure, parseDigest, validateOptionRemovals } = loaded.exports;
+        const copy = value => JSON.parse(JSON.stringify(value));
 
         // A Brand's key comes from its name: lowercase, one dash per run of spaces and dashes, none at the ends.
         assert.equal(brandKey('OWMO Studio LTD'), 'owmo-studio-ltd');
@@ -208,9 +209,9 @@ const { tmpdir } = require('node:os');
         const hierarchy = { primary: { brand: 'OWMO Studio LTD', series: null, production: 'New Studio Space' },
             links: { series: {}, productions: { 'New Studio Space': { brands: ['OWMO Studio LTD'], series: null } } } };
         const [x, y] = ['1'.repeat(64), '2'.repeat(64)];
-        let digest = JSON.parse((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD', production: 'New Studio Space', sequence: 'DIY Light Bracket' }),
-            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).content);
-        assert.equal(digest.schemaVersion, 5);
+        let digest = copy((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD', production: 'New Studio Space', sequence: 'DIY Light Bracket' }),
+            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).digest);
+        assert.equal(digest.schemaVersion, 6);
         assert.deepEqual(digest.primary, { brand: { name: 'OWMO Studio LTD', key: 'owmo-studio-ltd' }, series: null, production: { name: 'New Studio Space', slug: 'new-studio-space' } });
         assert.deepEqual(digest.brands, { 'OWMO Studio LTD': { key: 'owmo-studio-ltd' } });
         assert.match(digest.conventions.hierarchy, /brands gives each Brand its key/);
@@ -223,12 +224,12 @@ const { tmpdir } = require('node:os');
         assert.match(digest.conventions.hierarchy, /Only Brand is guaranteed/);
         assert.match(digest.conventions.primary, /may be null/);
         // A clip without a Brand, or a Brand named before 0.19 that has no key, is a warning.
-        digest = JSON.parse((await mergeDigest(digest, y, clip(y, { brand: 'Guest & Co', series: 'Jams', production: null }),
-            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).content);
+        digest = copy((await mergeDigest(digest, y, clip(y, { brand: 'Guest & Co', series: 'Jams', production: null }),
+            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).digest);
         assert.deepEqual(digest.brands['Guest & Co'], { key: null });
         assert.deepEqual(digest.series, { Jams: { slug: 'jams', brands: [] } });
         assert.ok(digest.warnings.some(warning => /Brand Guest & Co has no key\. Rename it/.test(warning)));
-        const failed = JSON.parse(recordFailure(undefined, { clip: x, originalFilename: 'x.MP4', error: 'Disk full' }, exportedAt, [], 'context'));
+        const failed = copy(recordFailure(undefined, { clip: x, originalFilename: 'x.MP4', error: 'Disk full' }, exportedAt, [], 'context'));
         assert.ok(failed.warnings.includes('No primary Brand was chosen for this export.'));
         // A schema version 2 export names Brand identity and Production project. Updating it keeps its clips, with brand in identity's place.
         const v2 = JSON.parse(JSON.stringify(digest).replace(/"brand"/g, '"identity"').replace(/"brands"/g, '"identities"')
@@ -236,17 +237,17 @@ const { tmpdir } = require('node:os');
         v2.schemaVersion = 2;
         for (const [key, entry] of Object.entries(v2.clips)) entry.paths.transcript = `Context/Transcripts/${key}.json`;
         const z = 'e'.repeat(64);
-        digest = JSON.parse((await mergeDigest(parseDigest(JSON.stringify(v2)), z, clip(z, { brand: 'OWMO Studio LTD', production: 'New Studio Space' }),
-            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).content);
-        assert.equal(digest.schemaVersion, 5);
+        digest = copy((await mergeDigest(parseDigest(JSON.stringify(v2)), z, clip(z, { brand: 'OWMO Studio LTD', production: 'New Studio Space' }),
+            { lines: [] }, exportedAt, [], folder, 'context', [], hierarchy)).digest);
+        assert.equal(digest.schemaVersion, 6);
         assert.deepEqual(Object.keys(digest.clips[y].attributes), Object.keys(digest.clips[z].attributes), 'A kept clip has the same attribute keys, in order');
         assert.equal(digest.clips[y].attributes.brand, 'Guest & Co');
         assert.deepEqual(digest.scope.brands, ['Guest & Co', 'OWMO Studio LTD']);
         assert.equal(digest.clips[y].attributes.production, null);
         assert.ok(!/identit|"project/i.test(JSON.stringify(digest)), 'The updated digest names no identity or project');
         // An Agent Context export at the top of its folder names its paths without Context/.
-        const flat = JSON.parse((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD' }), { lines: [] }, exportedAt, [], folder, 'context', [],
-            { ...hierarchy, contextRoot: '' })).content);
+        const flat = copy((await mergeDigest(undefined, x, clip(x, { brand: 'OWMO Studio LTD' }), { lines: [] }, exportedAt, [], folder, 'context', [],
+            { ...hierarchy, contextRoot: '' })).digest);
         assert.doesNotMatch(JSON.stringify([flat.readingOrder, flat.conventions]), /Context\//);
         assert.match(flat.readingOrder[0], /^Read digest\.json first/);
         assert.match(JSON.stringify(digest.conventions), /Context\//, 'Without a root, paths stay under Context/');

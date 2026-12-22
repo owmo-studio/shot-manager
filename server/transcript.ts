@@ -77,9 +77,18 @@ export interface WhisperXRecognition { engine: 'whisperx'; version: string; segm
 // end includes the subtitle tail. wordEnd, for WhisperX only, is the last word's aligned end.
 interface Cue { text: string; start: number; end: number; wordEnd?: number }
 export interface TranscriptResult {
-    version: 1; fingerprint: string; recipe: string; buildCommit?: string; recognizerVersion?: string; stream: '0:a:0'; model: string;
+    version: 1; fingerprint: string; recipe: string; buildCommit?: string; recognizerVersion?: string; stream: string; model: string;
+    // The channel of stream that was transcribed, from 0. Absent means the first, as in every transcript before 0.23.
+    channel?: number;
     durationMs: number; outcome: 'speech' | 'empty'; recognition?: LegacyRecognition | WhisperXRecognition; executableSha256?: string;
+    // Other tracks with speech of their own, transcribed in full. track counts every channel of the clip from 1.
+    otherTracks?: { track: number; stream: string; channel: number; recognition: WhisperXRecognition }[];
 }
+// What one channel of the clip holds. track counts every channel of every stream from 1; stream and channel count from 0.
+export interface AudioTrack { track: number; stream: string; channel: number; holds: 'speech' | 'copy' | 'sound' | 'silent'; copyOf: number | null; peakDb: number | null; speechMs: number }
+export const channelName = (channel = 0) => channel === 0 ? 'left' : channel === 1 ? 'right' : `channel ${channel + 1}`;
+const audioSelector = /^0:a:\d{1,3}$/;
+const channelIndex = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 export function emptyTranscript(fingerprint: string, durationMs: number): TranscriptResult {
     return { version: 1, fingerprint, recipe: whisperxRecipe, stream: '0:a:0', model: whisperxModelDigest, durationMs, outcome: 'empty' };
 }
@@ -263,10 +272,13 @@ export function transcriptSegments(transcript: TranscriptResult): { text: string
 
 export function validateTranscript(data: TranscriptResult, id: string, warnings?: string[]) {
     const legacy = data?.recipe === legacyRecipe;
-    if (data?.fingerprint !== id || data.version !== 1 || data.stream !== '0:a:0' || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0 ||
+    if (data?.fingerprint !== id || data.version !== 1 || !audioSelector.test(data.stream) || !(data.channel === undefined || channelIndex(data.channel)) || !Number.isSafeInteger(data.durationMs) || data.durationMs <= 0 ||
         !(legacy ? (data.buildCommit === undefined || data.buildCommit === legacyBuildCommit) && data.model === modelDigest
             : data.recipe === whisperxRecipe && data.model === whisperxModelDigest && data.buildCommit === undefined))
         throw new Error('Invalid or incompatible Library transcript.');
+    if (data.otherTracks !== undefined && (!Array.isArray(data.otherTracks) || !data.otherTracks.every(other => Number.isSafeInteger(other?.track) && other.track > 0 &&
+        audioSelector.test(other.stream) && channelIndex(other.channel) && isWhisperX(other.recognition) && !!whisperxCues(other.recognition, data.durationMs))))
+        throw new Error('Invalid extra tracks in the Library transcript.');
     if (data.outcome === 'empty' && !data.recognition) return [];
     if (!['speech', 'empty'].includes(data.outcome) || !data.recognition || (legacy ? !/^[a-f0-9]{64}$/.test(data.executableSha256 ?? '') || isWhisperX(data.recognition)
         : !isWhisperX(data.recognition) || typeof data.recognition.version !== 'string'))
@@ -279,16 +291,37 @@ export function validateTranscript(data: TranscriptResult, id: string, warnings?
     return cues;
 }
 
-export async function extractPictureAudio(input: string, wav: string, pictureStart: number, samples: number, signal: AbortSignal, rate = 16000, native = false) {
+export async function extractPictureAudio(input: string, wav: string, pictureStart: number, samples: number, signal: AbortSignal, rate = 16000, native = false,
+    source: { stream: string; channel: number } = { stream: '0:a:0', channel: 0 }) {
     if (!Number.isFinite(pictureStart) || !Number.isSafeInteger(samples) || samples <= 0) throw new Error('Unknown picture timing.');
-    const filter = `pan=mono|c0=c0,asetpts=PTS-(${pictureStart})/TB,aresample=${rate}:async=1:min_comp=0:min_hard_comp=0:first_pts=0,apad,atrim=end_sample=${samples}`;
+    const filter = `pan=mono|c0=c${source.channel},asetpts=PTS-(${pictureStart})/TB,aresample=${rate}:async=1:min_comp=0:min_hard_comp=0:first_pts=0,apad,atrim=end_sample=${samples}`;
     await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-n', '-protocol_whitelist', 'file', '-copyts', '-i', input,
-        '-map', '0:a:0', '-af', filter, '-ac', '1', '-c:a', native ? 'pcm_s24le' : 'pcm_s16le', wav], { signal });
+        '-map', source.stream, '-af', filter, '-ac', '1', '-c:a', native ? 'pcm_s24le' : 'pcm_s16le', wav], { signal });
     const { stdout } = await execute('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
         'stream=duration_ts,time_base', '-of', 'json', wav], { signal });
     const stream = JSON.parse(stdout).streams?.[0];
     if (stream?.time_base !== '1/' + rate || Number(stream.duration_ts) !== samples)
         throw new Error('Extracted audio does not cover the playable picture.');
+}
+
+// Every audio stream with all its channels, as one 16 kHz WAV each, aligned to the picture like extractPictureAudio.
+export async function extractStreams(input: string, wavs: string[], pictureStart: number, durationSeconds: number, signal: AbortSignal) {
+    const samples = Math.round(durationSeconds * 16000);
+    if (!Number.isFinite(pictureStart) || !Number.isSafeInteger(samples) || samples <= 0) throw new Error('Unknown picture timing.');
+    const filter = `asetpts=PTS-(${pictureStart})/TB,aresample=16000:async=1:min_comp=0:min_hard_comp=0:first_pts=0,apad,atrim=end_sample=${samples}`;
+    await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', '-n', '-protocol_whitelist', 'file', '-copyts', '-i', input,
+        ...wavs.flatMap((wav, stream) => ['-map', `0:a:${stream}`, '-af', filter, '-c:a', 'pcm_s16le', wav])], { signal });
+}
+
+// What each channel holds, checked quickly without transcribing. WAVs come from extractStreams, in stream order.
+export async function labelTracks(wavs: string[], channels: number, output: string, worker: WhisperXWorker, signal: AbortSignal): Promise<AudioTrack[]> {
+    await execute(worker.python, ['-I', worker.script, '--tracks', output, ...wavs], { signal, maxBuffer: 32 * 1024 * 1024 });
+    const tracks: AudioTrack[] = JSON.parse(await readFile(output, 'utf8'))?.tracks;
+    if (!Array.isArray(tracks) || tracks.length !== channels || !tracks.every((item, index) => item?.track === index + 1 && audioSelector.test(item.stream) &&
+        channelIndex(item.channel) && ['speech', 'copy', 'sound', 'silent'].includes(item.holds) &&
+        (item.holds === 'copy') === (Number.isSafeInteger(item.copyOf) && item.copyOf! > 0 && item.copyOf! < item.track)))
+        throw new Error('Unexpected audio track check output.');
+    return tracks;
 }
 
 // Matroska can omit the video track's bounds. Walk presentation timestamps without

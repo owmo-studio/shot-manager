@@ -3,6 +3,7 @@ import { lstat, mkdir, open, readdir, rename, rmdir, unlink } from 'node:fs/prom
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { within } from './library';
 import type { LibraryLocation } from './library';
 import { VIDEO_SAMPLE_BYTES, VIDEO_SAMPLE_SCHEME, videoSampleRanges } from './fingerprints';
@@ -14,6 +15,7 @@ import { closeReadOnly, closeWritten } from './fileHandles';
 export type ContextRoot = '' | 'Context/';
 export const contextFiles = (root: ContextRoot) => ({
     digest: `${root}digest.json`,
+    takes: `${root}Takes`,
     transcripts: `${root}Transcripts`,
     frames: (id: string) => `${root}Frames/${id}`,
     visual: (id: string) => `${root}Visual/${id}.json`,
@@ -21,7 +23,7 @@ export const contextFiles = (root: ContextRoot) => ({
 // Context/ is for agents. Media/ holds the usable files, with editor-specific data about them in Media/Metadata/.
 // Parents come first: each directory is created without recursion, after its parent's identity is checked.
 const exportDirectories = (root: ContextRoot) =>
-    [...(root ? ['Context'] : []), `${root}Transcripts`, `${root}Frames`, `${root}Visual`, 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'];
+    [...(root ? ['Context'] : []), `${root}Takes`, `${root}Transcripts`, `${root}Frames`, `${root}Visual`, 'Media', 'Media/Proxy', 'Media/Subtitles', 'Media/Metadata'];
 export const exportMetadataFilename = 'Media/Metadata/resolve-import.csv';
 export type ExportDirectories = Record<string, string | null>;
 export function exportPath(root: string, name: string) {
@@ -127,10 +129,24 @@ export async function exportFrameNames(root: string, context: ContextRoot, id: s
     if (!await directoryIdentity(path)) return null;
     return new Set((await readdir(path)).filter(name => frameImage.test(name)).map(name => `${folder}/${name}`));
 }
+// Take files are written before the digest that lists them. An export stopped in between leaves files that no digest
+// lists. They are removed once they are a day old, by when no export that is still running can be about to list them.
+const takeFileName = /^[a-z0-9-]*[a-f0-9]{16}\.json$/, unlistedTakeAge = 24 * 60 * 60_000;
+export async function unlistedTakeFiles(root: string, context: ContextRoot, listed: Set<string>) {
+    const folder = contextFiles(context).takes, path = exportPath(root, folder), names: string[] = [];
+    if (!await directoryIdentity(path)) return names;
+    for (const name of await readdir(path)) {
+        if (!takeFileName.test(name) || listed.has(`${folder}/${name}`)) continue;
+        const info = await lstat(join(path, name));
+        if (info.isFile() && Date.now() - info.mtimeMs > unlistedTakeAge) names.push(`${folder}/${name}`);
+    }
+    return names;
+}
 // Confirm the clip's frames are as reviewed, creating the folder after its parent was checked.
 export async function checkExportFrames(root: string, context: ContextRoot, id: string, expected: ExportFrames, location?: LibraryLocation, beforeCreate?: () => Promise<void>) {
     const current = await inspectExportFrames(root, context, id, location);
-    if (current.directory !== expected.directory || JSON.stringify(current.files) !== JSON.stringify(expected.files))
+    // Images are extracted a few at a time, so the expected files can be listed in any order.
+    if (current.directory !== expected.directory || !isDeepStrictEqual(current.files, expected.files))
         throw new Error('Exported frames changed after review. Review Export again.');
     if (!beforeCreate || current.directory) return;
     await beforeCreate();

@@ -130,6 +130,8 @@ export interface TranscriptLine {
     startMs: number;
     text: string;
     nonSpeech?: true;
+    // Set when it was heard on another audio track than the main transcript.
+    track?: number;
     words?: { text: string; confidence: number | null }[];
 }
 

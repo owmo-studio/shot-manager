@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type { ExportContents, SyncReview } from '../shared/sync';
 import { libraryAssetName, parseLibraryAssetName } from '../shared/library';
@@ -9,14 +10,14 @@ import { inspectLibrary, libraryFileIdentity, readLibraryMetadata, within } from
 import { ingestAttributes } from '../shared/ingestion';
 import { resolveFormatter } from './resolveExport';
 import type { ExportClipPlan, ExportFormatter, SourceTiming } from './exportPlan';
-import { checkExportDirectories, checkExportFrames, checkReviewedMedia, contextFiles, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportFileHead, readExportOwner, removeExportFile, removeExportFileIfPresent, removeExportFrames } from './exportFiles';
+import { checkExportDirectories, checkExportFrames, checkReviewedMedia, contextFiles, exportFrameNames, exportMetadataFilename, exportFileIdentity, exportFilePresent, exportPath, frameImageName, inspectExportDirectories, inspectExportFrames, publishExportFile, readExportDocument, readExportFileHead, readExportOwner, removeExportFile, removeExportFileIfPresent, removeExportFrames, unlistedTakeFiles } from './exportFiles';
 import type { ContextRoot, ExportDirectories, ExportFrames } from './exportFiles';
 import type { LibraryLocation } from './library';
 import { readLibraryAsset } from './library';
 import { readProcessing, withSourceInUse } from './libraryProcessing';
 import { inspectProxySource } from './proxyMedia';
 import { completedInsights } from './libraryInsights';
-import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, mergeDigest, parseDigest, recordFailure, visualDocument, visualSpans, type DigestClip, type DigestFailure, type DigestHierarchy, type DigestPrimary } from './agentDigest';
+import { audioStreams, audioTimeReferenceMs, contentsMismatch, dialogueLines, mediaEvidenceFor, digestClip, digestContents, digestDocuments, mergeDigest, parseDigest, readDigest, recordFailure, visualDocument, visualSpans, type Digest, type DigestClip, type DigestFailure, type DigestHierarchy, type DigestPrimary } from './agentDigest';
 import { emptyLinks, suggestPrimary } from '../shared/organization';
 import { readEmbeddedSnapshot } from './embeddedSnapshot';
 import { formatTranscript, formatTranscriptFrom, packetPictureInterval, transcriptSizeLimit, validateTranscript } from './transcript';
@@ -30,6 +31,8 @@ interface Capture { insights?: { from: string; identity?: string }; subtitle?: {
     transcript?: { name: string; to: string; target: string | null }; frames?: ExportFrames; thumbnail?: { from: string; identity: string | null }; waiting?: boolean; id: string; filename: string; files: FileCopy[]; extension?: string; plan?: ExportClipPlan; issue?: string }
 interface Review { view: SyncReview; contents: ExportContents; context: ContextRoot; library: LibraryLocation; destination: LibraryLocation; captures: Capture[]; directories: ExportDirectories; generation: number; created: number }
 const lifetime = 30 * 60 * 1000;
+// The digest as this submission last published it, so later clips need not read or check the whole export again.
+interface DigestSession { identity: string | null; digest: Digest | undefined; files: Set<string>; notices: string[] }
 const sameLocation = (a: LibraryLocation, b: LibraryLocation) => a.path === b.path && a.identity === b.identity && a.mount === b.mount;
 
 // Directory paths enter only through main's native picker. Renderer requests use
@@ -66,6 +69,18 @@ export class LibrarySync {
             if (!sameLocation(destination, await this.inspectDestination(destination.path))) throw new Error('Export destination changed. Choose it again.');
         }, configuredWait ?? await this.configuredStorageWait(), signal, this.onStorageRetry);
         if (within(library.path, destination.path)) throw new Error('Choose a Export destination outside the Library.');
+    }
+    // Whether both folders are still the reviewed ones, by device and file ID. A disconnected share, or an ordinary folder
+    // left at its path, has another device. This runs beside every file written. It does not list the mounted volumes,
+    // so locations() confirms them when a clip starts and again before the digest names it.
+    private async sameFolders(...locations: LibraryLocation[]) {
+        for (const { path, identity } of locations) {
+            try {
+                const info = await lstat(path, { bigint: true });
+                if (!info.isDirectory() || `${info.dev}:${info.ino}` !== identity) return false;
+            } catch { return false; }
+        }
+        return true;
     }
     private protectOriginal(path: string, identity: string | null, source: string) {
         if (this.scanner.snapshot().shots.some(shot => shot.filePath === path)) throw new Error('Export would overwrite original footage. Choose another destination.');
@@ -358,6 +373,53 @@ export class LibrarySync {
                 await this.locations(review.library, review.destination, signal, storageWait);
                 await checkExportDirectories(review.destination.path, review.context, directories, false, undefined, false, full);
             };
+            // The check beside each file written. When a folder looks different, the full check waits for storage
+            // to come back, or says what changed.
+            const quickGuard = async (signal?: AbortSignal) => {
+                if (!await this.sameFolders(review.library, review.destination)) return guard(signal);
+                await checkExportDirectories(review.destination.path, review.context, directories, false, undefined, false, full);
+            };
+            const names = contextFiles(review.context);
+            // Files this submission found or wrote in the export folder. Checking each once keeps the work per clip
+            // the same however many clips the export holds.
+            const present = new Set<string>();
+            const isPresent = async (name: string) => {
+                if (present.has(name)) return true;
+                if (!await exportFilePresent(review.destination.path, name)) return false;
+                present.add(name); return true;
+            };
+            let session: DigestSession | undefined;
+            // The digest in the folder now. The session's copy is used only while digest.json is still the file it
+            // published. The caller owns the result: it is read from the folder again unless it is published.
+            const openDigest = async (): Promise<DigestSession> => {
+                const current = session; session = undefined;
+                if (current?.identity && await exportFileIdentity(exportPath(review.destination.path, names.digest), undefined, review.destination) === current.identity) return current;
+                present.clear();
+                const { identity, content } = await readExportDocument(review.destination.path, names.digest, review.destination);
+                const read = await readDigest(content, async name => (await readExportDocument(review.destination.path, name, review.destination, transcriptSizeLimit)).content);
+                return { identity, digest: read.digest, files: new Set(read.files), notices: read.missing };
+            };
+            // Take files first and digest.json last, so it never lists a file that is not there. Then the take files that
+            // only the previous digest listed are removed. One that cannot be removed is harmless, so it never fails a clip.
+            const publishDigest = async (previous: DigestSession, digest: Digest, signal: AbortSignal) => {
+                const documents = digestDocuments(digest, review.context), files = new Set(documents.takes.map(take => take.name));
+                const write = () => quickGuard(signal);
+                for (const take of documents.takes) {
+                    if (previous.files.has(take.name)) continue;
+                    // A name comes from the contents, so a file left by an interrupted export is simply replaced by itself.
+                    const target = await exportFileIdentity(exportPath(review.destination.path, take.name), undefined, review.destination);
+                    await publishExportFile(review.destination.path, take.name, take.content, target, signal, write, review.destination);
+                }
+                const identity = await publishExportFile(review.destination.path, names.digest, documents.content, previous.identity, signal, write, review.destination);
+                const first = !sweptTakes; sweptTakes = true;
+                try {
+                    const unused = [...previous.files].filter(name => !files.has(name));
+                    if (first) unused.push(...await unlistedTakeFiles(review.destination.path, review.context, new Set([...files, ...unused])));
+                    for (const name of unused) await removeExportFileIfPresent(review.destination.path, name, write, review.destination);
+                } catch { /* Left for a later export to remove. */ }
+                session = { identity, digest, files, notices: previous.notices };
+            };
+            let sweptTakes = false;
             // Clips this session could not export. Each later digest write in the session lists them too.
             const failures: DigestFailure[] = [];
             // Note a failed clip in the digest so an agent knows it is missing. The digest is only written
@@ -368,10 +430,10 @@ export class LibrarySync {
                 try {
                     const signal = AbortSignal.timeout(60000);
                     await guard(signal);
-                    const digest = await readExportDocument(review.destination.path, contextFiles(review.context).digest, review.destination);
-                    if (!full && digest.content === undefined && (await readExportDocument(review.destination.path, exportMetadataFilename, review.destination)).content !== undefined) return;
-                    const content = recordFailure(parseDigest(digest.content), failure, exportedAt, failures, review.contents, hierarchy);
-                    if (content) await publishExportFile(review.destination.path, contextFiles(review.context).digest, content, digest.identity, signal, () => guard(signal), review.destination);
+                    const existing = await openDigest();
+                    if (!full && existing.identity === null && (await readExportDocument(review.destination.path, exportMetadataFilename, review.destination)).content !== undefined) return;
+                    const digest = recordFailure(existing.digest, failure, exportedAt, failures, review.contents, hierarchy);
+                    if (digest) await publishDigest(existing, digest, signal);
                 } catch { /* The failure itself is reported by the queue. */ }
             };
             for (const capture of captures as Capture[]) {
@@ -385,14 +447,13 @@ export class LibrarySync {
                 execute: async (transferSignal, progress) => { try {
                     await this.locations(review.library, review.destination, transferSignal, storageWait);
                     return await withSourceInUse(review.library, capture.id, basename(capture.files[0].from), transferSignal, async signal => {
-                        await checkExportDirectories(review.destination.path, review.context, directories, true, () => this.locations(review.library, review.destination, signal, storageWait), false, full);
+                        await checkExportDirectories(review.destination.path, review.context, directories, true, () => quickGuard(signal), false, full);
                         waits.get(capture.id)?.validate();
                         await this.validate(capture, review.library, review.destination, review.context);
                         // Read the latest document when this serial Export job starts,
                         // including rows written by earlier submissions to this folder.
                         const document = await readExportDocument(review.destination.path, exportMetadataFilename, review.destination);
-                        const digest = await readExportDocument(review.destination.path, contextFiles(review.context).digest, review.destination);
-                        const existingDigest = parseDigest(digest.content);
+                        const existing = await openDigest();
                         if (!full && document.content !== undefined) throw new Error(contentsMismatch('context', 'resolve-csv'));
                         const insights = await completedInsights(review.library, capture.id);
                         if (!insights || insights.identity !== capture.insights!.identity) throw new Error('Analysis changed. Review Export again.');
@@ -427,33 +488,30 @@ export class LibrarySync {
                         if (full && reference !== null) srt = formatTranscriptFrom(cues, reference);
                         if (cues.length && !srt && subtitle.target)
                             throw new Error('Destination contains a transcript for this shot. Choose another destination.');
-                        if (srt) await checkExportDirectories(review.destination.path, review.context, directories, true, () => guard(signal), true);
+                        if (srt) await checkExportDirectories(review.destination.path, review.context, directories, true, () => quickGuard(signal), true);
+                        const writeGuard = () => quickGuard(signal);
                         const total = capture.files.reduce((sum, file) => sum + file.bytes, 0) || 1;
                         let completed = 0;
                         for (const file of full ? capture.files : []) {
-                            signal.throwIfAborted(); await guard(signal);
+                            signal.throwIfAborted(); await quickGuard(signal);
                             checkReviewedMedia(file.from, file.sourceIdentity, await exportFileIdentity(file.from, review.library));
                             if (await exportFileIdentity(file.to, undefined, review.destination) !== file.targetIdentity) throw new Error('Destination files changed. Review Export again to approve replacement.');
                             this.protectOriginal(file.to, file.targetIdentity, file.sourceIdentity);
                             if (!file.transferred) {
                                 await this.transfer(file.from, file.to, signal, percent => progress((completed + file.bytes * percent / 100) / total * mediaEnd));
-                                await guard();
+                                await quickGuard();
                                 file.targetIdentity = await exportFileIdentity(file.to, undefined, review.destination);
                                 file.transferred = true;
                             }
                             completed += file.bytes;
                         }
-                        const publicationGuard = async () => {
-                            await guard(signal);
-                            await this.validate(capture, review.library, review.destination, review.context);
-                        };
-                        transcriptCopy.target = await publishExportFile(review.destination.path, transcriptCopy.name, asset.bytes, transcriptCopy.target, signal, publicationGuard, review.destination);
-                        if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, publicationGuard, review.destination);
+                        transcriptCopy.target = await publishExportFile(review.destination.path, transcriptCopy.name, asset.bytes, transcriptCopy.target, signal, writeGuard, review.destination);
+                        if (srt) subtitle.target = await publishExportFile(review.destination.path, subtitle.name, srt, subtitle.target, signal, writeGuard, review.destination);
                         const warnings: string[] = [];
                         // Frame images come from the reviewed proxy at the analysed frames, plus the chosen thumbnail.
                         // An image already exported from this proxy at this time is kept, so only new or changed frames are extracted.
-                        const frames = capture.frames!, proxy = capture.files[1], frameGuard = () => guard(signal);
-                        await checkExportFrames(review.destination.path, review.context, capture.id, frames, review.destination, frameGuard);
+                        const frames = capture.frames!, proxy = capture.files[1];
+                        await checkExportFrames(review.destination.path, review.context, capture.id, frames, review.destination, writeGuard);
                         const frameTimes = [...new Set(visual.map(span => span.frameMs))].sort((a, b) => a - b);
                         const frameProgress = (fraction: number) => progress(mediaEnd + (framesEnd - mediaEnd) * fraction);
                         const kept = new Set<number>();
@@ -489,7 +547,7 @@ export class LibrarySync {
                         let count = 0;
                         for (const [timeMs, bytes] of images) {
                             const name = frameImageName(review.context, capture.id, timeMs);
-                            frames.files[name] = (await publishExportFile(review.destination.path, name, withFrameKey(bytes, exportFrameKey(proxy.sourceIdentity, timeMs)), frames.files[name] ?? null, signal, frameGuard, review.destination))!;
+                            frames.files[name] = (await publishExportFile(review.destination.path, name, withFrameKey(bytes, exportFrameKey(proxy.sourceIdentity, timeMs)), frames.files[name] ?? null, signal, writeGuard, review.destination))!;
                             written.add(name);
                             count++;
                             frameProgress(0.75 + 0.25 * count / images.size);
@@ -501,16 +559,16 @@ export class LibrarySync {
                             const asset = await readLibraryAsset(review.library, capture.id, 'thumb', 'jpg', 4 * 1024 * 1024);
                             if (asset.identity !== capture.thumbnail!.identity) throw new Error('Thumbnail changed after review. Review Export again.');
                             thumbnail = frameImageName(review.context, capture.id, 'thumb');
-                            frames.files[thumbnail] = (await publishExportFile(review.destination.path, thumbnail, asset.bytes, frames.files[thumbnail] ?? null, signal, frameGuard, review.destination))!;
+                            frames.files[thumbnail] = (await publishExportFile(review.destination.path, thumbnail, asset.bytes, frames.files[thumbnail] ?? null, signal, writeGuard, review.destination))!;
                             written.add(thumbnail);
                         } else warnings.push('The Library has no thumbnail for this clip.');
                         // Re-export replaces the clip's frames, so images for descriptions that no longer exist are removed.
                         for (const [name, identity] of Object.entries(frames.files)) {
                             if (written.has(name)) continue;
-                            await removeExportFile(review.destination.path, name, identity, frameGuard, review.destination);
+                            await removeExportFile(review.destination.path, name, identity, writeGuard, review.destination);
                             delete frames.files[name];
                         }
-                        const streams = embedded ? audioStreams(embedded, !!insights.report.audio) : null;
+                        const streams = embedded ? audioStreams(embedded, insights.report.audioTracks?.filter(track => track.transcribed).map(track => track.stream) ?? (insights.report.audio ? [insights.report.audio.stream] : [])) : null;
                         if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
                         if (full && cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');
@@ -521,8 +579,8 @@ export class LibrarySync {
                         // The clip's spans live beside the digest, so the digest stays a short first read. A clip without spans has no file.
                         const visualName = contextFiles(review.context).visual(capture.id);
                         const visualTarget = await exportFileIdentity(exportPath(review.destination.path, visualName), undefined, review.destination);
-                        if (visual.length) await publishExportFile(review.destination.path, visualName, visualDocument(capture.id, clip, visual), visualTarget, signal, publicationGuard, review.destination);
-                        else if (visualTarget) await removeExportFile(review.destination.path, visualName, visualTarget, frameGuard, review.destination);
+                        if (visual.length) await publishExportFile(review.destination.path, visualName, visualDocument(capture.id, clip, visual), visualTarget, signal, writeGuard, review.destination);
+                        else if (visualTarget) await removeExportFile(review.destination.path, visualName, visualTarget, writeGuard, review.destination);
                         const lines = dialogueLines(transcript, capture.id);
                         // Other angles of a take are read from the transcripts already in this export folder.
                         const exportedLines = async (id: string, entry: DigestClip) => {
@@ -532,14 +590,14 @@ export class LibrarySync {
                                 return copy.content === undefined ? null : dialogueLines(JSON.parse(copy.content), id);
                             } catch { signal.throwIfAborted(); return null; }
                         };
-                        const merged = await mergeDigest(existingDigest, capture.id, clip, { lines }, exportedAt, skipped, {
-                            present: name => exportFilePresent(review.destination.path, name), readLines: exportedLines,
+                        const merged = await mergeDigest(existing.digest, capture.id, clip, { lines }, exportedAt, [...existing.notices, ...skipped], {
+                            present: isPresent, readLines: exportedLines,
                             frameFiles: async id => { try { return await exportFrameNames(review.destination.path, review.context, id); } catch { signal.throwIfAborted(); return null; } },
                             dropClip: async id => {
                                 // Only the files this app writes for a clip, at their exact paths.
                                 for (const name of [`${contextFiles(review.context).transcripts}/${id}.json`, contextFiles(review.context).visual(id), `Media/Proxy/${id}.mov`, `Media/Subtitles/${id}.srt`])
-                                    await removeExportFileIfPresent(review.destination.path, name, frameGuard, review.destination);
-                                await removeExportFrames(review.destination.path, review.context, id, frameGuard, review.destination);
+                                    await removeExportFileIfPresent(review.destination.path, name, writeGuard, review.destination);
+                                await removeExportFrames(review.destination.path, review.context, id, writeGuard, review.destination);
                             },
                         }, review.contents, failures, hierarchy);
                         // The CSV keeps other rows, except those of clips the digest dropped.
@@ -548,12 +606,15 @@ export class LibrarySync {
                         // Spans an older digest kept in its takes move to their clips' files before the digest stops listing them.
                         for (const file of merged.visual) {
                             const target = await exportFileIdentity(exportPath(review.destination.path, file.name), undefined, review.destination);
-                            await publishExportFile(review.destination.path, file.name, file.content, target, signal, publicationGuard, review.destination);
+                            await publishExportFile(review.destination.path, file.name, file.content, target, signal, writeGuard, review.destination);
                         }
-                        // Publish the digest and the row only after this clip's media has succeeded.
-                        await publishExportFile(review.destination.path, contextFiles(review.context).digest, merged.content, digest.identity, signal, publicationGuard, review.destination);
+                        // Publish the digest and the row only after this clip's media has succeeded, once the volumes, the
+                        // folders and everything reviewed are confirmed again.
+                        await guard(signal);
+                        await this.validate(capture, review.library, review.destination, review.context);
+                        await publishDigest(existing, merged.digest, signal);
                         if (full) await publishExportFile(review.destination.path, exportMetadataFilename,
-                            content, document.identity, signal, publicationGuard, review.destination);
+                            content, document.identity, signal, writeGuard, review.destination);
                     });
                 } catch (error) {
                     if (!transferSignal.aborted) await noteFailure(capture, error);

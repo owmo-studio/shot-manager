@@ -19,6 +19,7 @@ const { tmpdir } = require('node:os');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
         const { digestClip, mergeDigest, resolveFormatter } = loaded.exports;
+        const copy = value => JSON.parse(JSON.stringify(value));
 
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T15:03:06-07:00', dateSource: 'camera', dateConfidence: 'declared',
             mediaKind: attributes.mediaKind, metadata: { device: { manufacturer: 'Sony', model: 'FX30' }, frameRate: { nominal: 29.97, rational: '30000/1001', mode: 'constant' }, resolution: { width: 3840, height: 2160 } },
@@ -27,7 +28,7 @@ const { tmpdir } = require('node:os');
         const paths = id => ({ media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null });
         const clip = (id, attributes) => digestClip({ metadata: metadata(id, attributes), insights, streams: null, paths: paths(id), exportedAt: '2026-12-12T00:00:00Z', warnings: [] });
         const folder = { present: async () => true, readLines: async () => [], frameFiles: async () => new Set(), dropClip: async () => {} };
-        const merge = async (existing, id, entry) => JSON.parse((await mergeDigest(existing, id, entry, { lines: [] }, '2026-12-12T00:00:00Z', [], folder)).content);
+        const merge = async (existing, id, entry) => copy((await mergeDigest(existing, id, entry, { lines: [] }, '2026-12-12T00:00:00Z', [], folder)).digest);
 
         const a = 'a'.repeat(64), b = 'b'.repeat(64), c = 'c'.repeat(64), w = 'd'.repeat(64);
         const unset = clip(a, {});

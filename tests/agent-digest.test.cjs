@@ -16,8 +16,9 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView } = loaded.exports;
+        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView, digestDocuments, readDigest } = loaded.exports;
 
+        const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
         const exportedAt = '2026-12-13T00:00:00Z';
         const metadata = (id, attributes) => ({ id, originalFilename: `${id.slice(0, 4)}.MP4`, recordedAt: '2026-12-07T10:00:00Z', dateSource: 'camera', dateConfidence: 'declared',
             metadata: { device: { manufacturer: 'Sony', model: 'ZV-E10M2' }, frameRate: { nominal: 29.97, rational: '30000/1001', mode: 'constant' }, resolution: { width: 3840, height: 2160 } },
@@ -28,7 +29,7 @@ const { tmpdir } = require('node:os');
             paths: { media: `Media/${id}.mp4`, proxy: null, subtitles: null, transcript: null, thumbnail: null }, exportedAt: at, warnings: [] });
         const folder = { present: async () => true, readLines: async () => [], frameFiles: async () => new Set(), dropClip: async () => {} };
         const merge = async (existing, id, entry, content = { lines: [] }, failures = [], at = exportedAt) =>
-            JSON.parse((await mergeDigest(existing, id, entry, content, at, [], folder, 'full', failures)).content);
+            copy((await mergeDigest(existing, id, entry, content, at, [], folder, 'full', failures)).digest);
         const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(64));
 
         // Clips without a Camera are takes of their own, even when their recordings overlap.
@@ -114,23 +115,23 @@ const { tmpdir } = require('node:os');
         const migrated = await mergeDigest(legacy, a, clip(a, { shot: 'S3' }), { lines: [] }, exportedAt, [], frameFolder);
         assert.deepEqual(migrated.visual.map(file => file.name), [`Context/Visual/${d}.json`]);
         assert.deepEqual(JSON.parse(migrated.visual[0].content).spans.map(span => span.frame), [`Context/Frames/${d}/000005000.jpg`, null]);
-        const upgraded = JSON.parse(migrated.content);
-        assert.equal(upgraded.schemaVersion, 5);
+        const upgraded = copy(migrated.digest);
+        assert.equal(upgraded.schemaVersion, 6);
         assert.equal(upgraded.clips[d].paths.visual, `Context/Visual/${d}.json`);
         assert.equal(upgraded.clips[e].paths.visual, null, 'A clip without spans has no visual file');
         assert.equal(Object.values(upgraded.takes).some(item => 'visual' in item), false);
 
         // A failed clip is recorded in the digest, kept by later writes in the session, and cleared by a later export of it.
         const failure = { clip: c, originalFilename: 'ZVE10_0159.MP4', error: 'EBADF: bad file descriptor, close' };
-        let failed = JSON.parse(recordFailure(undefined, failure, exportedAt, [], 'full'));
+        let failed = copy(recordFailure(undefined, failure, exportedAt, [], 'full'));
         assert.deepEqual(failed.failed, [failure]);
         assert.deepEqual(failed.clips, {});
         assert.match(failed.warnings.join('\n'), /Failed ZVE10_0159\.MP4 \(cccccccc\): EBADF.*not in this export/);
         assert.match(failed.readingOrder.join('\n'), /If failed lists clips/);
-        failed = JSON.parse(recordFailure(digest, failure, exportedAt, [], 'full') ?? 'null');
-        assert.equal(failed, null, 'A clip this session already published is not recorded as failed');
+        failed = recordFailure(digest, failure, exportedAt, [], 'full');
+        assert.equal(failed, undefined, 'A clip this session already published is not recorded as failed');
         const later = '2026-12-14T00:00:00Z';
-        failed = JSON.parse(recordFailure(digest, failure, later, [], 'full'));
+        failed = copy(recordFailure(digest, failure, later, [], 'full'));
         assert.equal(Object.keys(failed.takes).length, Object.keys(digest.takes).length, 'Takes are kept as they were');
         assert.equal(recordFailure(failed, failure, later, [], 'context'), undefined, 'Never written into the other kind of export');
         let next = await merge(failed, a, clip(a, { shot: 'S3' }, later), undefined, [], later);
@@ -166,7 +167,7 @@ const { tmpdir } = require('node:os');
         const [k1, k2, k3, k4] = ['1', '2', '3', '4'].map(letter => letter.repeat(64));
         const spoken = { [k1]: [{ startMs: 0, endMs: 1000, text: 'Camera words.' }], [k2]: [{ startMs: 0, endMs: 1000, text: 'Lavalier words.' }], [k3]: [{ startMs: 0, endMs: 1000, text: 'La la la.' }] };
         const keyFolder = { ...folder, readLines: async id => spoken[id] ?? [] };
-        const keyMerge = async (existing, id, attributes) => JSON.parse((await mergeDigest(existing, id, clip(id, { shot: 'K1', ...attributes }), { lines: spoken[id] }, exportedAt, [], keyFolder, 'full', [])).content);
+        const keyMerge = async (existing, id, attributes) => copy((await mergeDigest(existing, id, clip(id, { shot: 'K1', ...attributes }), { lines: spoken[id] }, exportedAt, [], keyFolder, 'full', [])).digest);
         let keyed = await keyMerge(undefined, k1, { camera: 'A' });
         keyed = await keyMerge(keyed, k2, { camera: 'W', keyAudio: 'dialogue' });
         keyed = await keyMerge(keyed, k3, { camera: 'B', keyAudio: 'music' });
@@ -214,6 +215,34 @@ const { tmpdir } = require('node:os');
         assert.equal(parsed.clips[k3].attributes.keyAudio, null);
         assert.deepEqual(Object.keys(parsed.clips[k2].attributes), Object.keys(keyed.clips[k2].attributes));
         assert.deepEqual(parsed.takes[keyed.clips[k1].take].keyAudio, { dialogue: [], music: [] });
+
+        // On disk the digest is an index and one file per take. Reading them back gives the same takes and clips.
+        const written = digestDocuments(keyed), index = JSON.parse(written.content);
+        assert.equal(index.schemaVersion, 6);
+        assert.equal('clips' in index, false);
+        const line = Object.values(index.takes)[0], shown = keyed.takes[Object.keys(index.takes)[0]];
+        assert.equal(line.primaryAngle, 'A');
+        assert.deepEqual(line.keyAudioAngles, { dialogue: [], music: ['B'] });
+        assert.equal(line.sentences, Object.values(shown.dialogue).flat().length);
+        assert.deepEqual(Object.values(line.angles).map(angle => angle.clip), Object.values(shown.angles).map(angle => angle.clip));
+        assert.equal(written.content.split('\n').filter(text => text.includes('"file":')).length, 1, 'A take is one line');
+        const files = new Map(written.takes.map(file => [file.name, file.content]));
+        const read = await readDigest(written.content, async name => files.get(name));
+        assert.deepEqual(copy(read.digest), keyed);
+        assert.deepEqual(read.missing, []);
+        assert.deepEqual(digestDocuments(read.digest), written, 'An unchanged take keeps its file name and content');
+        // A take file that is gone is reported and leaves the other takes; a damaged one stops the write.
+        const without = await readDigest(written.content, async () => undefined);
+        assert.match(without.missing.join('\n'), /^P\/\/K1\/: its take file is no longer in the export folder\./);
+        assert.deepEqual(without.digest.clips, {});
+        await assert.rejects(readDigest(written.content, async () => '{"schema":"other"}'), /preserved/);
+        // An index never reads outside Takes/.
+        for (const file of ['../secret.json', 'Context/Takes/../../secret0123456789abcdef.json', '/etc/0123456789abcdef.json']) {
+            let opened = 0;
+            const hostile = JSON.stringify({ ...index, takes: { x: { ...line, file } } });
+            await readDigest(hostile, async () => { opened++; return undefined; }).catch(() => {});
+            assert.equal(opened, 0, file);
+        }
 
         console.log('PASS: only clips with a Camera are angles, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, and key audio.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
