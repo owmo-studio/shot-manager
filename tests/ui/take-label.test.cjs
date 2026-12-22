@@ -7,12 +7,13 @@ if (!process.versions.electron) {
     delete env.ELECTRON_RUN_AS_NODE;
     const profile = mkdtempSync(join(require('node:os').tmpdir(), 'take-label-profile-'));
     try {
-        const result = spawnSync(require('electron'), [`--user-data-dir=${profile}`, __filename], { env: { ...env, TAKE_LABEL_ROOT: profile }, stdio: 'inherit' });
+        const result = spawnSync(require('../background.cjs').electronPath(), [`--user-data-dir=${profile}`, __filename], { env: { ...env, TAKE_LABEL_ROOT: profile }, stdio: 'inherit' });
         if (result.error) console.error(result.error);
         process.exitCode = result.status ?? 1;
     } finally { rmSync(profile, { recursive: true, force: true }); }
 } else {
     const { app, BrowserWindow, ipcMain } = require('electron');
+    require('../background.cjs').runInBackground(require('electron'));
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
     const timer = setTimeout(() => { console.error('Take label check timed out'); app.exit(1); }, 30000);

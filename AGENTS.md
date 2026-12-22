@@ -20,6 +20,8 @@ Run `npm ci` after cloning. Choose checks that exercise the change.
 | `npm run test:ui -- selection` | Build and run one Electron test from `tests/ui/`. Omit the name for all UI tests |
 | `npm run package` then `npm run test:packaged` | Verify packaging changes against the built app using an isolated profile |
 
+Electron tests run in the background on macOS, without taking focus or showing windows or Dock icons. Set `SHOT_MANAGER_TEST_SHOW=1` to watch one. A new Electron test starts Electron and prepares its windows through `tests/background.cjs`, as the others do.
+
 ## Media and filesystem safety
 
 - Use synthetic footage and temporary profiles, Libraries, and export folders in tests. Access to real NAS media requires explicit permission, even when the app already has a Library configured. Original footage is read-only.

@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## Unreleased
+
+- **A frame past the end of a proxy no longer costs a clip its other frame images.** ffmpeg 9 reports an error for a described frame past the last picture, where earlier versions reported nothing, so an Export left out every new frame image for that clip. It now leaves out only that frame, with a warning, as 0.20.2 intended.
+- **The Dock icon no longer stays behind when you hide the window right after showing it.** macOS needs a second between showing and hiding the icon, so Shot Manager now asks again until it's gone.
+
 ## 0.21.1 - 2026-12-22
 
 - **The export calls clips angles only when their Camera labels say so.** A clip without a Camera is now a take of its own in the agent digest, even when other clips with its Shot and Take have one. Before, one Camera in a Shot and Take made every clip in it an angle, and clips with no Camera at all were angles when their recordings overlapped. Recording times no longer decide it, so a wrong camera clock can't join clips. Set Camera on each angle of a multicam take.
