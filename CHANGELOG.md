@@ -2,7 +2,7 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
-## Unreleased
+## 0.21.2 - 2026-12-22
 
 - **A frame past the end of a proxy no longer costs a clip its other frame images.** ffmpeg 9 reports an error for a described frame past the last picture, where earlier versions reported nothing, so an Export left out every new frame image for that clip. It now leaves out only that frame, with a warning, as 0.20.2 intended.
 - **The Dock icon no longer stays behind when you hide the window right after showing it.** macOS needs a second between showing and hiding the icon, so Shot Manager now asks again until it's gone.
