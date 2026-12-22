@@ -2,6 +2,16 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.23.0 - 2026-12-22
+
+- **Update every Mac together.** An older version rejects a transcript whose main speech is not on track 1, and its Library changes reach the other Macs only at their 10-minute full check.
+- **The agent digest is an index with one file per take.** `Context/digest.json` (schema version 6) lists the takes, and each take is its own file in `Context/Takes/`. Agent scripts written for the earlier digest must be updated first.
+- **Exports are faster.** Media is copied directly instead of with rsync, and each clip checks the mounted volume far less often. Every copy is compared with the Library by size and 64 samples before it gets its real name, so a cancelled or failed export leaves the previous file as it was. Exporting again replaces a damaged file even if its size and date match. Commit still uses rsync.
+- **Speech is found on every audio track.** Analysis skips a safety copy and transcribes any other track with its own speech. The digest and Inspector mark those lines with their track. Subtitles and tags still come from the main track. Rebuild Analysis on earlier clips to check their other tracks.
+- **Library checks between Macs cost less.** Each Mac lists the shots it changed in `.shot-manager-changes/` in the Library, and the 10-second check reads only those and the shots being processed. Every shot is still checked at launch, on reconnection, every 10 minutes and on Refresh.
+- **Exports no longer fail with "Exported frames changed after review"** because of the order in which frames finished writing.
+- **The "clips have no Brand" notice appears once,** not once per clip.
+
 ## 0.22.0 - 2026-12-22
 
 - **Commit checks each Library copy against its original.** After copying, it compares the file size and 64 samples spread across the file, reading a network Library from the server rather than this Mac's memory. A copy that doesn't match is never committed, the card shows an error, and committing again replaces it. Shot fingerprints are unchanged.

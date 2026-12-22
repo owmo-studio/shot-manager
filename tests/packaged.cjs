@@ -275,7 +275,7 @@ if (!process.versions.electron) {
             await until(() => fs.existsSync(join(root, 'export', 'Media', 'Metadata', 'resolve-import.csv')), 'Hidden worker did not finish the waiting Export');
             await until(() => js('window.desktop.getIngestStatus().then(s => !s.active)'), 'Hidden Export did not settle');
             assert.ok(!window.isVisible());
-            const digest = JSON.parse(fs.readFileSync(join(root,'export','Context','digest.json')));
+            const digest = await require('./digest.cjs').readExportedDigest(join(root,'export'));
             const exported = digest.clips[id], take = digest.takes[exported.take];
             const angle = Object.keys(take.angles).find(label => take.angles[label].clip === id);
             for (const path of Object.values(exported.paths).filter(Boolean)) assert.ok(fs.existsSync(join(root,'export',path)));
