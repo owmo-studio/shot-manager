@@ -274,15 +274,15 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         await fs.unlink(join(destination,'Media','Proxy'));await fs.rename(join(destination,'Media','Proxy-saved'),join(destination,'Media','Proxy'));
         // Formatting preserves multiline/quoted values and source format, including blank fields.
         const full=validateLibraryMetadata(JSON.parse(original.get(`${ids[0]}.metadata.json`)),ids[0]);
-        Object.assign(full,{brand:'STUDIO',production:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',role:'b-roll',notes:'First line\nSecond \"quoted\" line',tags:['synth']});
+        Object.assign(full,{brand:'STUDIO',series:'Synth "Diaries"',keyAudio:'music',production:'Studio, \"Tour\"',scene:'Synthesizer pan',sequence: 'Setup', take: 2, shot:'TH01-T02',camera:'A',rank:'preferred',role:'b-roll',notes:'First line\nSecond \"quoted\" line',tags:['synth']});
         const formatted=resolveFormatter.clip(full,'mov');assert.equal(formatted.source,`Media/${ids[0]}.mov`);
         const csvFixture=join(root,'format.csv'),csvText=resolveFormatter.manifest([formatted],destination);
         assert.ok(csvText.startsWith('File Name,Clip Directory,Clip Name,'),'Resolve matching headers are plain text');
         assert.ok(csvText.split('\r\n')[1].startsWith(`${ids[0]}.mov,${join(destination,'Media')},`),'Resolve matching filenames are not unnecessarily quoted');
-        await fs.writeFile(csvFixture,csvText);
+        await fs.writeFile(csvFixture,csvText);await fs.writeFile(join(root,'current.csv'),csvText);
         const csvHeaders=csvText.split('\r\n')[0].split(',');
-        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Brand','Production','Scene','Sequence','Shot','Take','Camera','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
-        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B — Illustrative');assert.equal(csvRow.Brand,full.brand);assert.equal(csvRow.Production,full.production);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
+        assert.deepEqual(csvHeaders.slice(3),['Start TC','End TC','Brand','Series','Production','Scene','Sequence','Shot','Take','Camera','Key audio','Rank','Role','Notes','Tags'],'Headers use the Shot Manager field labels');
+        const csvRow=(await parseCSV(csvFixture))[0];assert.equal(csvRow.Scene,full.scene);assert.equal(csvRow.Notes,full.notes);assert.equal(csvRow.Tags,'synth');assert.equal(csvRow.Role,'B — Illustrative');assert.equal(csvRow.Series,full.series);assert.equal(csvRow['Key audio'],'Music');assert.equal(resolveFormatter.clip({...full,keyAudio:'dialogue'},'mov').fields['Key audio'],'Dialogue');assert.equal(csvRow.Brand,full.brand);assert.equal(csvRow.Production,full.production);assert.equal(csvRow.Take,'2');assert.equal(csvRow.Sequence,'Setup');assert.equal(csvRow.Shot,full.shot);assert.equal(csvRow.Camera,full.camera);assert.equal(csvRow.Rank,full.rank);
         assert.equal(csvRow['Clip Name'], [full.brand, full.production, full.scene, full.camera, `Camera-${ids[0][0]}`].join(' · '));
         for (const [start, rate, frames, end] of [
             ['00:09:59;29', 30000/1001, 1, '00:10:00;00'],
@@ -304,7 +304,23 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         ].join('\n'), csvFixture]);
         const combined=resolveFormatter.manifest([other],destination,legacyManifest);
         await fs.writeFile(csvFixture,combined);const cumulative=await parseCSV(csvFixture);
-        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],{...csvRow,Role:''},'Unrelated quoted/multiline rows survive merging; the old layout had no Role column');
+        assert.equal(cumulative.length,2);assert.deepEqual(cumulative[0],{...csvRow,Role:'',Series:'','Key audio':''},'Unrelated quoted/multiline rows survive merging; the old layout had no Role column');
+        // A 0.21 export has every other column. Its rows keep their values, and the two new columns are blank.
+        const {stdout: manifest021} = await execute('python3', ['-c', [
+            'import csv, sys',
+            'rows = csv.DictReader(open(sys.argv[1], newline="", encoding="utf-8"))',
+            'fields = [name for name in rows.fieldnames if name not in ("Series", "Key audio")]',
+            'writer = csv.DictWriter(sys.stdout, fields, extrasaction="ignore")',
+            'writer.writeheader()',
+            'for row in rows: writer.writerow(row)',
+        ].join('\n'), join(root,'current.csv')]);
+        await fs.writeFile(join(root,'merged-021.csv'),resolveFormatter.manifest([other],destination,manifest021));
+        const merged021=await parseCSV(join(root,'merged-021.csv'));
+        assert.deepEqual(merged021[0],{...csvRow,Series:'','Key audio':''},'A 0.21 export keeps its rows');assert.equal(merged021.length,2);
+        // So does a 0.17 export, whose Brand and Production columns were Identity and Project.
+        const manifest017 = manifest021.replace(',Brand,Production,', ',Identity,Project,'); assert.notEqual(manifest017, manifest021);
+        await fs.writeFile(join(root,'merged-017.csv'),resolveFormatter.manifest([other],destination,manifest017));
+        assert.deepEqual((await parseCSV(join(root,'merged-017.csv')))[0],{...csvRow,Series:'','Key audio':''},'A 0.17 export keeps its rows');
         const updated={...formatted,fields:{...formatted.fields,Notes:'Updated, "quoted"\nnotes',Rank:''}};
         await fs.writeFile(csvFixture,resolveFormatter.manifest([updated],destination,combined));
         const changedRows=await parseCSV(csvFixture);assert.equal(changedRows.length,2);
@@ -507,6 +523,36 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal((await card()).mediaReadiness.state, 'filled');
         assert.equal((await card()).ingestState, undefined);
         await fs.unlink(remoteClaims[0]);
+        // A failure recorded while an Export waits ends that clip's Export. Healthy work keeps it waiting, and other clips carry on.
+        for (const [kind, label, removed, claimFile] of [['analysis', 'Analysis', ['transcript.json', 'insights.json'], remoteClaims[1]],
+            ['proxy', 'Proxy', ['proxy.mov', 'transcript.json', 'insights.json', 'analyzing.json'], remoteClaims[0]]]) {
+            const record = extra => fs.writeFile(claimFile, JSON.stringify({ version: 1, requests: {}, ...extra }));
+            for (const suffix of removed) await fs.rm(join(library, remoteId + '.' + suffix), { force: true });
+            await record({ claim: { token: require('node:crypto').randomUUID(), until: Date.now() + 90000, percent: 10 } });
+            await catalogue.refresh();
+            const before = (await queue.status()).errors.length;
+            await submit([remoteId, ids[1]]);
+            await until(async () => (await catalogue.snapshot()).shots.find(shot => shot.id === ids[1]).editable);
+            await sleep(2500);
+            assert.equal((await card()).ingestState, 'queued', `Slow ${kind} keeps the Export waiting`);
+            assert.equal((await queue.status()).errors.length, before, 'The other clip exports');
+            // The recorded reason can read like an outage, which otherwise keeps an Export waiting.
+            await record({ error: 'Synthetic: the volume is unavailable' });
+            for (let i = 0; i < 1500 && (await queue.status()).active; i++) await sleep(10);
+            const failed = (await queue.status()).errors.at(-1);
+            assert.deepEqual([failed.id, failed.kind, failed.message], [remoteId, 'sync', `${label} failed: Synthetic: the volume is unavailable`]);
+            await catalogue.refresh();
+            assert.equal((await card()).editable, true, 'The failed clip unlocks');
+            assert.equal((await card()).mediaReadiness.retryTask, kind, 'Retry stays available');
+            assert.ok((await readDigest()).failed.some(item => item.clip === remoteId && item.error === failed.message));
+            r = await review([remoteId]); assert.match(r.clips[0].issue, /Synthetic/, 'A failure recorded before the review still refuses the shot');
+            for (const suffix of removed) await fs.writeFile(join(library, remoteId + '.' + suffix), original.get(remoteId + '.' + suffix));
+            if (kind === 'analysis') await fs.writeFile(claimFile, original.get(remoteId + '.analyzing.json')); else await fs.unlink(claimFile);
+            await catalogue.refresh();
+            await submit([remoteId]); await idle();
+            assert.ok(!(await queue.status()).errors.some(error => error.id === remoteId && error.kind === 'sync'), 'Exporting again clears the error');
+            assert.ok(!(await readDigest()).failed.some(item => item.clip === remoteId));
+        }
         const largeSource=join(root,'large-source.mp4');await fs.writeFile(largeSource,Buffer.alloc(2*1024*1024,37));
         const largeFingerprint=await fingerprints.identify(largeSource,new AbortController().signal);
         assert.equal(await readExportOwner(largeSource),largeFingerprint.value,'Export ownership uses the same sampled fingerprint for large files');

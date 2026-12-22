@@ -96,6 +96,20 @@ function InsightsIndicator({ state }: { state: Exclude<TaskState, 'failed'> }) {
     </span>;
 }
 
+// The loading animation runs only while its card is on screen. Off screen it still costs power,
+// and a card's thumbnail isn't loaded until the card is near the viewport.
+function ThumbnailShimmer() {
+    const shimmer = useRef<HTMLSpanElement>(null);
+    const [visible, setVisible] = useState(false);
+    useEffect(() => {
+        const observer = new IntersectionObserver(entries => setVisible(entries.at(-1)!.isIntersecting));
+        observer.observe(shimmer.current!);
+        return () => observer.disconnect();
+    }, []);
+    return <span ref={shimmer} data-thumbnail-shimmer={visible} aria-hidden="true"
+        className={`absolute inset-0 bg-linear-to-r from-transparent via-white/8 to-transparent bg-[length:200%_100%] ${visible ? 'motion-safe:animate-[thumbnail-shimmer_1.8s_linear_infinite]' : ''}`} />;
+}
+
 export function ShotCard({
     shot, transfer, actions,
     selected,
@@ -242,10 +256,7 @@ export function ShotCard({
                                 className="size-full bg-black object-contain"
                             />
                         ) : shot.thumbnailStatus !== "failed" && !failedImage && !unavailable ? (
-                            <span
-                                aria-hidden="true"
-                                className="absolute inset-0 bg-linear-to-r from-transparent via-white/8 to-transparent bg-[length:200%_100%] motion-safe:animate-[thumbnail-shimmer_1.8s_linear_infinite]"
-                            />
+                            <ThumbnailShimmer />
                         ) : null}
                     </span>
                     {unavailable && <svg role="img" aria-label="Source unavailable" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"

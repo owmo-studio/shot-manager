@@ -8,6 +8,7 @@ import { ingestionSignature } from './processingState';
 export { ingestionSignature } from './processingState';
 import type { ClipAttributes, OptionRemovals, OrganizationAction, TagVocabulary } from "../shared/organization";
 import { organizationKey } from "../shared/organization";
+import { unreadableShot } from '../shared/mediaWarnings';
 import { VIDEO_SAMPLE_SCHEME } from "../shared/shots";
 import type { ShotChange, ShotCollection, ShotDetails, DiscoveryScan, VideoShot, VideoMetadata, VideoFingerprint } from "../shared/shots";
 import type { WorkspaceRestore } from "../shared/shots";
@@ -291,6 +292,12 @@ export class ShotScanner {
         asset.result.shot.thumbnailDigest = shot.thumbnailDigest;
         const signature = ingestionSignature(shot.organization, shot.thumbnailDigest);
         return { shot, embeddedMetadata: asset.result.embeddedMetadata, path: asset.path, fileIdentity: asset.result.fileIdentity, thumbnail, signature };
+    }
+
+    unreadable(id: string) {
+        const shot = this.clips.get(id)?.result.shot;
+        const reason = shot && unreadableShot(shot);
+        return reason ? { filename: shot.filename, reason } : undefined;
     }
 
     async validateIngest(id: string, path: string, identity: string) {

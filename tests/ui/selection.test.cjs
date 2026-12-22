@@ -346,9 +346,9 @@ if (!process.versions.electron) {
             const chooseBrand = async (label) => {
                 await wait(`${brandChoices}.includes(${JSON.stringify(label)})`);
                 await js(`document.querySelector('#options-brand').click()`);
-                await wait(`!document.querySelector('#options-brand-list').hidden`);
+                await wait(`document.querySelector('#options-brand-list')?.hidden===false`);
                 await js(`Array.from(document.querySelectorAll('#options-brand-list [role="option"] button')).find(b=>b.textContent.replace('✓','')===${JSON.stringify(label)}).click()`);
-                await wait(`document.querySelector('#options-brand').textContent===${JSON.stringify(label)}&&document.querySelector('#options-brand-list').hidden`);
+                await wait(`document.querySelector('#options-brand')?.textContent===${JSON.stringify(label)}&&document.querySelector('#options-brand-list')?.hidden`);
             };
             const removeBrand = async (label) => {
                 await chooseBrand(label);
@@ -407,7 +407,7 @@ if (!process.versions.electron) {
             await click('Clear filters');
             assert.equal(await js(`document.querySelector('[aria-label="Search shots"]').value`),'Clip 1','Clearing filters preserves Search');
             await js(`(() => { const input=document.querySelector('[aria-label="Search shots"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,''); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
-            await wait(`document.querySelectorAll('[data-shot-card]').length===6 && document.querySelector('[aria-label="Search shots"]').value===''`);
+            await wait(`document.querySelectorAll('[data-shot-card]').length===6 && document.querySelector('[aria-label="Search shots"]')?.value===''`);
             await push(originals.map((shot, index) => ({ ...shot, organization: { ...shot.organization,
                 brand: index < 2 ? null : 'Example', production: index < 3 ? 'Tour' : 'Build', tags: index < 3 ? ['studio'] : ['outside'],
             } })));
@@ -420,7 +420,7 @@ if (!process.versions.electron) {
                 ? { ...shot, organization: { ...shot.organization, brand: 'Example' } } : shot));
             assert.deepEqual(await selected(), [1], 'An edited clip stays selected in the Unassigned worklist');
             assert.equal(await js(`document.querySelectorAll('[data-shot-card]').length`), 2);
-            await wait(`!document.querySelector('[aria-label="Refresh search and filters"]').disabled`);
+            await wait(`document.querySelector('[aria-label="Refresh search and filters"]')?.disabled===false`);
             await click('Refresh search and filters');
             await wait(`document.querySelectorAll('[data-shot-card]').length===1 && !document.querySelector('[aria-label="Inspect Clip 1.mp4"]')`);
             assert.equal(await reapplyDisabled(), true, 'Reapply dims again after rerunning the query');
@@ -438,10 +438,32 @@ if (!process.versions.electron) {
             await wait(`document.querySelectorAll('[data-shot-card]').length===3 && !!document.querySelector('[aria-label="Remove tags filter studio"]')`);
             await click('Choose filter production');await click('Filter by production: Build');
             await js(`(() => { const select=document.querySelector('[aria-label="Filter by Brand"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,Array.from(select.options).find(o=>o.textContent.startsWith('Unassigned')).value); select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
-            await wait(`document.querySelector('[aria-label="Choose filter tags"]').disabled && document.querySelector('[aria-label="Choose filter production"]').disabled`);
+            await wait(`document.querySelector('[aria-label="Choose filter tags"]')?.disabled && document.querySelector('[aria-label="Choose filter production"]')?.disabled`);
             assert.equal(await js(`document.querySelector('[aria-label="Remove tags filter studio"]').disabled`),false,'An incompatible selection can still be cleared');
             await click('Remove tags filter studio');
             await click('Clear filters');await push(originals);
+            // Series filters between Brand and Production.
+            assert.deepEqual(await js(`Array.from(document.querySelectorAll('[aria-label="Filters"] [aria-label="Filter by Brand"],[aria-label="Filters"] [aria-label^="Choose filter "]')).map(item=>item.getAttribute('aria-label'))`),
+                ['Filter by Brand','Choose filter series','Choose filter production','Choose filter tags','Choose filter status']);
+            await push(originals.map((shot, index) => ({ ...shot, organization: { ...shot.organization, ...(index < 2 ? { series: 'Diaries' } : index < 3 ? { series: 'Workshop' } : {}) } })));
+            await wait(`document.querySelector('[aria-label="Refresh search and filters"]')?.disabled===false`);await click('Refresh search and filters');
+            await click('Choose filter series');await click('Filter by series: Diaries');
+            await wait(`document.querySelectorAll('[data-shot-card]').length===2 && !!document.querySelector('[aria-label="Remove series filter Diaries"]')`);
+            await click('Clear filters');
+            await wait(`document.querySelectorAll('[data-shot-card]').length===6`);
+            // The loading animation runs only on cards in view, and follows the scroll position.
+            const shimmers = `(() => { const pane=document.querySelector('[data-shot-scroll]').getBoundingClientRect();
+                return Array.from(document.querySelectorAll('[data-thumbnail-shimmer]')).map(item=>{ const box=item.getBoundingClientRect();
+                    return { shown:box.bottom>pane.top&&box.top<pane.bottom, running:item.getAnimations().length>0 }; }); })()`;
+            await push(Array.from({ length: 90 }, (_, index) => ({ ...originals[index % 6], id: String(index + 1).padStart(64, '0'), filename: `Clip ${index + 1}.mp4` })));
+            const settled = `(items=>items.length>0&&items.some(item=>item.shown)&&items.every(item=>item.shown===item.running))(${shimmers})`;
+            await wait(settled);
+            const top = await js(shimmers);
+            assert.ok(top.some(item=>!item.shown),'Some loading cards are out of view');
+            await js(`(() => { const pane=document.querySelector('[data-shot-scroll]'); pane.scrollTop=pane.scrollHeight; })()`);
+            await wait(`${settled}&&(${shimmers}).at(-1).running&&!(${shimmers})[0].running`);
+            await js(`document.querySelector('[data-shot-scroll]').scrollTop=0`);
+            await push(originals);
             // The backend chooses a matching copy; the renderer receives one updated record.
             const relocated = { ...structuredClone(originals[0]), filename: "Copied Clip.mp4", filePath: "/synthetic/B/copy.mp4" };
             await push([relocated, ...originals.slice(1)]);
@@ -459,7 +481,7 @@ if (!process.versions.electron) {
                 ),
             );
             await inspect(1);
-            await wait(`document.querySelector('[aria-label="Notes"]').value==='Original clip note'`);
+            await wait(`document.querySelector('[aria-label="Notes"]')?.value==='Original clip note'`);
             await push(
                 collection.shots.map((shot, index) =>
                     index === 0 ? { ...shot, filename: "Renamed.mp4", relativePath: "renamed.mp4" } : shot,
@@ -482,7 +504,7 @@ if (!process.versions.electron) {
             await push([samePathReplacement, ...collection.shots.slice(1)]);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "][aria-pressed="true"]').length===0`);
             await click("Inspect Renamed.mp4");
-            await wait(`document.querySelector('[aria-label="Notes"]').value===''`);
+            await wait(`document.querySelector('[aria-label="Notes"]')?.value===''`);
             assert.equal(
                 await js(`document.querySelector('[aria-label="Notes"]').value`),
                 "",
@@ -491,7 +513,7 @@ if (!process.versions.electron) {
             await push(originals);
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "]').length===6`);
             await wait(
-                `document.querySelector('[aria-label="Library location"]').textContent.includes('Library Not Configured')`,
+                `document.querySelector('[aria-label="Library location"]')?.textContent.includes('Library Not Configured')`,
             );
             await click("Configuration");
             await wait(`!!document.querySelector('dialog[open] #options-brand')`);
@@ -637,7 +659,7 @@ if (!process.versions.electron) {
                 `Array.from(document.querySelectorAll('dialog button')).find(b=>b.textContent==='Set Library Location').click()`,
             );
             await wait(
-                `document.querySelector('[aria-label="Configured Library location"]').textContent==='/synthetic/library'`,
+                `document.querySelector('[aria-label="Configured Library location"]')?.textContent==='/synthetic/library'`,
             );
             assert.equal(configuration.libraryPath, null, "Picker only stages the location");
             assert.equal(await js(`document.querySelector('[aria-label="Save configuration"]').disabled`), false);
@@ -735,14 +757,14 @@ if (!process.versions.electron) {
             assert.deepEqual(await selected(), [5]);
             window.setSize(1400, 1080);
             await wait(
-                `document.querySelector('button[aria-label="Inspect Clip 4.mp4"]').getBoundingClientRect().top>document.querySelector('button[aria-label="Inspect Clip 5.mp4"]').getBoundingClientRect().top+8`,
+                `document.querySelector('button[aria-label="Inspect Clip 4.mp4"]')?.getBoundingClientRect().top>document.querySelector('button[aria-label="Inspect Clip 5.mp4"]')?.getBoundingClientRect().top+8`,
             );
             await arrow("Down");
             assert.deepEqual(await selected(), [4]);
             await arrow("Up");
             assert.deepEqual(await selected(), [6]);
             window.setSize(1400, 560);
-            await wait(`document.querySelector('[data-shot-scroll]').clientHeight<500`);
+            await wait(`document.querySelector('[data-shot-scroll]')?.clientHeight<500`);
             await inspect(4);
             await arrow("Down");
             assert.deepEqual(await selected(), [3]);
@@ -771,7 +793,7 @@ if (!process.versions.electron) {
             );
             window.setSize(1800, 1118);
             await wait(
-                `Math.abs(document.querySelector('button[aria-label="Inspect Clip 4.mp4"]').getBoundingClientRect().top-document.querySelector('button[aria-label="Inspect Clip 5.mp4"]').getBoundingClientRect().top)<8`,
+                `Math.abs(document.querySelector('button[aria-label="Inspect Clip 4.mp4"]')?.getBoundingClientRect().top-document.querySelector('button[aria-label="Inspect Clip 5.mp4"]')?.getBoundingClientRect().top)<8`,
             );
             await inspect(1);
             await js(`document.querySelector('button[aria-label="Inspect Clip 1.mp4"]').focus()`);
@@ -901,7 +923,7 @@ if (!process.versions.electron) {
             assert.equal(await js(`document.querySelector('button[aria-label="Inspect Clip 1.mp4"]').disabled`), false, 'Locked metadata does not block selecting a clip for Eject');
             await push(collection.shots.map((shot) => ({ ...shot, editable: true })));
             await push(collection.shots.filter((shot) => shot.filename !== "Clip 1.mp4"));
-            await wait(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()==='5 shots total'`);
+            await wait(`document.querySelector('[aria-label="Shot selection summary"]')?.textContent.trim()==='5 shots total'`);
             assert.deepEqual(await selected(), []);
             await inspect(2);
             await inspect(3, {metaKey:true});
@@ -917,7 +939,7 @@ if (!process.versions.electron) {
             await wait(`!!document.querySelector('#eject-title')`);
             await click("Confirm eject shots");
             await wait(`document.querySelectorAll('button[aria-label^="Inspect "]').length===3`);
-            await wait(`document.querySelector('[aria-label="Shot selection summary"]').textContent.trim()==='3 shots total'`);
+            await wait(`document.querySelector('[aria-label="Shot selection summary"]')?.textContent.trim()==='3 shots total'`);
             assert.deepEqual(await selected(), []);
             assert.equal(
                 await js(
@@ -964,7 +986,7 @@ if (!process.versions.electron) {
                 );
             };
             await inspect(4);
-            await wait(`!document.querySelector('button[aria-label="Production selection"]').disabled`);
+            await wait(`document.querySelector('button[aria-label="Production selection"]')?.disabled===false`);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-brand-row] [data-attribute-field]')).map(e=>e.dataset.attributeField)`), ['brand', 'series', 'production']);
             assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-clip-grouping] > div')).map(row=>Array.from(row.querySelectorAll(':scope > [data-attribute-field]')).map(e=>e.dataset.attributeField))`),
                 [['sequence', 'shot', 'take'], ['role', 'camera', 'rank']], 'Rows read Sequence, Shot, Take, then Role, Camera, Rank');
@@ -1043,10 +1065,10 @@ if (!process.versions.electron) {
 
             const initialPreview = await js(`(() => { const image=document.querySelector('#clip-inspector .preview-image').getBoundingClientRect(); return {width:image.width,height:image.height}; })()`);
             await js(`document.querySelector('[aria-label="Resize shot inspector"]').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true,cancelable:true}))`);
-            await wait(`document.querySelector('#clip-inspector .preview-image').getBoundingClientRect().height>${initialPreview.height + 100}`);
+            await wait(`document.querySelector('#clip-inspector .preview-image')?.getBoundingClientRect().height>${initialPreview.height + 100}`);
             assert.ok(await js(`document.querySelector('#clip-inspector .preview-image').getBoundingClientRect().width>${initialPreview.width + 100}`), "Expanding the inspector enlarges the video image in both dimensions");
             await js(`document.querySelector('[aria-label="Resize shot inspector"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true,cancelable:true}))`);
-            await wait(`Math.abs(document.querySelector('#clip-inspector .preview-image').getBoundingClientRect().width-${initialPreview.width})<1`);
+            await wait(`Math.abs(document.querySelector('#clip-inspector .preview-image')?.getBoundingClientRect().width-${initialPreview.width})<1`);
             await js(`document.querySelector('#clip-inspector-content').scrollTop=0`);
             await checkAttributeFit();
 
@@ -1177,7 +1199,7 @@ if (!process.versions.electron) {
             await fill("Tags", "");
             await fill("Notes", "Review the final take");
             await wait(
-                `document.querySelector('[aria-label="Notes"]').value==='Review the final take'&&!Array.from(document.querySelectorAll('[role="status"]')).some(node=>node.textContent==='Saving…')`,
+                `document.querySelector('[aria-label="Notes"]')?.value==='Review the final take'&&!Array.from(document.querySelectorAll('[role="status"]')).some(node=>node.textContent==='Saving…')`,
             );
             assert.equal(
                 collection.shots.find((shot) => shot.filename === "Clip 4.mp4").organization.notes,
@@ -1204,7 +1226,7 @@ if (!process.versions.electron) {
             await click('Production selection');
             await wait(`Array.from(document.querySelectorAll('[aria-label="Production suggestions"] [role="option"]'), el => el.textContent).includes('Alpha Production1')`);
             assert.ok(await js(`Array.from(document.querySelectorAll('[aria-label="Production suggestions"] [role="option"]'), el => el.textContent).includes('beta1')`));
-            await wait(`document.querySelector('[aria-label="Tags"]').placeholder==='Mixed'`);
+            await wait(`document.querySelector('[aria-label="Tags"]')?.placeholder==='Mixed'`);
             assert.equal(await js(`!!document.querySelector('[data-field="tags"][data-tag]')`), false);
             await js(`document.querySelector('[aria-label="Tags"]').focus()`);
             assert.equal(await js(`document.querySelector('[data-tag="music/rock"] > span:nth-child(2)').textContent`), '1');
@@ -1278,13 +1300,13 @@ if (!process.versions.electron) {
             await fill("Scene", "Friends arriving at the studio.");
             await js(`document.activeElement?.blur()`);
             await push(collection.shots.map(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)?{...shot,organization:{...shot.organization,sequence: '', take: null, shot:shot.filename==='Clip 4.mp4'?'TH01':'TH02',camera:shot.filename==='Clip 4.mp4'?'A':'B',rank:shot.filename==='Clip 4.mp4'?'preferred':'approved',...(shot.filename==='Clip 4.mp4'?{keyAudio:'dialogue'}:{})}}:shot));
-            await wait(`document.querySelector('[aria-label="Shot"]').placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]').value==='mixed'&&document.querySelector('[aria-label="Rank"]').value==='mixed'`);
+            await wait(`document.querySelector('[aria-label="Shot"]')?.placeholder==='Mixed'&&document.querySelector('[aria-label="Camera"]')?.value==='mixed'&&document.querySelector('[aria-label="Rank"]')?.value==='mixed'`);
             assert.equal(await js(`document.querySelector('[aria-label="Key audio"]').dataset.keyAudio`), 'mixed', 'A mixed key audio selection shows as mixed');
             await click('Key audio');
             await wait(`!!document.querySelector('[aria-label="Key audio: Dialogue"]')`);
             assert.equal(await js(`document.querySelector('[aria-label="Key audio: Dialogue"]').textContent`), 'Dialogue (1)', 'Mixed choices count their clips');
             await click('Key audio: Music');
-            await wait(`document.querySelector('[aria-label="Key audio"]').dataset.keyAudio==='music'&&!document.querySelector('[aria-label="Key audio: Music"]')`);
+            await wait(`document.querySelector('[aria-label="Key audio"]')?.dataset.keyAudio==='music'&&!document.querySelector('[aria-label="Key audio: Music"]')`);
             assert.ok(collection.shots.filter(shot=>['Clip 4.mp4','Clip 5.mp4'].includes(shot.filename)).every(shot=>shot.organization.keyAudio==='music'),'Key audio applies to the full selection');
             for (const label of ['Camera', 'Rank']) {
                 assert.equal(await js(`document.querySelector('[aria-label="${label}"] option:checked').textContent`), 'Mixed');
@@ -1344,7 +1366,7 @@ if (!process.versions.electron) {
             );
             await click("Clear selected shot information");
             await wait(
-                `document.querySelector('#clear-organization-description').textContent.includes('2 shots')`,
+                `document.querySelector('#clear-organization-description')?.textContent.includes('2 shots')`,
             );
             assert.equal(
                 await js(`document.querySelector('#clear-organization-description').textContent.trim()`),
@@ -1366,7 +1388,7 @@ if (!process.versions.electron) {
             await click("Confirm clear shot information");
             await wait(`!document.querySelector('#clear-organization-title')`);
             await wait(
-                `document.querySelectorAll('#clip-inspector [data-tag]').length===0&&document.querySelector('[aria-label="Notes"]').value===''`,
+                `document.querySelectorAll('#clip-inspector [data-tag]').length===0&&document.querySelector('[aria-label="Notes"]')?.value===''`,
             );
             assert.equal(await js(`document.querySelectorAll('[data-shot-card]').length`), 3);
             assert.deepEqual(await selected(), [4, 5]);

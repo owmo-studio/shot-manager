@@ -70,8 +70,8 @@ const { tmpdir } = require('node:os');
         const csv = resolveFormatter.manifest([formatted], '/export');
         const header = csv.split('\r\n')[0].split(',');
         assert.deepEqual(header.slice(-4), ['Rank', 'Role', 'Notes', 'Tags']);
-        // The layout before Role also named Brand Identity and Production Project.
-        const beforeRole = csv.split('\r\n').map((line, row) => line.split(',').filter((_, index) => index !== header.indexOf('Role'))
+        // The layout before Role had no Series or Key audio, and named Brand Identity and Production Project.
+        const beforeRole = csv.split('\r\n').map((line, row) => line.split(',').filter((_, index) => !['Role', 'Series', 'Key audio'].includes(header[index]))
             .map(cell => row === 0 && cell === 'Brand' ? 'Identity' : row === 0 && cell === 'Production' ? 'Project' : cell).join(',')).join('\r\n');
         const other = resolveFormatter.clip({ ...metadata(b, {}) }, 'mp4');
         const combined = resolveFormatter.manifest([other], '/export', beforeRole).split('\r\n');

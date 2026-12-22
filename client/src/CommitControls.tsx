@@ -9,6 +9,7 @@ import { ErrorDialog } from "./ErrorDialog";
 import { CommitReviewDialog } from "./CommitReviewDialog";
 import { PreparingBackdrop } from "./PreparingBackdrop";
 import { hasPendingCommit } from "./clipState";
+import { unreadableShot } from "../../shared/mediaWarnings";
 import { WorkActivity } from "./WorkActivity";
 
 export function CommitControls({
@@ -45,7 +46,9 @@ export function CommitControls({
         (shot) => mode === "library" ? shot.ingestState === "changes-pending" : shot.ingestState !== "synced" && !hasPendingCommit(shot),
     );
     const syncedCandidates = mode === 'import' ? scope.filter(shot => shot.ingestState === 'synced' && shot.editable) : [];
-    const blocked = candidates.filter(
+    // Unreadable shots are listed as skipped in the review. They only stop Commit when nothing else is left.
+    const readable = mode === 'import' ? candidates.filter(shot => !unreadableShot(shot)) : candidates;
+    const blocked = readable.filter(
         (shot) => !shot.editable || mode === "import" && (!shot.available || !shot.hasThumbnail || shot.thumbnailStatus !== "ready"),
     ).length;
 
@@ -146,7 +149,7 @@ export function CommitControls({
                             refreshing ||
                             !status.libraryPath ||
                             checkingLibrary ||
-                            (!candidates.length && !syncedCandidates.length) ||
+                            (!readable.length && !syncedCandidates.length) ||
                             blocked > 0
                         }
                         title={
@@ -154,6 +157,8 @@ export function CommitControls({
                                 ? "Set a Library location in Configuration"
                                 : blocked
                                   ? "Each shot needs an available source and a ready thumbnail"
+                                  : candidates.length && !readable.length && !syncedCandidates.length
+                                    ? "These shots can't be read. Session diagnostics has the details"
                                   : selected && !candidates.length && !syncedCandidates.length
                                     ? "No selected shots need committing"
                                     : selected ? "Commit eligible selected shots" : "Commit eligible visible shots"

@@ -19,6 +19,8 @@ export interface IngestReview {
     proxyPreparation?: boolean;
     metadataOnly?: boolean;
     libraryEdits?: boolean;
+    // Shots that cannot be read. Commit leaves them in Import and records why.
+    skipped?: { id: string; filename: string }[];
     clips: { id: string; filename: string; bytes: number; mode: 'new' | 'replace' | 'synced'; proxyReady: boolean; files: { from: string; to: string }[] }[];
 }
 
