@@ -34,6 +34,8 @@ export const visualFileName = (id: string, root: '' | 'Context/' = 'Context/') =
 const containerSection = 'Container and stream metadata';
 // A pause this long ends a sentence even without closing punctuation.
 const sentencePauseMs = 2000;
+// Two tracks of one clip share a clock, so the same words on both fall within this of each other.
+const sameMomentMs = 1500;
 const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
 // An angle's line matches the primary when this share of its words appears in the primary's wording.
 const matchThreshold = 0.6;
@@ -178,7 +180,7 @@ const conventions = {
         'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
         'Each description runs from its sampled view to the next description or the clip end. The picture is sampled again when it changes and at least every 15 s, and consecutive samples that describe the same view with the same shotType are merged into one span, keeping the first description and frame; consecutive unusable samples always merge. So a long span means the view held, not that nothing happened: action within it, such as someone demonstrating something to a locked-off camera, may not be described, so check its dialogue. A new span starts whenever the shotType changes. When two different views fall in the same second, the sampler keeps only the longer one, so a span may cover a brief view that was not described.',
     keyAudio: 'attributes.keyAudio marks the audio a person chose as a source of context for its take: dialogue is speech to transcribe and build the script from; music says the clip has a music track to use: an instrument, music equipment or a music mix to listen to for timing, beats and what is being played or demonstrated. null means not key audio. Each take\'s keyAudio lists its dialogue and music clips by fingerprint; any number of clips can be key. When a take lists key audio, derive context from every key clip. Take the transcript and script from its dialogue clips, or, when it has none, from the primary angle as described under dialogue. Music says only that the clip has a music track to use. It never removes words: a music clip is transcribed like any other, and its lines are in dialogue or angleDifferences under its angle. They may be speech or lyrics, so judge them by their wording. In a take with key audio, the audio of other clips is safe to ignore unless their notes say otherwise: it usually repeats a key clip\'s sound from a worse position. When a take lists none, use the primary angle\'s dialogue as described under dialogue.',
-    audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. audio.tracks lists what every channel of every stream holds, numbered from 1 across the clip as a camera numbers its tracks: speech; copy, the same recording as the track in copyOf, usually a safety track at another level (peakDb gives each track\'s peak); sound, anything else that is audible, such as music or room tone; or silent. Speech wins when a track has both, and singing can count as speech. audio.analysed is the stream and channel of the main transcript. Other tracks with speech were transcribed too, as transcribed says. Their lines are in the take with track, the number of the track they were heard on, but only where their wording differs from the main transcript, so two microphones in one room list each line once. A line without track is from the main transcript. When tracks is null, the clip was analysed before Shot Manager 0.23 and only audio.analysed was checked: speech on its other tracks would be missing, so say so if it matters.',
+    audio: 'audio.streams lists every audio stream in the original, with selector as an FFmpeg stream specifier. audio.tracks lists what every channel of every stream holds, numbered from 1 across the clip as a camera numbers its tracks (stream and channel count from 0, as in FFmpeg): speech; copy, the same recording as the track in copyOf, usually a safety track at another level (peakDb gives each track\'s peak); sound, anything else that is audible, such as music or room tone; or silent. Speech wins when a track has both, and singing can count as speech. audio.analysed is the stream and channel of the main transcript. Other tracks with speech were transcribed too, as transcribed says. Their lines are in the take with track, the number of the track they were heard on, but only where their wording differs from what is already listed at that moment, so two microphones in one room list each line once. A line without track is from the main transcript. When tracks is null, the clip was analysed before Shot Manager 0.23 and only audio.analysed was checked: speech on its other tracks would be missing, so say so if it matters.',
     transcripts: "Context/Transcripts/<fingerprint>.json is the complete recognizer output for the analysed audio, in milliseconds from the clip's first frame. When recipe is whisperx-small.en-v1, recognition.segments lists each segment's startMs, endMs and text, and its words, each with startMs and endMs from forced alignment to the audio and a score from 0 to 1 for how well it aligned. Cut on these word boundaries. A word far longer than its length suggests, such as a 3 s \"okay\", probably includes silence or noise on one side; the digest's sentence times already allow for this. A word with null times could not be aligned, often a number, and sits between its neighbours. Clips transcribed before Shot Manager 0.15 have recipe small.en-dtw-v1, the whisper.cpp output: each token has one t_dtw time in 10 ms units (t_dtw × 10 is milliseconds) that falls roughly within its word, often late, with no word end times, so leave a margin when cutting on them. Bracketed tokens such as [_BEG_] are recognizer markers, not speech. otherTracks, when present, holds the same kind of result for each other track that was transcribed, in full, with its track number.",
     metadataScope: 'Written attributes (notes, tags, scene and other free text) describe only their own clip, shot or take. Tags are search terms, most of them suggested by analysis from the dialogue and picture: use them to find clips, not as the shooter\'s intent or a clip\'s role. A note may name another angle of the same take by its Camera, such as "camera audio failed, use W for dialogue", but never points beyond its take. The only relationships between clips are recording date and time, the brand, series and production they belong to, and the sequence, shot, take and camera grouping.',
     hierarchy: 'Footage belongs to Brand → Series → Production → Sequence → Shot → Take. attributes.brand, attributes.series and attributes.production name them for each clip. Only Brand is guaranteed to be set: series and production may be null, so handle both. brands gives each Brand its key, its name in lowercase letters and digits joined by hyphens, which names its files and folders elsewhere and always matches the name. series and productions give each a slug, lowercase letters and digits joined by hyphens, for folder names, and brands, every Brand it belongs to, which may be several or none. A production also gives the Series it belongs to, or null when that is not known. These cover every name the clips use. A sequence is a run of events across shots within a production, such as building something and then using it; an empty sequence means none was set.',
@@ -222,7 +224,7 @@ export function audioTimeReferenceMs(sections: EmbeddedMetadata[]): number | nul
     return Number.isSafeInteger(reference) && reference >= 0 && Number.isSafeInteger(rate) && rate > 0 ? reference * 1000 / rate : null;
 }
 
-export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): DigestAudioStream[] | null {
+export function audioStreams(sections: EmbeddedMetadata[], analysed: string[]): DigestAudioStream[] | null {
     const section = sections.find(item => item.label === containerSection && item.format === 'json');
     if (!section) return null;
     let streams: unknown;
@@ -233,7 +235,7 @@ export function audioStreams(sections: EmbeddedMetadata[], analysed: boolean): D
     return streams.filter(stream => stream?.codec_type === 'audio').map((stream, position) => ({
         index: Number(stream.index), selector: `0:a:${position}`, codec: text(stream.codec_name), channels: count(stream.channels),
         channelLayout: text(stream.channel_layout), sampleRateHz: count(stream.sample_rate), title: text(stream.tags?.title),
-        analysed: analysed && position === 0,
+        analysed: analysed.includes(`0:a:${position}`),
     }));
 }
 
@@ -252,6 +254,19 @@ function sentences(cues: { startMs: number; endMs: number; text: string }[]) {
 // Sentences from the aligned subtitle cues, plus the recognizer's bracketed annotations
 // such as [laughs]. Silence markers are dropped. Subtitle files are filtered separately.
 export function dialogueLines(transcript: TranscriptResult, id: string): DigestLine[] {
+    const lines = recognizedLines(transcript, id);
+    // Two microphones in one room pick up the same words, so another track adds only what was not already
+    // heard at that moment. Comparing by time as well keeps a second person's "yes" when both say it.
+    for (const { track, recognition } of transcript.otherTracks ?? []) {
+        const known = [...lines];
+        for (const line of recognizedLines({ ...transcript, recognition, outcome: 'speech', otherTracks: undefined }, id)) {
+            const near = known.filter(other => other.startMs <= line.endMs + sameMomentMs && other.endMs >= line.startMs - sameMomentMs);
+            if (!matcher(near)(line).same) lines.push({ ...line, track });
+        }
+    }
+    return lines.sort((a, b) => a.startMs - b.startMs);
+}
+function recognizedLines(transcript: TranscriptResult, id: string): DigestLine[] {
     // WhisperX sentences end with their last word. whisper.cpp has no word ends, so its sentences keep the subtitle tail.
     const lines = sentences(validateTranscript(transcript, id).map(cue => ({ startMs: cue.start, endMs: cue.wordEnd ?? cue.end, text: cue.text })));
     for (const segment of transcriptSegments(transcript)) {
@@ -272,7 +287,8 @@ export function transcriptLines(transcript: TranscriptResult, id: string): Trans
     const words = transcriptWords(transcript);
     let next = 0;
     return dialogueLines(transcript, id).map(line => {
-        if (line.nonSpeech) return { startMs: line.startMs, text: line.text, nonSpeech: true as const };
+        if (line.nonSpeech) return { startMs: line.startMs, text: line.text, nonSpeech: true as const, ...(line.track ? { track: line.track } : {}) };
+        if (line.track) return { startMs: line.startMs, text: line.text, track: line.track };
         const matched: NonNullable<TranscriptLine['words']> = [];
         let position = next;
         for (const text of line.text.split(/\s+/u).filter(Boolean)) {
@@ -348,7 +364,8 @@ export function digestClip(input: { metadata: LibraryMetadata; insights: Insight
             resolution: { width: video.resolution.displayWidth ?? video.resolution.width, height: video.resolution.displayHeight ?? video.resolution.height },
         },
         time: { startTimecode, timecodeRate: timing?.timecodeRate ?? null, dropFrame: startTimecode ? startTimecode.includes(';') : null },
-        audio: { analysed: insights.audio ? { stream: insights.audio.stream, channel: insights.audio.channel } : null, streams: input.streams },
+        audio: { analysed: insights.audio ? { stream: insights.audio.stream, channel: insights.audio.channel } : null, streams: input.streams,
+            tracks: insights.audioTracks?.map(({ track, stream, channel, holds, copyOf, peakDb, transcribed }) => ({ track, stream, channel, holds, copyOf, peakDb, transcribed })) ?? null },
         analysis: { status: insights.status, dialogue: insights.dialogue?.result?.outcome ?? null, warnings: [...insights.warnings] },
         paths: input.paths,
         warnings: input.warnings,

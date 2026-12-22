@@ -568,7 +568,7 @@ export class LibrarySync {
                             await removeExportFile(review.destination.path, name, identity, writeGuard, review.destination);
                             delete frames.files[name];
                         }
-                        const streams = embedded ? audioStreams(embedded, !!insights.report.audio) : null;
+                        const streams = embedded ? audioStreams(embedded, insights.report.audioTracks?.filter(track => track.transcribed).map(track => track.stream) ?? (insights.report.audio ? [insights.report.audio.stream] : [])) : null;
                         if (!timing) warnings.push('Start timecode is unknown because the exported source could not be inspected.');
                         else if (timing.unresolvedTimecode) warnings.push('Start timecode is unknown because the source declares timecode that could not be resolved.');
                         if (full && cues.length && !srt) warnings.push('No subtitle file was written because the start timecode is unknown.');

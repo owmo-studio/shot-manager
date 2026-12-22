@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { extractFrames, visualSamplingMethod, type SampleSpan } from './visualSampling';
 import { inspectProxySource } from './proxyMedia';
-import { emptyTranscript, extractPictureAudio, packetPictureInterval, recognizeAudio, validateTranscript, whisperxRecipe,
-    type TranscriptResult, type WhisperXWorker } from './transcript';
+import { channelName, emptyTranscript, extractPictureAudio, extractStreams, labelTracks, packetPictureInterval, recognizeAudio, validateTranscript, whisperxRecipe,
+    type AudioTrack, type TranscriptResult, type WhisperXRecognition, type WhisperXWorker } from './transcript';
 import { TranscriptAnalyzer, visionModel } from './transcriptAnalysis';
 import { tagJudgeVersion, validTagSelection, type Evidence, type Synthesis } from './tagJudge';
 import { closeReadOnly } from './fileHandles';
@@ -52,7 +52,9 @@ function validVisualFrames(result: VisualResult | undefined, durationMs: number,
 
 interface Stage<T> { status: 'complete' | 'failed'; model: string; result?: T; warnings?: string[]; error?: string }
 export interface Insights {
-    version: 1; recipe: string; fingerprint: string; proxyIdentity: string; durationMs: number; audio?: { stream: '0:a:0'; channel: 'left'; sampleRateHz: number };
+    version: 1; recipe: string; fingerprint: string; proxyIdentity: string; durationMs: number; audio?: { stream: string; channel: string; sampleRateHz: number };
+    // What every track holds. Absent in analyses before 0.23, and when the check could not run.
+    audioTracks?: (AudioTrack & { transcribed: boolean })[];
     timebase: 'milliseconds-from-first-picture'; status: 'partial' | 'complete' | 'complete-with-warnings';
     dialogue?: Stage<{ outcome: 'speech' | 'no-spoken-dialogue' | 'no-audio-stream'; cues: { startMs: number; endMs: number; text: string }[] }>;
     sounds?: Stage<{ outcome: 'findings' | 'no-findings' | 'no-audio-stream'; windows: SoundWindow[] }>;
@@ -112,7 +114,7 @@ export async function analyzeShot(options: {
     const report: Insights = previous?.version === 1 && previous.recipe === analysisRecipe && previous.fingerprint === id &&
         previous.proxyIdentity === identity ? previous : { version: 1, recipe: analysisRecipe, fingerprint: id, proxyIdentity: identity,
             durationMs, timebase: 'milliseconds-from-first-picture', status: 'partial', warnings: [] };
-    if (source.hasAudio) report.audio = {stream:'0:a:0', channel:'left', sampleRateHz:source.audioRate};
+    if (source.hasAudio) report.audio ??= {stream:'0:a:0', channel:'left', sampleRateHz:source.audioRate};
     const visualRecipe = analyzer.modelIdentity(visionModel);
     const textRecipe = analyzer.modelIdentity('qwen3:4b-instruct');
     // An already finished legacy shot remains exportable. When actually resuming
@@ -133,16 +135,33 @@ export async function analyzeShot(options: {
     const checkpoint = () => publish('insights', report);
     const message = (error: unknown) => error instanceof Error ? error.message : String(error);
     const failure = (model: string, error: unknown) => { signal.throwIfAborted(); return { status: 'failed' as const, model, error: message(error) }; };
-    let audioError: unknown, frameError: unknown;
+    const streamRate = (track: { stream: string }) => source.audioStreams[Number(track.stream.split(':')[2])]?.rate;
+    let frameError: unknown;
     let samples: Awaited<ReturnType<typeof extractFrames>> = {frames:[], warnings:[]};
-    const wav = join(scratch, 'left.wav');
+    const trackWarnings: string[] = [];
+    // The main transcript comes from track 1, as before, unless only another track has speech.
+    // Every other track with speech of its own is transcribed too. A safety copy is not.
+    let main: Pick<AudioTrack, 'track' | 'stream' | 'channel'> = { track: 1, stream: '0:a:0', channel: 0 };
+    let others: AudioTrack[] = [];
     const needsSpeech = report.dialogue?.status !== 'complete' || !options.transcript;
     progress(2, 'Extracting media');
     if (source.hasAudio && needsSpeech) {
+        delete report.audioTracks;
+        const wavs = source.audioStreams.map((_, stream) => join(scratch, `stream-${stream}.wav`));
         try {
-            if (!Number.isSafeInteger(source.audioRate) || source.audioRate <= 0) throw new Error('Unknown proxy audio sample rate.');
-            await extractPictureAudio(input, wav, timing.pictureStart, Math.round(duration * source.audioRate), signal, source.audioRate, true);
-        } catch (error) { audioError = error; signal.throwIfAborted(); }
+            await extractStreams(input, wavs, timing.pictureStart, duration, signal);
+            progress(8, 'Checking audio tracks');
+            const tracks = await labelTracks(wavs, source.audioStreams.reduce((sum, stream) => sum + stream.channels, 0), join(scratch, 'tracks.json'), options.whisperx, signal);
+            const speech = tracks.filter(track => track.holds === 'speech');
+            main = speech.find(track => track.track === 1) ?? speech[0] ?? tracks[0];
+            others = speech.filter(track => track.track !== main.track);
+            report.audioTracks = tracks.map(track => ({ ...track, transcribed: track.track === main.track || others.includes(track) }));
+        } catch (error) {
+            // Never lose the main transcript to this check.
+            signal.throwIfAborted();
+            trackWarnings.push('Only audio track 1 was checked for speech, because the check of every track failed: ' + message(error));
+        } finally { await Promise.all(wavs.map(path => rm(path, { force: true }))); }
+        report.audio = { stream: main.stream, channel: channelName(main.channel), sampleRateHz: streamRate(main) };
     }
     if (report.visual?.status !== 'complete') {
         try { samples = await extractFrames(input, scratch, duration, timing.pictureStart, signal); }
@@ -152,14 +171,35 @@ export async function analyzeShot(options: {
         progress(15, 'Transcribing dialogue');
         const model = whisperxRecipe;
         try {
-            if (audioError) throw audioError;
             const transcript = emptyTranscript(id, durationMs);
-            if (source.hasAudio) {
-                const mono16 = join(scratch, 'whisper.wav');
+            const recognize = async (track: typeof main, result: TranscriptResult) => {
+                const rate = streamRate(track);
+                if (!Number.isSafeInteger(rate) || rate <= 0) throw new Error('Unknown proxy audio sample rate.');
+                const wav = join(scratch, `track-${track.track}.wav`), mono16 = join(scratch, `track-${track.track}-16k.wav`);
+                await extractPictureAudio(input, wav, timing.pictureStart, Math.round(duration * rate), signal, rate, true, track);
                 await execute('ffmpeg', ['-nostdin','-v','error','-n','-i',wav,'-ar','16000','-c:a','pcm_s16le',mono16], {signal});
-                await recognizeAudio(mono16, transcript, join(scratch,'recognition.json'), options.whisperx, signal);
+                await rm(wav);
+                try { await recognizeAudio(mono16, result, join(scratch, `recognition-${track.track}.json`), options.whisperx, signal); }
+                finally { await rm(mono16, { force: true }); }
+            };
+            if (source.hasAudio) {
+                transcript.stream = main.stream;
+                if (main.channel) transcript.channel = main.channel;
+                await recognize(main, transcript);
+                for (const [index, track] of others.entries()) {
+                    progress(15 + Math.round(35 * (index + 1) / (others.length + 1)), `Transcribing dialogue on track ${track.track}`);
+                    const result = emptyTranscript(id, durationMs);
+                    try { await recognize(track, result); } catch (error) {
+                        // The main transcript stands on its own, so a problem track is reported rather than holding the shot.
+                        signal.throwIfAborted();
+                        trackWarnings.push(`Track ${track.track} has speech that could not be transcribed: ${message(error)}`);
+                        report.audioTracks!.find(item => item.track === track.track)!.transcribed = false;
+                        continue;
+                    }
+                    if (result.outcome === 'speech') (transcript.otherTracks ??= []).push({ track: track.track, stream: track.stream, channel: track.channel, recognition: result.recognition as WhisperXRecognition });
+                }
             }
-            const warnings: string[] = [];
+            const warnings = [...trackWarnings];
             const cues = validateTranscript(transcript, id, warnings).map(cue => ({ startMs: cue.start, endMs: cue.end, text: cue.text }));
             await publish('transcript', transcript);
             report.dialogue = { status: 'complete', model, ...(warnings.length ? {warnings} : {}), result: {outcome: !source.hasAudio ? 'no-audio-stream' : cues.length ? 'speech' : 'no-spoken-dialogue', cues} };
