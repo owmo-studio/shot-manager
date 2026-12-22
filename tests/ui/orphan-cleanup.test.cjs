@@ -13,13 +13,14 @@ if (!process.versions.electron) {
         for (const name of [sourceName, thumbnailName]) fs.writeFileSync(join(root, 'library', name), 'abandoned fixture');
         const env = { ...process.env, SHOT_MANAGER_ORPHAN_TEST_ROOT: root };
         delete env.ELECTRON_RUN_AS_NODE;
-        const run = require('node:child_process').spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 30000 });
+        const run = require('node:child_process').spawnSync(require('../background.cjs').electronPath(), [__filename], { env, stdio: 'inherit', timeout: 30000 });
         if (run.error) console.error(run.error);
         if (run.status !== 0 || !fs.existsSync(join(root, 'validated'))) process.exitCode = 1;
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 } else {
     const assert = require('node:assert/strict');
     const electron = require('electron');
+    require('../background.cjs').runInBackground(require('electron'));
     const { app, Menu } = electron;
     const root = process.env.SHOT_MANAGER_ORPHAN_TEST_ROOT;
     if (!root) throw new Error('Missing isolated test directory');

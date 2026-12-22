@@ -32,13 +32,14 @@ if (!process.versions.electron) {
         const env={...process.env,SHOT_MANAGER_PACKAGE_CHECK_ROOT:root,SHOT_MANAGER_PACKAGE_CHECK_BUNDLE:bundle,...require('./worker-fixture.cjs').workerEnv(root, '/usr/bin:/bin:/usr/sbin:/sbin')};
         delete env.SHOT_MANAGER_WHISPERX_HOME;
         delete env.ELECTRON_RUN_AS_NODE; env.ELECTRON_RENDERER_URL='about:blank';
-        const result=spawnSync(require('electron'),[__filename],{env,stdio:'inherit',timeout:checkTimeout + 5000});
+        const result=spawnSync(require('./background.cjs').electronPath(),[__filename],{env,stdio:'inherit',timeout:checkTimeout + 5000});
         if(result.error)console.error(result.error);
         if(result.status!==0 || !fs.existsSync(join(root,'validated')))process.exitCode=1;
     } finally { fs.rmSync(root,{recursive:true,force:true}); }
 } else {
     const assert=require('node:assert/strict');
     const electron=require('electron'),{app}=electron;
+    require('./background.cjs').runInBackground(require('electron'));
     const root=process.env.SHOT_MANAGER_PACKAGE_CHECK_ROOT;
     if(!root)throw new Error('Missing isolated test profile');
     const resources=join(process.env.SHOT_MANAGER_PACKAGE_CHECK_BUNDLE,'Contents','Resources');
@@ -252,7 +253,8 @@ if (!process.versions.electron) {
             const alternatives = await js(`Array.from(document.querySelectorAll('${setupDialog} code'), node => node.textContent)`);
             assert.deepEqual(alternatives.slice(0,2), commands);
             assert.deepEqual(alternatives.slice(2), ['brew install python', setupCommand.replace(/^python3/, '"$(brew --prefix python)/bin/python3"')]);
-            assert.equal(await js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked')`),'false');
+            // The dialog can open just before the switch reads the setting that the failed check turned off.
+            await until(() => js(`document.querySelector('${workerSwitch}').getAttribute('aria-checked') === 'false'`), 'A failed check turns Worker Mode off');
             fs.renameSync(selectedPython+'.moved', selectedPython);
             await js(`Array.from(document.querySelectorAll('${setupDialog} button')).find(button=>button.textContent==='Dismiss').click()`);
             const peerProxy = () => require('./insights-fixture.cjs').publishPeerProxy(join(root,'library'),id);
@@ -349,8 +351,9 @@ if (!process.versions.electron) {
             // Rebuild clears outputs in a background job after the dialog closes.
             await until(() => !fs.existsSync(target), 'Proxy-only rebuild did not clear the proxy');
             peerProxy();
-            await js('window.desktop.refreshCatalogue()');
-            assert.equal(await js('window.desktop.getLibrary().then(s => s.shots[0]?.mediaReadiness.state)'), 'filled');
+            // A refresh joins one already running, such as the rebuild's own, which can have looked before the proxy was back.
+            await until(() => js('window.desktop.refreshCatalogue().then(() => window.desktop.getLibrary()).then(s => s.shots[0]?.mediaReadiness.state === "filled")'),
+                'Media did not show as filled after a proxy-only rebuild');
             assert.deepEqual(fs.readFileSync(insightsFile), priorInsights);
             assert.deepEqual(fs.readFileSync(transcriptFile), priorTranscript);
             const priorProxy = fs.statSync(target, {bigint:true});

@@ -257,11 +257,25 @@ async function startBackend(): Promise<void> {
 }
 
 // The Dock icon follows the main window: hiding the window leaves only the menu bar icon.
+let hidingDockIcon: NodeJS.Timeout | undefined
+function hideDockIcon() {
+  clearTimeout(hidingDockIcon)
+  hidingDockIcon = undefined
+  app.dock?.hide()
+  // Electron ignores a request to hide the icon within a second of showing it, so ask again until it's gone.
+  if (app.dock?.isVisible()) hidingDockIcon = setTimeout(hideDockIcon, 250)
+}
+
+let windowWanted = true
 function showMainWindow() {
   if (quitting || !mainWindow) return
+  windowWanted = true
+  clearTimeout(hidingDockIcon)
+  hidingDockIcon = undefined
   const window = mainWindow
   const reveal = () => {
-    if (quitting || window.isDestroyed()) return
+    // The window can be hidden again while the Dock icon is still on its way.
+    if (quitting || !windowWanted || window.isDestroyed()) return
     if (app.isHidden()) app.show()
     if (window.isMinimized()) window.restore()
     window.show()
@@ -277,7 +291,8 @@ function hideMainWindow() {
   if (quitting) return
   diagnosticsWindow?.hide()
   mainWindow?.hide()
-  app.dock?.hide()
+  windowWanted = false
+  hideDockIcon()
   menuBar?.refresh()
 }
 

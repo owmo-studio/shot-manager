@@ -6,8 +6,11 @@ if (!process.versions.electron) {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const profile = mkdtempSync(join(require("node:os").tmpdir(), "shot-selection-profile-"));
+    // With a mouse connected, macOS can give scroll bars their own space, which narrows the preview and so shortens it.
+    // Measure the layout with the overlay scroll bars it is designed for, whatever is connected to this Mac.
+    const scrollBars = ["-AppleShowScrollBars", "WhenScrolling"];
     try {
-        const result = spawnSync(require("electron"), [`--user-data-dir=${profile}`, __filename], { env, stdio: "inherit" });
+        const result = spawnSync(require('../background.cjs').electronPath(), [`--user-data-dir=${profile}`, __filename, ...scrollBars], { env, stdio: "inherit" });
         if (result.error) console.error(result.error);
         process.exitCode = result.status ?? 1;
     } finally {
@@ -15,6 +18,7 @@ if (!process.versions.electron) {
     }
 } else {
     const { app, BrowserWindow, ipcMain, protocol } = require("electron");
+    require('../background.cjs').runInBackground(require('electron'));
     const assert = require("node:assert/strict");
     const { mkdtemp, writeFile, rm } = require("node:fs/promises");
     const { tmpdir } = require("node:os");
@@ -210,7 +214,7 @@ if (!process.versions.electron) {
                         }
                         else if (action.field === "brand" || action.field === "production") {
                             if (action.operation === "add") data[action.field] = action.value;
-                            else if (data[action.field] === action.value) data[action.field] = null;
+                            else if (action.operation === "clear" || data[action.field] === action.value) data[action.field] = null;
                         } else
                             data[action.field] =
                                 action.operation === "add"
@@ -1340,7 +1344,7 @@ if (!process.versions.electron) {
             );
             await click("Clear selected shot information");
             await wait(
-                `document.querySelector('#clear-organization-description').textContent.includes('2 selected shots')`,
+                `document.querySelector('#clear-organization-description').textContent.includes('2 shots')`,
             );
             assert.equal(
                 await js(`document.querySelector('#clear-organization-description').textContent.trim()`),

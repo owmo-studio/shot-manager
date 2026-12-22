@@ -174,7 +174,7 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         let started; const active = new Promise(resolve => { started = resolve; }); gate = true; entered = started;
         await submit([ids[0]]); await active;
         let status = await queue.status(); assert.equal(status.tasks.syncsRemaining, 1); assert.equal(status.tasks.transfersRemaining, 0);
-        assert.deepEqual(status.tasks.sync, { completed: 0, total: 1, percent: 0 });
+        assert.deepEqual(status.tasks.sync, { completed: 0, total: 1, percent: 1 }, 'A running Export shows that it has started');
         let view = await catalogue.snapshot(); assert.equal(view.shots.find(s => s.id === ids[0]).workKind, 'sync'); assert.equal(view.shots.find(s => s.id === ids[0]).editable, false);
         await submit([ids[1]]); assert.equal((await queue.status()).tasks.syncsRemaining, 2, 'Append preserves running Export');
         assert.equal((await queue.status()).tasks.sync.total, 2, 'Appending grows Export progress without counting Commits');

@@ -248,12 +248,30 @@ async function extractInOnePass(input: string, targets: number[], pictureStart: 
     } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+// Whether the proxy ends before a time: pictures can be read near it, and none is at or after it.
+// The read starts at the keyframe before that time, or at the last one when the time is past the end.
+async function endsBefore(input: string, seconds: number, signal: AbortSignal) {
+    const { stdout } = await execute('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0',
+        '-read_intervals', seconds.toFixed(6) + '%', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', input], { signal, maxBuffer: 64 * 1024 * 1024 });
+    const times = stdout.split(/\r?\n/).map(line => line.split(',')[0]).filter(Boolean).map(Number);
+    return times.length > 0 && times.every(time => time < seconds);
+}
+
+// Returns undefined when the proxy has no picture at or after the time. Other failures are thrown.
 async function seekFrame(input: string, timeMs: number, pictureStart: number, signal: AbortSignal) {
     const seconds = Math.max(0, pictureStart + (timeMs - 0.5) / 1000);
-    const { stdout } = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-seek_timestamp', '1', '-ss', seconds.toFixed(6), '-i', input,
-        '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", '-q:v', '3', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
-        { signal, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
-    return stdout;
+    try {
+        const { stdout } = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-seek_timestamp', '1', '-ss', seconds.toFixed(6), '-i', input,
+            '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", '-q:v', '3', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
+            { signal, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 });
+        return stdout.length ? stdout : undefined;
+    } catch (error) {
+        signal.throwIfAborted();
+        // Past the last picture, ffmpeg 9 fails where earlier versions wrote nothing and succeeded.
+        if (await endsBefore(input, seconds, signal).catch(() => false)) return undefined;
+        signal.throwIfAborted();
+        throw error;
+    }
 }
 
 // Export one JPEG per described frame, at the analysis size and quality. Times are milliseconds
@@ -281,7 +299,7 @@ export async function exportFrameImages(input: string, timesMs: number[], pictur
         for (let timeMs = remaining.shift(); timeMs !== undefined; timeMs = remaining.shift()) {
             signal.throwIfAborted();
             const image = await seekFrame(input, timeMs, pictureStart, signal);
-            if (image.length) images.set(timeMs, image); else missing.push(timeMs);
+            if (image) images.set(timeMs, image); else missing.push(timeMs);
             report();
         }
     }));

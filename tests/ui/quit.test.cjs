@@ -7,7 +7,7 @@ if (!process.versions.electron) {
         try {
             const env = { ...process.env, SHOT_MANAGER_QUIT_TEST_ROOT: root, SHOT_MANAGER_QUIT_TEST_MODE: mode };
             delete env.ELECTRON_RUN_AS_NODE;
-            const result = require('node:child_process').spawnSync(require('electron'), [__filename], { env, stdio: 'inherit', timeout: 20000 });
+            const result = require('node:child_process').spawnSync(require('../background.cjs').electronPath(), [__filename], { env, stdio: 'inherit', timeout: 20000 });
             if (result.error) console.error(result.error);
             if (result.status !== 0) { process.exitCode = result.status ?? 1; break; }
             if (!fs.existsSync(join(root,'validated'))) { console.error('Quit bypassed lifecycle validation'); process.exitCode=1; break; }
@@ -16,6 +16,7 @@ if (!process.versions.electron) {
 } else {
     const assert = require('node:assert/strict');
     const electron = require('electron');
+    require('../background.cjs').runInBackground(require('electron'));
     const { app, Menu } = electron;
     const root = process.env.SHOT_MANAGER_QUIT_TEST_ROOT;
     if (!root) throw new Error('Missing isolated test directory');
@@ -50,7 +51,7 @@ if (!process.versions.electron) {
             if (requested && !allowWrites) return new Response(JSON.stringify({message:'Synthetic disk failure'}), {status:503});
         }
         return await originalFetch(url, options);
-        } catch(error) { failedFetches++; throw error; }
+        } catch(error) { if (!options?.signal?.aborted) failedFetches++; throw error; } // Quit cancels reads on purpose.
         finally { if(vocabulary) activeReads--; }
     };
     const originalLoad = require('node:module')._load;
@@ -63,7 +64,7 @@ if (!process.versions.electron) {
             assert.ok(failureMode && !window.isDestroyed(), 'Failed saves keep the renderer available');
             return {response:discardMode ? 2 : 0};
         } },
-        BrowserWindow: class extends electron.BrowserWindow {
+        BrowserWindow: class extends require('../background.cjs').backgroundWindow(electron.BrowserWindow) {
             constructor(options) { super(options); window = this; }
         },
         Tray: class {
@@ -140,7 +141,7 @@ if (!process.versions.electron) {
     require('../../out/main/index.cjs');
     app.whenReady().then(async () => {
         try {
-            const wait = async condition => { for (let i = 0; i < 150; i++) { if (await condition()) return; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error('Quit fixture did not settle'); };
+            const wait = async (condition, message = 'Quit fixture did not settle') => { for (let i = 0; i < 150; i++) { if (await condition()) return; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error(message); };
             await wait(() => backendURL && window && !window.webContents.isLoading());
             const applicationMenu = Menu.getApplicationMenu();
             const quitItem = applicationMenu.getMenuItemById('quit-shot-manager');
@@ -172,7 +173,8 @@ if (!process.versions.electron) {
             } else trayAction('Hide Window');
             await wait(() => !window.isVisible());
             assert.ok(!observedQuit && !window.isDestroyed() && !shutdownRequested);
-            assert.equal(app.dock.isVisible(), false, 'Hiding the window removes the Dock icon');
+            // macOS removes the icon a moment later, and Electron waits a second after showing it.
+            await wait(() => !app.dock.isVisible(), 'Hiding the window removes the Dock icon');
             assert.deepEqual(trayMenu.items.map(item => item.label), ['Show Window', 'Hide on Launch', '', 'Exit']);
             assert.equal((await window.webContents.executeJavaScript('window.desktop.getBackendStatus()')).state, 'connected');
             trayAction('Show Window');

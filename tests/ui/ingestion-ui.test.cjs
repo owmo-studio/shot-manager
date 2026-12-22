@@ -45,7 +45,7 @@ if (!process.versions.electron) {
         provisionWorker(root);
         const env = { ...process.env, ...workerEnv(root, process.env.PATH), SHOT_MANAGER_INGEST_UI_ROOT: root };
         delete env.ELECTRON_RUN_AS_NODE;
-        const result = spawnSync(require("electron"), [__filename], { env, stdio: "inherit", timeout: 90000 });
+        const result = spawnSync(require('../background.cjs').electronPath(), [__filename], { env, stdio: "inherit", timeout: 90000 });
         if (result.error) console.error(result.error);
         if (result.status !== 0 || !fs.existsSync(join(root, "validated"))) process.exitCode = 1;
     } finally {
@@ -54,6 +54,7 @@ if (!process.versions.electron) {
 } else {
     const assert = require("node:assert/strict");
     const electron = require("electron");
+    require('../background.cjs').runInBackground(require('electron'));
     const { app } = electron;
     const root = process.env.SHOT_MANAGER_INGEST_UI_ROOT;
     if (!root) throw new Error("Missing isolated profile");
@@ -135,11 +136,12 @@ if (!process.versions.electron) {
     require("node:module")._load = function (request, parent, isMain) {
         return request === "electron" ? wrapped : originalLoad.call(this, request, parent, isMain);
     };
+    // Most of a run, about 50 seconds, is spent waiting for the app's own 5 and 10 second checks.
     const timer = setTimeout(() => {
         console.error("Ingest UI fixture timed out");
         backend?.kill();
         app.exit(1);
-    }, 55000);
+    }, 85000);
     require("../../out/main/index.cjs");
     app.whenReady().then(async () => {
         const js = async (code) => {
