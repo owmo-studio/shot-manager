@@ -34,8 +34,6 @@ const sentenceEnd = /[.!?…]["'”’)\]]*$/u;
 const matchThreshold = 0.6;
 const silenceMarker = /^(?:blank[_ ]?audio|silen(?:ce|t)|no (?:speech|audio)(?: detected)?|pause|quiet)$/i;
 const cameraOrder = ['A', 'B', 'C', 'S', 'W'];
-// Clips of one Shot and Take without a Camera are angles only when their recordings overlap by more than this.
-const overlapToleranceMs = 2000;
 
 type Frame = NonNullable<NonNullable<Insights['visual']>['result']>['frames'][number];
 // Source timecode of startMs and endMs, filled in from the clip's time. Absent in digests written before timecodes.
@@ -150,9 +148,9 @@ const conventions = {
     paths: 'Every path is relative to the export folder, the folder that contains Context/. A null path means the file was not exported.',
     frames: "Context/Frames/<fingerprint>/thumb.jpg is the clip's chosen thumbnail (paths.thumbnail). Each visual span's frame is the exact picture its description was written from, up to 960 px wide, named by its frameMs. Images are exported as recorded, without a viewing LUT, so log footage looks flat.",
     clips: 'Clips are keyed by fingerprint, the identifier in their exported filenames, and listed in recording order. Each names its take.',
-    takes: 'takes groups clips by Production, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips without a Camera are angles of one take only when their recordings overlap; clips recorded one after another form separate takes, keyed in recording order with (2), (3) and so on after the first. Angles are named by Camera. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
+    takes: 'takes groups clips by Production, Sequence, Shot and Take. An empty Sequence or Take counts as one. A clip without a Shot is related to no other clip and forms a take of its own, keyed with # and its fingerprint prefix in place of the Shot. Clips are angles of one take only when each has a Camera. A clip without a Camera forms a take of its own, even when other clips share its Shot and Take; such takes are keyed in recording order with (2), (3) and so on, after the take that holds the angles, if any. Nothing says how they relate, so do not assume they show the same moment. Angles are named by Camera. A name such as A-2 is another clip labelled with the same Camera, not another view, so do not assume it was recorded at the same time as A. The primary angle is camera A, then by Rank (unranked counts the same as Preferred, ahead of Approved, then Fallback), then the longest. An audio-only clip is primary only in a take without picture. notes lists each distinct note once. A note that not every angle shares starts with the angles it came from, such as "W-2: music bed". Takes are derived from the clips entries on every export, so a take reflects each clip as it was last exported.',
     time: 'Digest times are milliseconds from the first frame of the clip they belong to. time.startTimecode, time.timecodeRate and time.dropFrame give the source timecode, or null when unknown. Each dialogue sentence and visual span also gives startTimecode and endTimecode: the source timecode of the frame nearest startMs, and of the boundary after its last frame, as Resolve shows End TC. They are null when the clip\'s start timecode is unknown. Cite these when a script names a moment in a clip. Subtitle files keep the source timecode offset for Resolve and start at 00:00:00 when startTimecode is null.',
-    recorded: 'recorded.at and its confidence are for ordering clips only.',
+    recorded: 'recorded.at and its confidence are for ordering clips only. Each camera has its own clock, which can be wrong and can change partway through a shoot, so do not use these times to line up clips from different cameras or to decide which clips are angles.',
     dialogue: "dialogue lists sentences by angle, in that angle's milliseconds. Sentences join subtitle cues at closing punctuation or a pause of 2 s or more. For clips transcribed with WhisperX (transcript recipe whisperx-small.en-v1), a sentence starts at its first word's aligned start and ends at its last word's aligned end, so the gap to the next sentence is the actual pause; leave your own handle when cutting. Alignment sometimes stretches a word over the silence beside it, so a sentence's first or last word counts for at most 600 ms plus 70 ms per letter: the sentence starts no earlier than that before its first word's end, and ends no later than that after its last word's start. For clips transcribed before Shot Manager 0.15, each end includes up to 400 ms after the last word's time. Normally only the primary angle is listed: lines from other angles whose wording does not match it are in angleDifferences with their own times, and angles[].dialogueMatch is the share of that angle's words found in the primary. When keyAudio.dialogue lists clips, dialogue holds each of those clips in full and nothing else, and angleDifferences is empty. nonSpeech marks recognizer annotations such as [laughs]. Word timing is in the transcripts.",
     visual: 'The digest holds no visual descriptions, so it stays small enough to read in one pass. paths.visual is the clip\'s Context/Visual/<fingerprint>.json, or null when the clip has no visual analysis, such as an audio file. Its spans list what the picture shows, in the clip\'s own milliseconds, each with startMs, endMs, startTimecode, endTimecode, frameMs, description, shotType and frame. ' +
         'shotType is judged from the picture alone, never from the camera or metadata, and is one of: ' + shotTypes.map(type => `${type} (${shotTypeCues[type]})`).join('; ') + '. It is null for clips analysed before shot types. Shot size (close, medium, wide) is not labelled. ' +
@@ -540,18 +538,13 @@ export async function mergeDigest(existing: Digest | undefined, id: string, clip
             values: { production, sequence, shot, take }, members: [] });
         grouped.get(groupKey)!.members.push([key, entry]);
     }
-    // Without a Camera, only overlapping recordings are angles. One camera's clips never overlap, so its
-    // clips recorded one after another become takes of their own, labelled in recording order below.
+    // Only a Camera makes a clip an angle. Clips without one are takes of their own, labelled in recording
+    // order below, after the take their Shot and Take's labelled angles form. Recording times never decide this.
     const groups: Group[] = [];
     for (const group of grouped.values()) {
-        if (group.members.some(([, entry]) => entry.attributes.camera)) { groups.push(group); continue; }
-        let current: Group | undefined, end = -Infinity;
-        for (const member of group.members) {
-            const start = time(member[1]);
-            if (!current || start > end - overlapToleranceMs) groups.push(current = { ...group, members: [] });
-            current.members.push(member);
-            end = Math.max(end, start + Math.max(0, member[1].technical?.durationMs || 0));
-        }
+        const angles = group.members.filter(([, entry]) => entry.attributes.camera);
+        if (angles.length) groups.push({ ...group, members: angles });
+        for (const member of group.members) if (!member[1].attributes.camera) groups.push({ ...group, members: [member] });
     }
     const labels = new Set<string>();
     for (const group of groups) {
