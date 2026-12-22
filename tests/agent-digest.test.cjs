@@ -31,23 +31,30 @@ const { tmpdir } = require('node:os');
             JSON.parse((await mergeDigest(existing, id, entry, content, at, [], folder, 'full', failures)).content);
         const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map(letter => letter.repeat(64));
 
-        // Without a Camera, clips recorded one after another are separate takes; overlapping ones stay angles.
+        // Clips without a Camera are takes of their own, even when their recordings overlap.
+        const clipsOf = (item, label) => Object.fromEntries(Object.entries(item.takes[label].angles).map(([name, angle]) => [name, angle.clip]));
         let digest = await merge(undefined, a, clip(a, { recordedAt: '2026-12-07T10:00:00Z' }));
         digest = await merge(digest, b, clip(b, { recordedAt: '2026-12-07T10:00:30Z' }));
         digest = await merge(digest, c, clip(c, { recordedAt: '2026-12-07T10:00:35Z' }));
-        assert.deepEqual(Object.keys(digest.takes), ['P//S1/', 'P//S1/ (2)']);
-        assert.deepEqual(Object.values(digest.takes['P//S1/'].angles).map(angle => angle.clip), [a]);
-        assert.deepEqual(Object.values(digest.takes['P//S1/ (2)'].angles).map(angle => angle.clip).sort(), [b, c], 'Overlapping recordings stay angles');
+        assert.deepEqual(Object.keys(digest.takes), ['P//S1/', 'P//S1/ (2)', 'P//S1/ (3)']);
+        assert.deepEqual(Object.keys(digest.takes).map(label => clipsOf(digest, label)), [{ unassigned: a }, { unassigned: b }, { unassigned: c }]);
         assert.equal(digest.clips[b].take, 'P//S1/ (2)');
-        // A clip that ends within 2 s of the next one's start is still sequential.
-        digest = await merge(digest, d, clip(d, { shot: 'S2', recordedAt: '2026-12-07T11:00:00Z' }));
-        digest = await merge(digest, e, clip(e, { shot: 'S2', recordedAt: '2026-12-07T11:00:09Z' }));
-        assert.deepEqual(Object.keys(digest.takes).filter(key => key.includes('S2')), ['P//S2/', 'P//S2/ (2)']);
-        // With a Camera, clips of one Shot and Take are angles however they were recorded.
+        // With a Camera, clips of one Shot and Take are angles however far apart their clocks are.
         digest = await merge(digest, d, clip(d, { shot: 'S2', camera: 'A', recordedAt: '2026-12-07T11:00:00Z' }));
         digest = await merge(digest, e, clip(e, { shot: 'S2', camera: 'B', recordedAt: '2026-12-07T11:30:00Z' }));
-        assert.deepEqual(Object.keys(digest.takes['P//S2/'].angles), ['A', 'B']);
-        assert.match(digest.conventions.takes, /recorded one after another form separate takes/);
+        assert.deepEqual(clipsOf(digest, 'P//S2/'), { A: d, B: e });
+        // A clip without a Camera never joins the labelled angles, whether it overlaps them or was recorded first.
+        for (const recordedAt of ['2026-12-07T11:00:05Z', '2026-12-07T10:59:00Z']) {
+            const mixed = await merge(digest, c, clip(c, { shot: 'S2', recordedAt }));
+            assert.deepEqual(clipsOf(mixed, 'P//S2/'), { A: d, B: e });
+            assert.deepEqual(clipsOf(mixed, 'P//S2/ (2)'), { unassigned: c });
+            assert.equal(mixed.clips[c].take, 'P//S2/ (2)');
+        }
+        // A repeated Camera stays in the take it is labelled with.
+        const repeated = await merge(digest, e, clip(e, { shot: 'S2', camera: 'A', recordedAt: '2026-12-07T11:30:00Z' }));
+        assert.deepEqual(clipsOf(repeated, 'P//S2/'), { A: d, 'A-2': e });
+        assert.match(digest.conventions.takes, /only when each has a Camera/);
+        assert.match(digest.conventions.recorded, /own clock/);
 
         // Sentences and spans carry drop-frame source timecode, from the frame nearest each time.
         assert.equal(offsetTimecode('00:00:59;29', 30000 / 1001, 1), '00:01:00;02', 'Drop-frame skips ;00 and ;01 at the minute');
@@ -191,6 +198,6 @@ const { tmpdir } = require('node:os');
         assert.deepEqual(Object.keys(parsed.clips[k2].attributes), Object.keys(keyed.clips[k2].attributes));
         assert.deepEqual(parsed.takes[keyed.clips[k1].take].keyAudio, { dialogue: [], music: [] });
 
-        console.log('PASS: sequential no-Camera clips split into takes, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, and key audio.');
+        console.log('PASS: only clips with a Camera are angles, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, and key audio.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exit(1); });

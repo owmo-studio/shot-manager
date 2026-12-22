@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.20.4 - 2026-12-21
+
+- **The export calls clips angles only when their Camera labels say so.** A clip without a Camera is now a take of its own in the agent digest, even when other clips with its Shot and Take have one. Before, one Camera in a Shot and Take made every clip in it an angle, and clips with no Camera at all were angles when their recordings overlapped. Recording times no longer decide it, so a wrong camera clock can't join clips. Set Camera on each angle of a multicam take.
+- **The digest explains repeated Cameras and camera clocks.** It tells the agent that `A-2` is another clip from Camera A rather than another view, and that recording times are only for ordering clips.
+
 ## 0.20.3 - 2026-12-19
 
 - **The Exports bar is back to a plain bar and count.** It no longer names the step beside the count. It still fills as each frame image is checked, read and written.
