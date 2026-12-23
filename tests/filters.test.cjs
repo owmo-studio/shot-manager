@@ -6,7 +6,7 @@ const { resolve } = require('node:path');
     } });
     const loaded = new (require('node:module'))(__filename, module); loaded.paths = module.paths;
     loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-    const { emptyClipFilters, matchesClipFilters, filterOptions, clipQueryDataChanged, UNASSIGNED_BRAND } = loaded.exports;
+    const { emptyClipFilters, matchesClipFilters, filterOptions, clipQueryDataChanged, NOT_SET, UNASSIGNED_BRAND } = loaded.exports;
     const shot = (name, brand, production, model, tags, notes = '') => ({ filename: name,
         metadata: { device: { manufacturer: 'Sony', model } }, organization: { brand, production, tags, notes, scene: '', sequence: '', take: null, shot: '', camera: '' } });
     const shots = [shot('Intro.mp4', 'AGENCY', 'Tour', 'ILME-FX30', ['talk', 'studio'], 'Bright room'),
@@ -52,8 +52,15 @@ const { resolve } = require('node:path');
     assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), brand: 'Other' }, 'series'), [['Diaries', 1]], 'Brand cascades into Series');
     assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), series: ['Workshop'] }, 'productions'), [['Build', 1]], 'Series cascades into Production');
     assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), series: ['Workshop'] }, 'devices'), [['Sony FX30', 1]], 'and into Device');
-    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), productions: ['Build'] }, 'series'), [['Diaries', 2], ['Workshop', 1]], 'Production does not restrict the Series above it');
+    assert.deepEqual(filterOptions(seriesShots, { ...emptyClipFilters(), productions: ['Build'] }, 'series'), [[NOT_SET, 1], ['Diaries', 2], ['Workshop', 1]], 'Production does not restrict the Series above it');
     assert.equal(clipQueryDataChanged(shots[0], seriesShots[0]), true, 'Editing Series makes Refresh available');
+    // Series and Production stay optional; shots without one are a choice of their own, listed first.
+    assert.deepEqual(filterOptions(seriesShots, emptyClipFilters(), 'series'), [[NOT_SET, 1], ['Diaries', 2], ['Workshop', 1]]);
+    assert.deepEqual(filterOptions(seriesShots, emptyClipFilters(), 'productions'), [[NOT_SET, 1], ['Build', 1], ['Tour', 2]]);
+    assert.deepEqual(bySeries({ series: [NOT_SET] }), ['Unassigned.mp4'], 'No Series Set shows only shots without a Series');
+    assert.deepEqual(bySeries({ productions: [NOT_SET] }), ['Unassigned.mp4'], 'No Production Set shows only shots without a Production');
+    assert.deepEqual(bySeries({ productions: [NOT_SET, 'Build'] }), ['Desk.mp4', 'Unassigned.mp4'], 'It combines with named Productions');
+    assert.deepEqual(bySeries({ series: ['Diaries'], productions: [NOT_SET] }), [], 'and narrows with the other filters');
     // Status is a facet too. It needs the view and the queue failures, which the shot alone does not carry.
     const base = { available: true, editable: true, warnings: [], mediaReadiness: { state: 'filled' }, analysisTasks: { shot: 'complete' } };
     const statusShots = [

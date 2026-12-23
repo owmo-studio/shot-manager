@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { VideoShot } from '../../shared/shots';
-import { emptyClipFilters, filterOptions, UNASSIGNED_BRAND } from './clipFilters';
+import { emptyClipFilters, filterOptions, NOT_SET, UNASSIGNED_BRAND } from './clipFilters';
 import type { ClipFilters, StatusContext } from './clipFilters';
 import { FilterDropdown } from './FilterDropdown';
 import { cardStatusLabels } from './cardState';
@@ -64,9 +64,9 @@ export function ClipFilterPanel({ shots, filters, onChange, onReapply, canReappl
             </select>
         </div>
         <FilterDropdown key={`series-${resetRevision}`} label="Series" options={filterOptions(shots, filters, 'series')}
-            selected={filters.series} onToggle={value => toggle('series', value)} />
+            selected={filters.series} onToggle={value => toggle('series', value)} format={value => value === NOT_SET ? 'No Series Set' : value} />
         <FilterDropdown key={`productions-${resetRevision}`} label="Production" options={filterOptions(shots, filters, 'productions')}
-            selected={filters.productions} onToggle={value => toggle('productions', value)} />
+            selected={filters.productions} onToggle={value => toggle('productions', value)} format={value => value === NOT_SET ? 'No Production Set' : value} />
         <FilterDropdown key={`tags-${resetRevision}`} label="Tags" options={filterOptions(shots, filters, 'tags')}
             selected={filters.tags} onToggle={value => toggle('tags', value)} />
         {statusContext && <FilterDropdown key={`statuses-${resetRevision}`} label="Status" options={filterOptions(shots, filters, 'statuses', statusContext)}
