@@ -450,6 +450,9 @@ if (!process.versions.electron) {
             await click('Choose filter series');await click('Filter by series: Diaries');
             await wait(`document.querySelectorAll('[data-shot-card]').length===2 && !!document.querySelector('[aria-label="Remove series filter Diaries"]')`);
             await click('Clear filters');
+            await click('Choose filter series');await click('Filter by series: No Series Set');
+            await wait(`document.querySelectorAll('[data-shot-card]').length===3 && !!document.querySelector('[aria-label="Remove series filter No Series Set"]')`);
+            await click('Clear filters');
             await wait(`document.querySelectorAll('[data-shot-card]').length===6`);
             // The loading animation runs only on cards in view, and follows the scroll position.
             const shimmers = `(() => { const pane=document.querySelector('[data-shot-scroll]').getBoundingClientRect();

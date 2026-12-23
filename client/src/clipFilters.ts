@@ -20,12 +20,14 @@ export type Facet = 'brand' | 'series' | 'productions' | 'devices' | 'tags' | 's
 // Matches the panel's top-to-bottom order: each facet's options reflect only the choices above it.
 const cascadeOrder: Facet[] = ['brand', 'series', 'productions', 'tags', 'statuses', 'devices'];
 export const UNASSIGNED_BRAND = '\u0000unassigned';
+// Stands for a shot with no Series or no Production, so those can be found without making either field required.
+export const NOT_SET = '\u0000not-set';
 export function facetValues(shot: VideoShot, facet: Facet, context?: StatusContext): string[] {
     if (facet === 'statuses') return context ? [cardStatus(shot, context.mode, context.transfers.get(shot.id))] : [];
     const data = shot.organization;
     if (facet === 'brand') return [data?.brand || UNASSIGNED_BRAND];
-    if (facet === 'series') return data?.series ? [data.series] : [];
-    if (facet === 'productions') return data?.production ? [data.production] : [];
+    if (facet === 'series') return [data?.series || NOT_SET];
+    if (facet === 'productions') return [data?.production || NOT_SET];
     if (facet === 'devices') return [deviceLabel(shot.metadata.device, true) ?? 'Unknown'];
     return data?.tags ?? [];
 }
@@ -74,7 +76,7 @@ export function filterOptions(shots: VideoShot[], filters: ClipFilters, facet: F
     }
     const selected: string[] = facet === 'brand' ? (filters.brand ? [filters.brand] : []) : filters[facet] ?? [];
     for (const value of selected) if (!counts.has(value)) counts.set(value, 0);
-    // Statuses keep their severity order; other facets sort by name.
+    // Statuses keep their severity order; other facets sort by name, after the not-set choice.
     if (facet === 'statuses') return [...counts].sort(([a], [b]) => cardStatusOrder.indexOf(a as CardStatus) - cardStatusOrder.indexOf(b as CardStatus));
-    return [...counts].sort(([a], [b]) => a.localeCompare(b));
+    return [...counts].sort(([a], [b]) => Number(b === NOT_SET) - Number(a === NOT_SET) || a.localeCompare(b));
 }
