@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.23.1 - 2026-12-29
+
+- **An empty window repairs itself.** If macOS ends the process that draws the main window, Shot Manager reloads the window, or replaces it with one of the same size and place if that fails. After three tries in 10 minutes it stops, and an open window asks whether to try again. A hidden window stays hidden, processing carries on throughout, and Session diagnostics has the reason.
+- **Find shots with no Series or Production.** Those filters list **No Series Set** and **No Production Set** first when any shot has the field blank.
+
 ## 0.23.0 - 2026-12-22
 
 - **Update every Mac together.** An older version rejects a transcript whose main speech is not on track 1, and its Library changes reach the other Macs only at their 10-minute full check.
