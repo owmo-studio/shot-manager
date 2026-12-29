@@ -269,6 +269,8 @@ function hideDockIcon() {
 let windowWanted = true
 function showMainWindow() {
   if (quitting || !mainWindow) return
+  // Opening an empty window is a fresh request for it, whatever happened before.
+  if (recoveryStopped || mainWindow.webContents.isCrashed()) { recoveries = []; recoverWindow(true) }
   windowWanted = true
   clearTimeout(hidingDockIcon)
   hidingDockIcon = undefined
@@ -296,8 +298,68 @@ function hideMainWindow() {
   menuBar?.refresh()
 }
 
+// Losing the renderer process, such as under memory pressure, leaves an empty window that nothing else repairs.
+// Reload it first. If that fails or it is lost again soon, replace the window, and give up after a few tries.
+const RECOVERY_LIMIT = 3
+const RECOVERY_PERIOD_MS = 10 * 60_000
+const RECOVERY_LOAD_MS = 15_000
+let recoveries: number[] = []
+let recoveryCheck: NodeJS.Timeout | undefined
+let recoveryStopped = false
+function windowLost(window: BrowserWindow, message: string) {
+  if (quitting || window !== mainWindow || window.isDestroyed()) return
+  clearTimeout(recoveryCheck)
+  recoveries = recoveries.filter(time => Date.now() - time < RECOVERY_PERIOD_MS)
+  console.warn(message)
+  if (recoveries.length < RECOVERY_LIMIT) {
+    diagnostics.record('Window', message)
+    recoverWindow(recoveries.length > 0)
+    return
+  }
+  recoveryStopped = true
+  diagnostics.record('Window', `${message} It was restored ${RECOVERY_LIMIT} times in 10 minutes, so Shot Manager stopped trying. Show the window again to retry.`)
+  if (!window.isVisible()) return
+  void dialog.showMessageBox(window, {
+    type: 'warning', message: 'The Shot Manager window keeps closing unexpectedly.',
+    detail: 'Processing, Commits and Exports continue in the background.',
+    buttons: ['Try Again', 'Hide Window'], defaultId: 0, cancelId: 1
+  }).then(({ response }) => {
+    if (window !== mainWindow) return
+    if (response === 0) showMainWindow()
+    else hideMainWindow()
+  })
+}
+
+function recoverWindow(replace: boolean) {
+  if (!mainWindow) return
+  recoveryStopped = false
+  recoveries.push(Date.now())
+  if (replace) replaceWindow(mainWindow)
+  else mainWindow.webContents.reload()
+  const window = mainWindow
+  clearTimeout(recoveryCheck)
+  recoveryCheck = setTimeout(() => windowLost(window, 'The window did not load again.'), RECOVERY_LOAD_MS)
+  window.webContents.once('did-finish-load', () => { if (window === mainWindow) clearTimeout(recoveryCheck) })
+}
+
+function replaceWindow(old: BrowserWindow) {
+  const bounds = old.getNormalBounds(), fullScreen = old.isFullScreen(), minimized = old.isMinimized()
+  const visible = old.isVisible(), focused = old.isFocused()
+  // Closing the last window quits the app, so open the new one first.
+  const window = createWindow(false)
+  window.setBounds(bounds)
+  diagnosticsWindow?.setParentWindow(window)
+  if (minimized) window.minimize()
+  else if (visible) {
+    if (focused) window.show()
+    else window.showInactive()
+    if (fullScreen) window.setFullScreen(true)
+  }
+  old.destroy()
+}
+
 function createWindow(show: boolean) {
-  mainWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     show,
     width: 1800,
     height: 1118,
@@ -312,26 +374,32 @@ function createWindow(show: boolean) {
       sandbox: true
     }
   })
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  mainWindow = window
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', (event, url) => {
     // Clear Cache restarts the backend and reloads this page to reset snapshot revisions.
-    if (url !== mainWindow?.webContents.getURL()) event.preventDefault()
+    if (url !== window.webContents.getURL()) event.preventDefault()
   })
-  mainWindow.on('close', event => {
+  window.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    const message = `The window's process ended unexpectedly (${reason}, code ${exitCode}) while the window was ${window.isVisible() ? 'open' : 'hidden'}.`
+    // Electron is still handling the loss here, so recover afterwards.
+    setImmediate(() => windowLost(window, message))
+  })
+  window.on('close', event => {
     if (!shutdownComplete) { event.preventDefault(); hideMainWindow() }
   })
   const refreshMenu = () => setImmediate(() => menuBar?.refresh())
-  mainWindow.on('show', refreshMenu)
-  mainWindow.on('hide', refreshMenu)
-  mainWindow.on('minimize', refreshMenu)
-  mainWindow.on('restore', refreshMenu)
-  mainWindow.on('closed', () => { mainWindow = null })
+  window.on('show', refreshMenu)
+  window.on('hide', refreshMenu)
+  window.on('minimize', refreshMenu)
+  window.on('restore', refreshMenu)
+  window.on('closed', () => { if (mainWindow === window) mainWindow = null })
 
-  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
-    void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
-  } else {
-    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  const loading = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+    ? window.loadURL(process.env.ELECTRON_RENDERER_URL)
+    : window.loadFile(join(__dirname, '../renderer/index.html'))
+  loading.catch(error => console.warn('The window did not finish loading.', error))
+  return window
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -626,6 +694,7 @@ if (!app.requestSingleInstanceLock()) {
         backgroundColor: '#111318', webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } })
       diagnosticsWindow = viewer
       viewer.on('closed', () => { diagnosticsWindow = null })
+      viewer.webContents.on('render-process-gone', () => setImmediate(() => { if (!viewer.isDestroyed()) viewer.destroy() }))
       viewer.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       viewer.webContents.on('will-navigate', event => event.preventDefault())
       // The first focus rides on the URL, since the viewer subscribes to focus events only once it has rendered.
