@@ -16,7 +16,7 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView, digestDocuments, readDigest } = loaded.exports;
+        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView, digestDocuments, readDigest, recordSession } = loaded.exports;
 
         const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
         const exportedAt = '2026-12-13T00:00:00Z';
@@ -243,6 +243,20 @@ const { tmpdir } = require('node:os');
             await readDigest(hostile, async () => { opened++; return undefined; }).catch(() => {});
             assert.equal(opened, 0, file);
         }
+
+        // Overlapping exports: a clip that failed in one and was exported by another is not missing from either again.
+        const session = (startedAt, notExported, status = 'running') => ({ startedAt, endedAt: null, status, selected: 2, exported: 0, notExported: notExported.map(id => ({ clip: id, originalFilename: id })) });
+        const live = new Set(['1', '2']), base = { schema: 's', takes: {} };
+        let recorded = recordSession(base, undefined, session('1', [a, b]), live);
+        recorded = recordSession(base, recorded.export, session('2', []), live, a);
+        assert.deepEqual(recorded.export.sessions.map(item => item.exported), [1, 2]);
+        recorded = recordSession(base, recorded.export, session('1', [a, b], 'finished'), live);
+        assert.deepEqual(recorded.export.sessions[0].notExported.map(item => item.clip), [b]);
+        assert.equal(recorded.export.complete, false);
+        // A damaged record is replaced, and one cut short is closed.
+        assert.equal(recordSession(base, { sessions: [null, { startedAt: 3 }] }, session('4', [], 'finished'), live).export.complete, true);
+        recorded = recordSession(base, { sessions: [session('0', [a]), session('00', [])] }, session('4', [], 'finished'), new Set());
+        assert.deepEqual(recorded.export.sessions.map(item => [item.startedAt, item.status]), [['0', 'cancelled'], ['4', 'finished']]);
 
         console.log('PASS: only clips with a Camera are angles, source timecodes on sentences and spans, failed clips recorded, silence markers dropped, and key audio.');
     } finally { await fs.rm(root, { recursive: true, force: true }); }

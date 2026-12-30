@@ -21,4 +21,4 @@ exports.readExportedDigest = async (folder, contextRoot = 'Context/') => {
     return digest;
 };
 // The same digest as Shot Manager 0.22 wrote it: one file, schema version 5.
-exports.asVersion5 = digest => ({ ...digest, schemaVersion: 5 });
+exports.asVersion5 = ({ export: _, ...digest }) => ({ ...digest, schemaVersion: 5 });
