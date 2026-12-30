@@ -414,13 +414,14 @@ export function mediaEvidenceFor(digest: Digest | undefined, mediaFolder: boolea
     if (digest && digestContents(digest) === 'full') return digest.contents ? 'full-digest' : 'legacy-digest';
 }
 // Before version 5 a clip's primaryAudio flag marked its dialogue as the take's. It becomes Dialogue key audio, in the flag's place.
+// A digest from before that flag has neither, which means no key audio.
 function keyAudioAttributes(item: Record<string, unknown>) {
-    if (!('primaryAudio' in item)) return item;
+    if (!('primaryAudio' in item)) return 'keyAudio' in item ? item : { ...item, keyAudio: null };
     return Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key !== 'primaryAudio' ? [[key, value]] :
         'keyAudio' in item ? [] : [['keyAudio', value === true ? 'dialogue' : null]]));
 }
 function keyAudioTake(item: Record<string, unknown>) {
-    if (!('primaryAudio' in item)) return item;
+    if (!('primaryAudio' in item)) return 'keyAudio' in item ? item : { ...item, keyAudio: { dialogue: [], music: [] } };
     const dialogue = Array.isArray(item.primaryAudio) ? item.primaryAudio.filter(key => typeof key === 'string') : [];
     return Object.fromEntries(Object.entries(item).flatMap(([key, value]) => key !== 'primaryAudio' ? [[key, value]] :
         'keyAudio' in item ? [] : [['keyAudio', { dialogue, music: [] }]]));
