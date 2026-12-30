@@ -163,7 +163,13 @@ Both toggles remember your choice across launches and apply to every shot. They 
 
 ### Export
 
-Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or completed Analysis. Ready shots export first. If a waiting shot’s Proxy or Analysis fails, its Export ends with that error and the shot unlocks, so you can click **Retry failed processing** and export it again. When each export starts it uses the latest committed Library metadata. Every export writes this layout:
+Select Library shots and click **Export** beside **Commit** to choose a destination. A yellow review row means the shot is waiting for its proxy or completed Analysis. Ready shots export first. If a waiting shot’s Proxy or Analysis fails, its Export ends with that error and the shot unlocks, so you can click **Retry failed processing** and export it again. When each export starts it uses the latest committed Library metadata.
+
+Export writes only the agent context: the digest, transcripts and frames. To copy the media too, check **Media Delivery** at the end of the Brand, Series and Production row. It is unchecked each time the dialog opens. The two write different folders, described below.
+
+### Media Delivery
+
+With **Media Delivery** checked, an export writes this layout:
 
 ```
 <export folder>/
@@ -207,4 +213,4 @@ Use the first merge option to import populated cells and preserve existing value
 
 ### Context export
 
-To draft a script before copying any media, select the shots you might use in **Library**, click **Export**, and choose **Context** in the dialog instead of **Export**. **Context** exports only the agent context; **Export** exports media with it. Choose a folder of its own, such as `/Volumes/NAS/media/productions/2026-12-16_OWMO_new-studio-space/context/`. Shot Manager writes straight into that folder, with no `Context/` folder inside it: `digest.json`, `Takes/`, `Transcripts/`, `Visual/` and `Frames/`. A Context folder exported by 0.17 or earlier keeps its `Context/` folder and is updated there. It doesn't copy sources or proxies, and it doesn't write subtitles or the Resolve CSV. The digest's `contents` is `context`, and each clip's `paths.media`, `paths.proxy` and `paths.subtitles` are null. Shots still wait for their proxy and completed Analysis, because frames come from the Library proxy. Exporting more shots into the same Context folder merges them by fingerprint and keeps every earlier clip. If you delete a clip's transcript, the next export drops that clip instead. A Context folder and a folder with media are kept apart: neither kind of export writes into the other.
+To draft a script before copying any media, select the shots you might use in **Library**, click **Export**, and leave **Media Delivery** unchecked. Choose a folder of its own, such as `/Volumes/NAS/media/productions/2026-12-16_OWMO_new-studio-space/context/`. Shot Manager writes straight into that folder, with no `Context/` folder inside it: `digest.json`, `Takes/`, `Transcripts/`, `Visual/` and `Frames/`. A Context folder exported by 0.17 or earlier keeps its `Context/` folder and is updated there. It doesn't copy sources or proxies, and it doesn't write subtitles or the Resolve CSV. The digest's `contents` is `context`, and each clip's `paths.media`, `paths.proxy` and `paths.subtitles` are null. Shots still wait for their proxy and completed Analysis, because frames come from the Library proxy. Exporting more shots into the same Context folder merges them by fingerprint and keeps every earlier clip. If you delete a clip's transcript, the next export drops that clip instead. A Context folder and a folder with media are kept apart: neither kind of export writes into the other, and the dialog says which one the chosen folder holds.
