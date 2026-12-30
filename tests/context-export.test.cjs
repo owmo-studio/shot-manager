@@ -132,6 +132,16 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.equal(digest.schemaVersion, 6, 'The export converts an older digest');
         assert.equal(digest.clips[ids[0]].paths.transcript, `Context/Transcripts/${ids[0]}.json`);
 
+        // So is one whose digest is from before the Primary audio setting, whose takes and clips say nothing about key audio.
+        await fs.rm(join(olderFolder, 'Context', 'Takes'), { recursive: true });
+        const unset = { ...asVersion5(digest), schemaVersion: 1 };
+        for (const item of [...Object.values(unset.takes), ...Object.values(unset.clips).map(clip => clip.attributes)]) delete item.keyAudio;
+        await fs.writeFile(join(olderFolder, 'Context', 'digest.json'), JSON.stringify(unset));
+        await exportTo(olderFolder, [ids[1]], 'context');
+        digest = await readDigest(olderFolder, true);
+        assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort(), 'The clip already there is kept beside the new one');
+        assert.deepEqual(digest.takes[digest.clips[ids[0]].take].keyAudio, { dialogue: [], music: [] });
+
         // The two kinds never share a folder.
         let choice = await sync.choose(contextFolder);
         await assert.rejects(sync.preview([ids[0]], choice.token, 'full'), /holds a Context export/);

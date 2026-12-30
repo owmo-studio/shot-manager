@@ -16,7 +16,7 @@ const { tmpdir } = require('node:os');
         const Module = require('node:module');
         const loaded = new Module(__filename, module); loaded.paths = module.paths;
         loaded._compile(bundle.output.find(item => item.type === 'chunk' && item.isEntry).code, __filename);
-        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView, digestDocuments, readDigest, recordSession } = loaded.exports;
+        const { digestClip, mergeDigest, parseDigest, recordFailure, dialogueLines, emptyTranscript, offsetTimecode, visualSpans, visualDocument, sameView, digestDocuments, readDigest, recordSession, restateDigest } = loaded.exports;
 
         const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
         const exportedAt = '2026-12-13T00:00:00Z';
@@ -215,6 +215,21 @@ const { tmpdir } = require('node:os');
         assert.equal(parsed.clips[k3].attributes.keyAudio, null);
         assert.deepEqual(Object.keys(parsed.clips[k2].attributes), Object.keys(keyed.clips[k2].attributes));
         assert.deepEqual(parsed.takes[keyed.clips[k1].take].keyAudio, { dialogue: [], music: [] });
+        // A digest from before the Primary audio setting has neither field. An export into its folder starts, adds a clip in another
+        // take, and keeps the older take, which reads as having no key audio.
+        for (const schemaVersion of [1, 4]) {
+            const unset = JSON.parse(JSON.stringify(v4));
+            unset.schemaVersion = schemaVersion;
+            for (const item of [...Object.values(unset.takes), ...Object.values(unset.clips).map(entry => entry.attributes)]) delete item.primaryAudio;
+            const later = '2026-12-30T00:00:00Z', kept = keyed.clips[k1].take;
+            const started = digestDocuments(restateDigest(parseDigest(JSON.stringify(unset)), later, [], [], 'full'));
+            const reopened = (await readDigest(started.content, async name => started.takes.find(file => file.name === name)?.content)).digest;
+            const added = (await mergeDigest(reopened, k4, clip(k4, { shot: 'K4', camera: 'A' }, later), { lines: [] }, later, [], keyFolder, 'full', [])).digest;
+            assert.equal(Object.values(JSON.parse(digestDocuments(added).content).takes).length, 2);
+            assert.deepEqual(added.takes[kept].keyAudio, { dialogue: [], music: [] });
+            assert.deepEqual(added.takes[kept].dialogue, keyed.takes[kept].dialogue, 'The kept take is unchanged');
+            assert.equal(added.clips[k2].attributes.keyAudio, null);
+        }
 
         // On disk the digest is an index and one file per take. Reading them back gives the same takes and clips.
         const written = digestDocuments(keyed), index = JSON.parse(written.content);
