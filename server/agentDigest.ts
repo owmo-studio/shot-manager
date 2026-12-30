@@ -404,8 +404,8 @@ const mediaEvidence: Record<MediaEvidence, string> = {
 };
 export function contentsMismatch(contents: ExportContents, evidence?: MediaEvidence) {
     return contents === 'context'
-        ? `This folder holds an Export with media${evidence ? `: ${mediaEvidence[evidence]}` : ''}. Choose an empty folder, or an earlier Context export, for Context.`
-        : 'This folder holds a Context export. Choose another folder to Export with media.';
+        ? `This folder holds an Export with media${evidence ? `: ${mediaEvidence[evidence]}` : ''}. Choose another folder, or check Media Delivery.`
+        : 'This folder holds a Context export, without media. Choose another folder, or uncheck Media Delivery.';
 }
 // Why a folder counts as an Export with media for a Context export, or undefined when it does not.
 export function mediaEvidenceFor(digest: Digest | undefined, mediaFolder: boolean, resolveCsv: boolean): MediaEvidence | undefined {
@@ -780,7 +780,11 @@ const isSession = (item: unknown): item is DigestSession => {
 // session is missing any more. live names the sessions running in this app now, by startedAt: any other that still says
 // running was cut short.
 export function recordSession(digest: Digest, previous: DigestExport | undefined, session: DigestSession, live: ReadonlySet<string>, exported?: string): Digest {
-    const others = (Array.isArray(previous?.sessions) ? previous.sessions : []).filter(isSession).filter(item => item.startedAt !== session.startedAt)
+    const recorded = (Array.isArray(previous?.sessions) ? previous.sessions : []).filter(isSession);
+    // Another session can export a clip that failed in this one while this one is still running.
+    const own = recorded.find(item => item.startedAt === session.startedAt);
+    if (own) session = { ...session, notExported: session.notExported.filter(({ clip }) => own.notExported.some(item => item.clip === clip)) };
+    const others = recorded.filter(item => item !== own)
         .map((item): DigestSession => ({ ...item, status: item.status === 'running' && !live.has(item.startedAt) ? 'cancelled' : item.status,
             notExported: item.notExported.filter(({ clip }) => clip !== exported) }));
     const ordered = [...others, session].sort((a, b) => byText(a.startedAt, b.startedAt));

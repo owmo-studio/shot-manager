@@ -617,6 +617,8 @@ if (!process.versions.electron) {
             await until(() => js(`document.querySelector('#clip-inspector [aria-label^="Stop selected"]')?.disabled`),'Library Stop is disabled for idle clips');
             assert.equal(await js(`Array.from(document.querySelectorAll('#clip-inspector header button')).map(el=>el.getAttribute('aria-label')).join(',')`),'Stop selected shots,Set current frame as thumbnail,Delete','Library icon button order');
             assert.equal(await js(`document.querySelector('#clip-inspector button[aria-label="Delete"]').disabled`),false,'Delete is enabled for editable Library clips');
+            const mediaDelivery=`Array.from(document.querySelectorAll('dialog[open] label')).find(el=>el.textContent.trim()==='Media Delivery')?.querySelector('input[type="checkbox"]')`;
+            const deliverMedia=async()=>{await until(()=>js(`${mediaDelivery}?.disabled===false`),'Media Delivery is offered');assert.equal(await js(`${mediaDelivery}.checked`),false,'Media Delivery is unchecked each time the dialog opens');await js(`${mediaDelivery}.click()`);};
             await click('Export');
             await until(()=>js(`document.querySelectorAll('[data-sync-included]').length===1 && document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(join(root,'destination'))})`),'Export reviews selected Library clip and native-picked destination');
             assert.equal(await js(`document.querySelector('dialog[open]').textContent.includes('Direct Copy')`),false,'No redundant Export format note');
@@ -629,7 +631,11 @@ if (!process.versions.electron) {
             await click('Export');
             await until(()=>js(`!!document.querySelector('dialog [data-sync-included]') && Array.from(document.querySelectorAll('dialog button')).find(el=>el.textContent.trim()==='Export')?.disabled===false`),'Export plan ready');
             await screenshot("sync-review");
-            assert.equal(await js(`document.querySelectorAll('dialog[open] input[type="checkbox"]').length`),0,'Export always exports media and context, with no Context-only option');
+            assert.equal(await js(`Array.from(document.querySelectorAll('dialog[open] button')).filter(el=>['Context','Export'].includes(el.textContent.trim())).length`),1,'The dialog has one Export button');
+            assert.equal(await js(`(()=>{const box=${mediaDelivery}.getBoundingClientRect(),field=document.querySelector('[aria-label="Primary Production"]').getBoundingClientRect();return box.left>field.right && box.top>=field.top && box.bottom<=field.bottom;})()`),true,'Media Delivery ends the Brand, Series and Production row');
+            assert.ok(await js(`document.querySelector('dialog[open]').textContent.includes('No media')`),'Without Media Delivery the review says no media is copied');
+            await deliverMedia();
+            assert.equal(await js(`document.querySelector('dialog[open]').textContent.includes('No media')`),false,'Media Delivery shows the size to copy');
             await click('Export');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(root,'destination','Media','Metadata','resolve-import.csv')),'Resolve Export completes');
             const exportBase=publishedId;
@@ -642,7 +648,7 @@ if (!process.versions.electron) {
             const manifest=fs.readFileSync(join(root,'destination','Media','Metadata','resolve-import.csv'),'utf8');
             assert.ok(manifest.startsWith('File Name,Clip Directory,Clip Name,'));
             assert.ok(manifest.includes(`\r\n${exportBase}.mp4,`),'CSV matches exported media filename');
-            // The same dialog offers Context, which writes only the agent files straight into the folder. Advanced → Export Agent Context is gone.
+            // Without Media Delivery, Export writes only the agent files straight into the folder. Advanced → Export Agent Context is gone.
             const advanced=electron.Menu.getApplicationMenu().getMenuItemById('advanced').submenu;
             assert.equal(advanced.getMenuItemById('export-agent-context'),null,'Export Agent Context is retired from the Advanced menu');
             assert.equal(advanced.getMenuItemById('select-by-shot-list'),null,'Select by Shot List is gone');
@@ -650,25 +656,28 @@ if (!process.versions.electron) {
             const pickers=wrapped.dialog;
             const dialogButton=label=>`Array.from(document.querySelectorAll('dialog[open] button')).find(el=>el.textContent.trim()===${JSON.stringify(label)})`;
             await click('Export');
-            await until(()=>js(`document.getElementById('sync-title')?.textContent==='Ready to Export?' && document.querySelector('dialog[open]')?.textContent.includes('holds an Export with media') && ${dialogButton('Export')}?.disabled===false`),'A folder with media refuses Context but still offers Export');
-            assert.equal(await js(`${dialogButton('Context')}.disabled`),true,'Context is disabled for a folder with media');
-            assert.equal(await js(`${dialogButton('Context')}.title`),'Exports only the agent context: digest, transcripts and frames, with no media.','Context explains itself on hover');
-            assert.equal(await js(`${dialogButton('Export')}.title`),'Exports source and proxy media with the agent context.','Export explains itself on hover');
-            assert.equal(await js(`${dialogButton('Context')}.className===${dialogButton('Export')}.className`),true,'Both are primary buttons');
+            await until(()=>js(`document.getElementById('sync-title')?.textContent==='Ready to Export?' && document.querySelector('dialog[open] [role="alert"]')?.textContent.includes('holds an Export with media')`),'A folder with media refuses an Export without it');
+            assert.equal(await js(`${dialogButton('Export')}.disabled`),true,'Export is disabled for a folder with media until Media Delivery is checked');
+            await deliverMedia();
+            await until(()=>js(`${dialogButton('Export')}.disabled===false && !document.querySelector('dialog[open] [role="alert"]')`),'Media Delivery suits a folder with media');
+            await js(`${mediaDelivery}.click()`);
             wrapped.dialog={...pickers,showOpenDialog:async(owner,options)=>options.title==='Choose Export Destination'?{canceled:false,filePaths:[agentContextFolder]}:pickers.showOpenDialog(owner,options)};
             await click('Change Destination');
-            await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && ${dialogButton('Context')}?.disabled===false && ${dialogButton('Export')}?.disabled===false`),'An empty folder offers both');
-            await click('Context');
+            await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && ${mediaDelivery}?.checked===false && ${dialogButton('Export')}?.disabled===false`),'An empty folder suits an Export without media');
+            await click('Export');
             await until(async()=>!(await js('window.desktop.getIngestStatus()')).active && fs.existsSync(join(agentContextFolder,'digest.json')),'Context export completes');
-            assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Takes','Transcripts','Visual','digest.json'],'Context copies no media and adds no Context/ folder');
+            assert.deepEqual(fs.readdirSync(agentContextFolder).sort(),['Frames','Takes','Transcripts','Visual','digest.json'],'Export without Media Delivery copies no media and adds no Context/ folder');
             assert.equal(JSON.parse(fs.readFileSync(join(agentContextFolder,'digest.json'),'utf8')).contents,'context');
             await click('Export');
-            await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes('holds a Context export') && ${dialogButton('Context')}?.disabled===false`),'A Context folder refuses Export but still offers Context');
-            assert.equal(await js(`${dialogButton('Export')}.disabled`),true,'Export is disabled for a Context folder');
+            await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(agentContextFolder)}) && ${dialogButton('Export')}?.disabled===false`),'A Context folder can be exported to again');
+            await deliverMedia();
+            await until(()=>js(`document.querySelector('dialog[open] [role="alert"]')?.textContent.includes('holds a Context export')`),'A Context folder refuses Media Delivery');
+            assert.equal(await js(`${dialogButton('Export')}.disabled`),true,'Export is disabled for Media Delivery into a Context folder');
             await click('Cancel');
             wrapped.dialog=pickers;
             await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'scene',operation:'set',value:'Pending Export test'})`);
             await click('Export');
+            await deliverMedia();
             await until(()=>js(`document.querySelector('dialog[open]')?.textContent.includes('Commit or Revert changes before Export.')`),'Export explains pending edits');
             assert.equal(await js(`Array.from(document.querySelectorAll('dialog button')).find(el=>el.textContent.trim()==='Export').disabled`),true,'Dirty clip blocks Export until excluded');
             await click('Cancel');await js(`window.desktop.updateLibraryOrganization(['${publishedId}'],{field:'scene',operation:'set',value:''})`);
@@ -742,6 +751,7 @@ if (!process.versions.electron) {
             await js(`document.getElementById('shot-${syncSecondId}').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))`);
             await until(()=>js(`document.querySelector('#clip-inspector h2')?.textContent==='2 Selected Shots'`),'Library multi-selection inspector');
             await click('Export');
+            await deliverMedia();
             await until(()=>js(`document.querySelectorAll('dialog [data-sync-included]').length===2 && Array.from(document.querySelectorAll('dialog button')).find(el=>el.textContent.trim()==='Export')?.disabled===false`),'Export includes the full explicit multi-selection');
             assert.equal(await js(`(() => {
                 const row = document.querySelector('dialog [aria-label="Waiting for media"]').closest('[data-sync-included]');
