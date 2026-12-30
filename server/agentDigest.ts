@@ -23,6 +23,7 @@ export const digestSchema = 'shot-manager/agent-digest';
 // primaryAudio list became keyAudio, its dialogue and music clips. A version 4 primary audio clip reads as dialogue.
 // Version 6 made digest.json an index with one line per take. Everything else about a take, its dialogue and its clips'
 // details, moved unchanged into one Context/Takes/ file per take, and a clip's warnings are listed only with its take.
+// The export record is an addition to version 6: digests written by 0.23.1 or earlier have none.
 export const digestSchemaVersion = 6;
 export const takeSchema = 'shot-manager/take';
 export const takeSchemaVersion = 1;
@@ -50,6 +51,17 @@ export interface DigestLine extends SourceTimes { startMs: number; endMs: number
 export interface DigestSpan extends SourceTimes { startMs: number; endMs: number; frameMs: number; description: string; shotType: ShotType | null; frame: string | null }
 // A clip this export session tried and could not export.
 export interface DigestFailure { clip: string; originalFilename: string; error: string }
+// A clip an export session selected and has not exported.
+export interface DigestSelection { clip: string; originalFilename: string }
+// One export into the folder. selected is always exported plus the length of notExported. A session cannot record that the
+// app quit, so it stays running until the next export into the folder marks it cancelled, with endedAt null.
+export interface DigestSession {
+    startedAt: string; endedAt: string | null; status: 'running' | 'finished' | 'cancelled';
+    selected: number; exported: number; notExported: DigestSelection[];
+}
+// Whether the folder holds every clip selected for it. sessions, oldest first, are the latest one and any other that is
+// still running or has clips no later session exported. complete is true when all of them finished and none has such clips.
+export interface DigestExport { complete: boolean; sessions: DigestSession[] }
 // visual is absent in digests written before Context/Visual/.
 export interface DigestPaths { media: string | null; proxy: string | null; subtitles: string | null; transcript: string | null; thumbnail: string | null; visual?: string | null }
 export interface DigestAudioStream {
@@ -118,6 +130,8 @@ export interface Digest {
     exportedAt: string;
     // Absent in digests written before Context exports, which were all full exports.
     contents?: ExportContents;
+    // Absent in digests written by Shot Manager 0.23.1 or earlier, which do not say whether the export finished.
+    export?: DigestExport;
     readingOrder: string[];
     conventions: Record<string, string>;
     // series is absent in digests written before Shot Manager 0.17.
@@ -152,16 +166,17 @@ export interface ExportedContent { lines: DigestLine[] | null }
 
 const visualStep = "When choosing shots, cutaways or the moment to cut, open the paths.visual file of the clips you are considering, not every clip: it lists what the picture shows over time. Open a span's frame image only to check a description, compare similar shots or read a screen.";
 const indexStep = "Read Context/digest.json first. It is an index: takes lists every take on one line, with its Scene, Notes, angles, key audio, how much is said, warnings, and file, the path of its take file. Decide from these which takes the script could use.";
+const completeStep = 'Then check export.complete. When it is false, clips selected for this folder are missing: the export is still running, was stopped, or could not write some. Do not draft from it as if it were whole. Say which clips are missing (export.sessions lists them in notExported) and ask whether to wait, export them again or go on without them.';
 const takeStep = "Open the file of every take you are considering. It holds the take's dialogue once, with timecodes, what other angles add, and the facts for each of its clips. For a script, read the take file of every a-roll take, and of any take with speech whose role is not set. Never judge what is said in a take from the index alone.";
 const readingOrders: Record<ExportContents, string[]> = {
     full: [
-        indexStep, takeStep, visualStep,
+        indexStep, completeStep, takeStep, visualStep,
         "Open a clip's Context/Transcripts/ file only when you need word timing.",
         'Use Media/ for review and assembly. Media/Metadata/resolve-import.csv carries the same clip attributes into DaVinci Resolve.',
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
     ],
     context: [
-        indexStep, takeStep, visualStep,
+        indexStep, completeStep, takeStep, visualStep,
         "Open a clip's Context/Transcripts/ file only when you need word timing.",
         `This is a Context export for drafting a script: no media was copied, so paths.media and paths.proxy are null.`,
         'If failed lists clips, the last export could not write them, so they are missing here. Say so rather than drafting around them.',
@@ -187,6 +202,7 @@ const conventions = {
     primary: 'primary names the Brand, Series and Production this export is for, chosen in Shot Manager when exporting, with the Brand\'s key and the slugs to name the edit\'s workspace. A clip from another brand, series or production is footage borrowed to tell a larger story. primary.series and primary.production may be null. primary describes the most recent export session.',
     audioClips: 'technical.media is audio for a separately recorded audio file, usually Camera W: a safety recording of dialogue or a music mix. Its Media/Proxy file is black video carrying the audio, its times count from the start of the recording, its subtitle file starts at the recorder\'s Broadcast Wave time reference when it has one, so it lines up with the timecode Resolve shows for the file, it has no visual spans or span frames (its thumb.jpg is an audio icon), and it is the primary angle only of a take with no picture. Resolve syncs it to picture by waveform. Notes on it say how to use it, such as a music bed, and take precedence over its transcript, which may be junk on music. keyAudio says whether it was chosen for its dialogue or its music.',
     warnings: 'Top-level warnings and failed come from the most recent export session. Each take lists its own warnings in the index together with those of its clips, which start with their angle.',
+    export: 'export says whether this folder holds every clip selected for it. The digest is written when an export starts and again after each clip, so takes can be a part of what was selected. export.complete is true only when every session listed in export.sessions finished and none has clips left in notExported. sessions lists the latest export into this folder, and any other that is still running or whose clips are still missing, oldest first. Each gives startedAt, endedAt, status, selected (how many clips it was asked to export), exported (how many of those have been exported, by it or by a later session) and notExported (the others, with fingerprint and original filename). status is running until the session ends, then finished when every clip was tried, or cancelled when it was stopped before that. A finished session can still have clips in notExported: those failed, and failed gives the reason for the latest session. If Shot Manager quit unexpectedly, the session stays running until the next export into this folder marks it cancelled, with endedAt null. A clip leaves notExported when any session exports it. A clip in notExported can also be in takes, as an earlier session exported it.',
     failed: 'failed lists each clip the most recent export session tried and could not export, with its fingerprint, original filename and error. Such a clip is missing from takes, or appears there only as it was exported before. Exporting it again removes it from failed.',
     contents: 'contents is full when Media/ holds each clip\'s source and proxy, or context when only Context/ was exported. In a context export, paths.media, paths.proxy and paths.subtitles are null and there is no Media/ folder.',
     cameras: 'attributes.camera names a clip\'s view within its take, by letter, as Shot Manager shows them: ' + Object.entries(cameraLabels).map(([key, title]) => `${key} (${title})`).join(', ') + '. ' +
@@ -733,7 +749,7 @@ export function digestDocuments(digest: Digest, contextRoot: '' | 'Context/' = '
         index[label] = indexTake(name, take, digest.clips);
     }
     const { clips: _, ...rest } = digest;
-    return { content: layout({ ...rest, takes: index }, { readingOrder: 1, conventions: 1, brands: 1, series: 1, productions: 1, roleLegend: 1, takes: 1, failed: 1, warnings: 1 }) + '\n', takes };
+    return { content: layout({ ...rest, takes: index }, { export: { sessions: 3 }, readingOrder: 1, conventions: 1, brands: 1, series: 1, productions: 1, roleLegend: 1, takes: 1, failed: 1, warnings: 1 }) + '\n', takes };
 }
 
 // This session's earlier notices, except those that are worked out again from the clips and failures at every write.
@@ -753,6 +769,29 @@ function sessionFailed(existing: Digest | undefined, exportedAt: string, session
     return [...byClip.values()];
 }
 
+const isSelection = (item: unknown): item is DigestSelection =>
+    typeof (item as DigestSelection | undefined)?.clip === 'string' && typeof (item as DigestSelection).originalFilename === 'string';
+const isSession = (item: unknown): item is DigestSession => {
+    const session = item as DigestSession | undefined;
+    return typeof session?.startedAt === 'string' && ['running', 'finished', 'cancelled'].includes(session.status) &&
+        Number.isSafeInteger(session.selected) && Array.isArray(session.notExported) && session.notExported.every(isSelection);
+};
+// The digest with its export record brought up to date by one session. exported is the clip this write adds, which no
+// session is missing any more. live names the sessions running in this app now, by startedAt: any other that still says
+// running was cut short.
+export function recordSession(digest: Digest, previous: DigestExport | undefined, session: DigestSession, live: ReadonlySet<string>, exported?: string): Digest {
+    const others = (Array.isArray(previous?.sessions) ? previous.sessions : []).filter(isSession).filter(item => item.startedAt !== session.startedAt)
+        .map((item): DigestSession => ({ ...item, status: item.status === 'running' && !live.has(item.startedAt) ? 'cancelled' : item.status,
+            notExported: item.notExported.filter(({ clip }) => clip !== exported) }));
+    const ordered = [...others, session].sort((a, b) => byText(a.startedAt, b.startedAt));
+    const sessions = ordered.filter((item, index) => index === ordered.length - 1 || item.status === 'running' || item.notExported.length)
+        .map(({ startedAt, endedAt, status, selected, notExported }): DigestSession =>
+            ({ startedAt, endedAt: endedAt ?? null, status, selected, exported: selected - notExported.length, notExported }));
+    const { schema, schemaVersion, generator, exportedAt, contents, export: _, ...rest } = digest;
+    return { schema, schemaVersion, generator, exportedAt, contents,
+        export: { complete: sessions.every(item => item.status === 'finished' && !item.notExported.length), sessions }, ...rest };
+}
+
 // Record a clip that failed to export, without touching the clips and takes already in the digest.
 // Returns undefined when there is nothing to write: the folder holds the other kind of export, or this
 // session already published the clip, so the error came after its digest entry was written.
@@ -760,8 +799,15 @@ export function recordFailure(existing: Digest | undefined, failure: DigestFailu
     sessionFailures: DigestFailure[], contents: ExportContents, hierarchy: DigestHierarchy = emptyHierarchy()): Digest | undefined {
     if (existing && digestContents(existing) !== contents) return;
     if (existing?.clips?.[failure.clip]?.exportedAt === exportedAt) return;
-    const notices = keptNotices(existing, exportedAt);
-    const failed = sessionFailed(existing, exportedAt, [...sessionFailures, failure]);
+    return restateDigest(existing, exportedAt, [], [...sessionFailures, failure], contents, hierarchy);
+}
+
+// The digest as a session finds it, for a write that adds no clip: when the session starts, ends, or fails to export one.
+// The folder's clips and takes stay as they are.
+export function restateDigest(existing: Digest | undefined, exportedAt: string, sessionNotices: string[],
+    sessionFailures: DigestFailure[], contents: ExportContents, hierarchy: DigestHierarchy = emptyHierarchy()): Digest {
+    const notices = [...keptNotices(existing, exportedAt), ...sessionNotices];
+    const failed = sessionFailed(existing, exportedAt, sessionFailures);
     notices.push(...failed.map(failureNotice));
     const ordered = Object.entries(existing?.clips ?? {}).filter(([, entry]) => entry?.attributes && entry.technical)
         .sort(([a, left], [b, right]) => time(left) - time(right) || byText(a, b));

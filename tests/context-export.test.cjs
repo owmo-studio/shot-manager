@@ -182,9 +182,86 @@ async function until(test) { for (let i = 0; i < 500; i++) { if (await test()) r
         assert.ok(digest.failed[0].originalFilename, 'The failed clip is named');
         assert.deepEqual(digest.clips, {});
         assert.match(digest.warnings.join('\n'), /^Failed .*: Synthetic transfer failure\. It is not in this export\.$/m);
+        // The digest says whether every selected clip was exported, so an agent never takes part of an export for all of it.
+        const summary = ({ export: { complete, sessions } }) => [complete, ...sessions.map(session => {
+            assert.ok(session.startedAt); assert.equal(session.selected, session.exported + session.notExported.length);
+            return [session.status, session.exported, session.selected, session.notExported.map(item => item.clip)];
+        })];
+        assert.deepEqual(summary(digest), [false, ['finished', 0, 1, [ids[0]]]], 'An export that tried every clip and failed one is not complete');
+        assert.equal(digest.export.sessions[0].notExported[0].originalFilename, digest.failed[0].originalFilename);
+        await exportTo(failedFolder, [ids[0]], 'full');
+        assert.deepEqual(summary(await readDigest(failedFolder)), [true, ['finished', 1, 1, []]], 'Exporting the failed clip completes the folder');
+        assert.deepEqual(summary(await readDigest(olderFolder, true)), [true, ['finished', 1, 1, []]], 'A folder from before this record gains one');
+        const contextReview = async (folder, selected, contents = 'context') => (await sync.preview(selected, (await sync.choose(folder)).token, contents)).token;
+
+        // Adding to a finished folder: it stops looking finished before the first clip is written.
+        const addedFolder = join(root, 'added'); await fs.mkdir(addedFolder);
+        await exportTo(addedFolder, [ids[0]], 'context');
+        digest = await readDigest(addedFolder, false);
+        assert.deepEqual(summary(digest), [true, ['finished', 1, 1, []]]);
+        assert.ok(digest.export.sessions[0].endedAt >= digest.export.sessions[0].startedAt);
+        assert.match(digest.readingOrder[1], /export\.complete/);
+        await queue.controlQueue('sync', true);
+        await sync.submit(await contextReview(addedFolder, [ids[1]]), [ids[1]]);
+        digest = await readDigest(addedFolder, false);
+        assert.deepEqual(summary(digest), [false, ['running', 0, 1, [ids[1]]]]);
+        assert.equal(digest.export.sessions[0].endedAt, null);
+        assert.deepEqual(Object.keys(digest.clips), [ids[0]], 'The clips already there stay listed');
+        // A second export waiting for the same folder is a session of its own, and neither hides the other.
+        await sync.submit(await contextReview(addedFolder, [ids[0]]), [ids[0]]);
+        assert.deepEqual(summary(await readDigest(addedFolder, false)), [false, ['running', 0, 1, [ids[1]]], ['running', 0, 1, [ids[0]]]]);
+        await queue.cancel([ids[0]], 'sync');
+        assert.deepEqual(summary(await readDigest(addedFolder, false)), [false, ['running', 0, 1, [ids[1]]], ['cancelled', 0, 1, [ids[0]]]], 'Cancelling one leaves the other running');
+        await queue.controlQueue('sync', false); await idle(); await noErrors();
+        assert.deepEqual(summary(await readDigest(addedFolder, false)), [false, ['cancelled', 0, 1, [ids[0]]]], 'A finished export does not hide a cancelled one');
+        await exportTo(addedFolder, [ids[0]], 'context');
+        assert.deepEqual(summary(await readDigest(addedFolder, false)), [true, ['finished', 1, 1, []]]);
+
+        // Stopping before any clip is written, as Quit does.
+        const stoppedFolder = join(root, 'stopped'); await fs.mkdir(stoppedFolder);
+        await queue.controlQueue('sync', true);
+        await sync.submit(await contextReview(stoppedFolder, ids), ids);
+        await queue.stop();
+        await queue.controlQueue('sync', false);
+        digest = await readDigest(stoppedFolder, false);
+        assert.deepEqual(summary(digest), [false, ['cancelled', 0, 2, ids]]); assert.ok(digest.export.sessions[0].endedAt);
+
+        // An app that quits partway leaves the folder as it was at that moment, copied here while the second clip is held.
+        const partFolder = join(root, 'part'), quitFolder = join(root, 'quit'); await fs.mkdir(partFolder);
+        await catalogue.refresh();
+        const token = await contextReview(partFolder, ids, 'full');
+        let held = new Promise(resolve => { entered = resolve; }); gate = true;
+        await sync.submit(token, ids); await held;
+        held = new Promise(resolve => { entered = resolve; });
+        // Let the first clip through, then hold the second at its source.
+        const release = async () => { const next = gate; next(); gate = true; await held; held = new Promise(resolve => { entered = resolve; }); };
+        await release(); await release();
+        digest = await readDigest(partFolder);
+        assert.deepEqual(summary(digest), [false, ['running', 1, 2, [ids[1]]]], 'A partial export says so');
+        await fs.cp(partFolder, quitFolder, { recursive: true });
+        await queue.cancel([ids[1]], 'sync'); gate = undefined; await idle();
+        digest = await readDigest(partFolder);
+        assert.deepEqual(summary(digest), [false, ['cancelled', 1, 2, [ids[1]]]]);
+        assert.deepEqual(summary(await readDigest(quitFolder)), [false, ['running', 1, 2, [ids[1]]]], 'After a quit it never says finished');
+        await exportTo(quitFolder, [ids[0]], 'full');
+        digest = await readDigest(quitFolder);
+        assert.deepEqual(summary(digest), [false, ['cancelled', 1, 2, [ids[1]]], ['finished', 1, 1, []]], 'A later export of other clips does not hide the missing one');
+        assert.equal(digest.export.sessions[0].endedAt, null, 'When the app quit is not known');
+        await exportTo(quitFolder, [ids[1]], 'full');
+        assert.deepEqual(summary(await readDigest(quitFolder)), [true, ['finished', 1, 1, []]]);
+
+        // An export submitted while a clip is copying into the same folder changes the digest under that clip without failing it.
+        held = new Promise(resolve => { entered = resolve; });
+        await sync.submit(await contextReview(partFolder, [ids[1]], 'full').then(value => { gate = true; return value; }), [ids[1]]); await held;
+        await sync.submit(await contextReview(partFolder, [ids[0]], 'full'), [ids[0]]);
+        assert.equal((await readDigest(partFolder)).export.sessions.filter(session => session.status === 'running').length, 2);
+        gate(); await idle(); await noErrors();
+        digest = await readDigest(partFolder);
+        assert.deepEqual(summary(digest), [true, ['finished', 1, 1, []]]);
+        assert.deepEqual(Object.keys(digest.clips).sort(), [...ids].sort());
         for (const [name, bytes] of original) assert.deepEqual(await fs.readFile(join(library, name)), bytes, 'Library remains unchanged');
 
-        console.log('PASS: Context exports write straight into the chosen folder, update older Context/ folders in place, keep clips without media, drop clips whose transcript is gone and never share a folder with full exports.');
+        console.log('PASS: Context exports write straight into the chosen folder, update older Context/ folders in place, keep clips without media, drop clips whose transcript is gone and never share a folder with full exports. The digest says whether every selected clip was exported.');
     } finally {
         await queue?.close(); await catalogue?.close(); await scanner?.close(); await fs.rm(root, { recursive: true, force: true });
     }
