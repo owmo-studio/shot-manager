@@ -1,7 +1,7 @@
 import { ClipReviewRow, ShotList, ShotName } from './ClipReviewRow';
 import { useEffect, useRef, useState } from 'react';
 import type { VideoShot } from '../../shared/shots';
-import type { ExportContents, SyncReview } from '../../shared/sync';
+import { exportContents, type ExportContents, type SyncReview } from '../../shared/sync';
 import { errorMessage } from '../../shared/errors';
 import { ModalDialog } from './ModalDialog';
 import { PreparingBackdrop } from './PreparingBackdrop';
@@ -10,7 +10,6 @@ import { offeredFor, suggestPrimary, withOptionDefaults, type ExportPrimary, typ
 
 const sizeLabel = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.ceil(bytes / 1000)} KB`;
 
-// The Export button opens one dialog with two ways out: Context writes only the agent files, Export copies media with them.
 export function SyncButton({ shots }: { shots: VideoShot[] }) {
     const [requested, setRequested] = useState<VideoShot[] | null>(null);
     return <>
@@ -23,14 +22,10 @@ export function SyncButton({ shots }: { shots: VideoShot[] }) {
 
 type Reviews = Partial<Record<ExportContents, SyncReview>>;
 type Refusals = Partial<Record<ExportContents, string>>;
-const exportActions: { contents: ExportContents; label: string; hint: string }[] = [
-    { contents: 'context', label: 'Context', hint: 'Exports only the agent context: digest, transcripts and frames, with no media.' },
-    { contents: 'full', label: 'Export', hint: 'Exports source and proxy media with the agent context.' },
-];
 
-// Opens the destination picker as soon as it mounts, then reviews the folder for both kinds of export: Context, which
-// writes only the digest, transcripts and frames for an agent, and Export, which copies media with them. A folder that
-// suits only one of them leaves the other button disabled and says why.
+// Opens the destination picker as soon as it mounts, then reviews the folder for both kinds of export, so Media Delivery
+// switches between them at once. Unchecked, Export writes only the agent files: digest, transcripts and frames. Checked, it
+// copies media with them. A folder that suits only one kind says why when the other is chosen.
 export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: () => void }) {
     const [selection, setSelection] = useState<VideoShot[] | null>(null);
     const [reviews, setReviews] = useState<Reviews>({});
@@ -39,7 +34,10 @@ export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: 
     const [chosenPath, setChosenPath] = useState<string | null>(null);
     const [excluded, setExcluded] = useState<string[]>([]);
     const [busy, setBusy] = useState(true);
-    const [starting, setStarting] = useState<ExportContents | null>(null);
+    const [starting, setStarting] = useState(false);
+    // Off each time the dialog opens, so media is never copied unless asked for.
+    const [mediaDelivery, setMediaDelivery] = useState(false);
+    const contents: ExportContents = mediaDelivery ? 'full' : 'context';
     const [error, setError] = useState<string | null>(null);
     const [vocabulary, setVocabulary] = useState<TagVocabulary | null>(null);
     const [primary, setPrimary] = useState<ExportPrimary>({ brand: null, series: null, production: null });
@@ -54,31 +52,22 @@ export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: 
             setPrimary(suggestPrimary(shots.map(shot => ({ attributes: shot.organization, seconds: shot.durationSeconds })), value.links));
         }).catch(() => setError('Could not load Brands. Close and try again.'));
     }, []);
-    // The list follows the Export review, which checks more than Context, or the Context review when the folder refuses media.
-    const review = reviews.full ?? reviews.context ?? null;
-    const includedIn = (value: SyncReview | undefined) => value?.clips.filter(c => !excluded.includes(c.id)) ?? [];
-    const included = includedIn(review ?? undefined);
+    const review = reviews[contents] ?? null;
+    const included = review?.clips.filter(c => !excluded.includes(c.id)) ?? [];
     // A Brand is required once any exists; with none, the digest notes that it has none.
     const unbranded = !vocabulary || (!primary.brand && vocabulary.brand.length > 0);
-    const ready = (contents: ExportContents) => {
-        const clips = includedIn(reviews[contents]);
-        return !!reviews[contents] && clips.length > 0 && !clips.some(c => c.issue) && !unbranded;
-    };
+    const ready = included.length > 0 && !included.some(c => c.issue) && !unbranded;
     // The server reviews one export at a time, so the two reviews run in turn.
     async function prepare(clips: VideoShot[], token: string) {
         setReviews({}); setRefusals({});
         const next: Reviews = {}, refused: Refusals = {};
-        for (const { contents } of exportActions) {
+        for (const contents of exportContents) {
             try { next[contents] = await window.desktop.reviewLibrarySync(clips.map(s => s.id), token, contents); }
             catch (reason) { refused[contents] = errorMessage(reason, 'Could not prepare Export.'); }
         }
         setSelection(clips);
         setExcluded([]);
         setReviews(next);
-        if (!next.full && !next.context) {
-            setRefusals({});
-            throw new Error([...new Set([refused.full, refused.context])].filter(Boolean).join(' '));
-        }
         setRefusals(refused);
     }
     // Cancelling the first destination picker closes without showing the dialog.
@@ -92,23 +81,22 @@ export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: 
         } catch (reason) { setSelection(clips); setError(errorMessage(reason, 'Could not prepare Export.')); }
         finally { setBusy(false); }
     }
-    async function start(contents: ExportContents) {
-        const chosen = reviews[contents];
-        if (!chosen || !ready(contents)) return;
-        setBusy(true); setStarting(contents); setError(null);
+    async function start() {
+        if (!review || !ready) return;
+        setBusy(true); setStarting(true); setError(null);
         try {
-            const ids = includedIn(chosen).map(c => c.id);
-            try { await window.desktop.startLibrarySync(chosen.token, ids, primary); }
+            const ids = included.map(c => c.id);
+            try { await window.desktop.startLibrarySync(review.token, ids, primary); }
             catch (reason) {
                 const status = await window.desktop.getIngestStatus();
-                if (!status.acceptedReviews?.includes(chosen.token)) throw reason;
+                if (!status.acceptedReviews?.includes(review.token)) throw reason;
             }
             onClose();
-        } catch (reason) { setError(errorMessage(reason, contents === 'context' ? 'Could not queue the Context export.' : 'Could not queue Export.')); }
-        finally { setBusy(false); setStarting(null); }
+        } catch (reason) { setError(errorMessage(reason, 'Could not queue Export.')); }
+        finally { setBusy(false); setStarting(false); }
     }
     const display = review?.clips ?? selection?.map(s => ({ id: s.id, filename: s.filename, issue: undefined, waiting: false, bytes: 0, mode: 'new' as const })) ?? [];
-    const refusal = refusals.full ?? refusals.context;
+    const alert = error ?? refusals[contents];
     return <>
         {busy && !selection && <PreparingBackdrop label="Preparing Export" />}
         {selection && <ModalDialog titleId="sync-title" title="Ready to Export?" busy={busy} onCancel={onClose}>
@@ -116,8 +104,9 @@ export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: 
                 <button disabled={busy} onClick={() => void choose(selection)} className={`${secondaryButton} shrink-0`}>{review || chosenPath ? 'Change Destination' : 'Choose Destination'}</button>
                 {(review?.destinationPath ?? chosenPath) && <p className="min-w-0 flex-1 break-all text-sm text-zinc-500">{review?.destinationPath ?? chosenPath}</p>}
             </div>
-            {vocabulary && <PrimaryFields vocabulary={vocabulary} value={primary} disabled={busy} onChange={setPrimary} />}
-            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {reviews.full ? sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0)) : 'Context only'}</p>}
+            {vocabulary && <PrimaryFields vocabulary={vocabulary} value={primary} disabled={busy} onChange={setPrimary}
+                mediaDelivery={mediaDelivery} onMediaDelivery={setMediaDelivery} />}
+            {review && <p className="mt-6 text-xs text-zinc-400">{included.length} {included.length === 1 ? 'shot' : 'shots'} · {mediaDelivery ? sizeLabel(included.reduce((sum, c) => sum + c.bytes, 0)) : 'No media'}</p>}
             <ShotList label="Export shots">
                 {display.map(clip => <ClipReviewRow key={clip.id} filename={clip.filename} context="Export" included={!excluded.includes(clip.id)}
                     busy={busy} warning={clip.waiting} onToggle={() => setExcluded(current => current.includes(clip.id)
@@ -139,20 +128,21 @@ export function ExportDialog({ shots, onClose }: { shots: VideoShot[]; onClose: 
             </ShotList>
             {included.some(c => c.mode === 'replace') && <p className="mt-3 text-xs text-zinc-500">Existing files marked Update will be replaced.</p>}
             {included.some(c => c.issue) && <p className="mt-3 text-xs text-zinc-400">Exclude or fix the shots marked above.</p>}
-            {refusal && <p className="mt-3 text-xs text-zinc-400">{refusal}</p>}
-            {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
+            {alert && <p role="alert" className="mt-3 text-sm text-red-300">{alert}</p>}
             <div className="mt-5 flex justify-end gap-3">
                 <button autoFocus className={secondaryButton} disabled={busy} onClick={onClose}>Cancel</button>
-                {exportActions.map(({ contents, label, hint }) => <button key={contents} title={hint} className={primaryButton}
-                    disabled={busy || !ready(contents)} onClick={() => void start(contents)}>{starting === contents ? 'Preparing…' : label}</button>)}
+                <button className={primaryButton} disabled={busy || !ready} onClick={() => void start()}>{starting ? 'Preparing…' : 'Export'}</button>
             </div>
         </ModalDialog>}
     </>;
 }
 
 // The Brand, Series and Production this export is for. Pre-filled from the footage; a Production brings its
-// Brand and Series, and a Brand or Series leaves out the options that belong elsewhere.
-function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: TagVocabulary; value: ExportPrimary; disabled: boolean; onChange: (value: ExportPrimary) => void }) {
+// Brand and Series, and a Brand or Series leaves out the options that belong elsewhere. Media Delivery ends the row.
+function PrimaryFields({ vocabulary, value, disabled, onChange, mediaDelivery, onMediaDelivery }: {
+    vocabulary: TagVocabulary; value: ExportPrimary; disabled: boolean; onChange: (value: ExportPrimary) => void;
+    mediaDelivery: boolean; onMediaDelivery: (checked: boolean) => void;
+}) {
     const links = vocabulary.links;
     // The one Brand a Series or Production belongs to, if only one.
     const only = (link: { brands: string[] } | undefined) => link?.brands.length === 1 ? link.brands[0] : null;
@@ -168,7 +158,7 @@ function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: 
         const link = production ? links?.productions[production] : undefined;
         return !link || (offeredFor(link, next.brand) && (!link.series || link.series === next.series));
     };
-    return <fieldset className="mt-5 grid grid-cols-3 gap-2" aria-label="Export for">
+    return <fieldset className="mt-5 grid grid-cols-[repeat(3,minmax(0,1fr))_auto] items-end gap-2" aria-label="Export for">
         <label className="text-xs text-zinc-400">Brand
             <select aria-label="Primary Brand" className={field} disabled={disabled} value={value.brand ?? ''} onChange={event => {
                 const brand = event.target.value || null;
@@ -199,6 +189,10 @@ function PrimaryFields({ vocabulary, value, disabled, onChange }: { vocabulary: 
                 {productions.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
         </label>
-        {!value.brand && <p className="col-span-3 text-xs text-amber-300">{vocabulary.brand.length ? 'Choose the Brand this export is for.' : 'No Brands yet. Set one on the shots.'}</p>}
+        <label title="Also copies source and proxy media, into Media/. The agent files go in Context/ beside it." className="ml-2 flex h-8 cursor-pointer items-center gap-2 text-xs text-zinc-200">
+            <input type="checkbox" checked={mediaDelivery} disabled={disabled} onChange={event => onMediaDelivery(event.currentTarget.checked)} className="accent-blue-500" />
+            Media Delivery
+        </label>
+        {!value.brand && <p className="col-span-full text-xs text-amber-300">{vocabulary.brand.length ? 'Choose the Brand this export is for.' : 'No Brands yet. Set one on the shots.'}</p>}
     </fieldset>;
 }
