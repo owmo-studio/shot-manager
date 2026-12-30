@@ -218,13 +218,20 @@ async function until(read, label) {
         const nextExport = await laptop.request('sync/review',{destinationToken:freshDestination.token,shotIds:[proxyReady]});
         assert.equal(nextExport.clips[0].waiting,true);
         await laptop.request('sync/start',{token:nextExport.token,shotIds:[proxyReady]});
-        assert.deepEqual(await fs.readdir(fresh),[]);
+        // The digest records the export as running from the start. No media or CSV row is written until the shot is ready.
+        const pending = await require('./digest.cjs').readExportedDigest(fresh);
+        assert.equal(pending.export.complete,false);
+        assert.deepEqual(pending.export.sessions.map(({status,exported,notExported})=>[status,exported,notExported.map(item=>item.clip)]),[['running',0,[proxyReady]]]);
+        assert.deepEqual(pending.clips,{});
+        const written = (await fs.readdir(fresh,{recursive:true,withFileTypes:true})).filter(entry=>!entry.isDirectory()).map(entry=>entry.name);
+        assert.deepEqual(written,['digest.json'],'A waiting Export copies nothing');
         // The other Mac rebuilds both results for the waiting Export.
         await mini.setWorker(true);
         await until(async () => (await mini.request('library')).shots.find(s => s.id === proxyReady)?.mediaReadiness.state === 'filled','remote reprocessing');
         await until(async () => !(await laptop.request('ingestion')).active,'Export after peer reprocessing');
         assert.deepEqual((await laptop.request('ingestion')).errors,[]);
         assert.ok(await fs.stat(join(fresh,'Media','Metadata','resolve-import.csv')));
+        assert.equal((await require('./digest.cjs').readExportedDigest(fresh)).export.complete,true);
         const regenerated = (await laptop.request('library')).shots.find(s => s.id === proxyReady);
         assert.equal(regenerated.transcriptState,reopened.transcriptState);
         assert.equal(regenerated.ingestState, undefined);

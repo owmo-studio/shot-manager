@@ -2,6 +2,11 @@
 
 Versions use the pre-1.0 numbering adopted at 0.7.0. Earlier builds and commit messages may show the original 1.x labels.
 
+## 0.23.2 - 2026-12-29
+
+- **One Export button, with a Media Delivery checkbox.** It replaces the separate **Context** and **Export** buttons. Unchecked, which it is each time the dialog opens, Export writes only the agent files, as **Context** did. Check **Media Delivery** to copy source and proxy media too, as **Export** did. The files each kind writes are laid out as before, and the dialog says so if the chosen folder already holds the other kind.
+- **The digest says whether an export finished.** `digest.json` has a new top-level `export` field. `export.complete` is true only when the folder holds every clip selected for it, and `export.sessions` lists each export's status and the clips it hasn't exported. The digest is written before the first clip, so a folder stops saying complete as soon as another export into it starts. If Shot Manager quits partway, the export stays `running` until the next one into that folder marks it `cancelled`. `schemaVersion` is still 6. A digest last written by 0.23.1 or earlier has no `export` field, so treat its completeness as unknown.
+
 ## 0.23.1 - 2026-12-29
 
 - **An empty window repairs itself.** If macOS ends the process that draws the main window, Shot Manager reloads the window, or replaces it with one of the same size and place if that fails. After three tries in 10 minutes it stops, and an open window asks whether to try again. A hidden window stays hidden, processing carries on throughout, and Session diagnostics has the reason.
